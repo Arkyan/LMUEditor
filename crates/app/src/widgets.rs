@@ -114,6 +114,12 @@ pub fn toggle(ui: &mut egui::Ui, c: char, label: &str, on: &mut bool, tooltip: &
     resp.on_hover_text(tooltip)
 }
 
+/// Width of a [`button`].
+pub fn button_width(painter: &egui::Painter, icon: bool, label: &str) -> f32 {
+    let galley = painter.layout_no_wrap(label.to_owned(), theme::body(13.0), theme::TEXT);
+    12.0 + if icon { 16.0 + 7.0 } else { 0.0 } + galley.size().x + 12.0
+}
+
 /// Button with an optional icon. `primary` fills it with the accent colour.
 pub fn button(ui: &mut egui::Ui, c: Option<char>, label: &str, primary: bool) -> Response {
     let enabled = ui.is_enabled();

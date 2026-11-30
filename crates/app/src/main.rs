@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod commands;
+mod editing;
 mod home;
 mod info_panel;
+mod layer_editor;
 mod layers_panel;
+mod livery_panel;
 mod pins_panel;
 mod settings_window;
 mod templates_panel;
@@ -20,6 +24,7 @@ use eframe::egui::{self, Align, Align2, Layout, Margin, Rect, RichText, Sense, V
 use eframe::{egui_wgpu, wgpu};
 use layers_panel::LayerAction;
 use lmueditor_core::compose::{Composite, TopImage, default_visibility};
+use lmueditor_core::edit::{self, EditLayer, Kind};
 use lmueditor_core::library::{self, LiveryProject};
 use lmueditor_core::livery::{self, Livery};
 use lmueditor_core::overlays::{self, Overlay};
@@ -115,10 +120,19 @@ struct Doc {
     project: LiveryProject,
     /// Something changed since the last save.
     dirty: bool,
+    /// The livery (base image and layers) is shown over the template (`L`).
+    shown: bool,
+    /// The layers as last saved.
+    saved_layers: Vec<EditLayer>,
+    edit: editing::Editing,
 }
+
+type ExportResult = Result<PathBuf, String>;
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum SideTab {
+    /// The livery's base image and layers (a livery of the library only).
+    Livery,
     #[default]
     Layers,
     Pins,
@@ -147,6 +161,12 @@ struct EditorApp {
     doc: Option<Doc>,
     /// Livery of the library whose template is being opened.
     doc_pending: Option<library::Entry>,
+    /// Export running in the background.
+    export_job: Option<Receiver<ExportResult>>,
+    /// Claude's export calls waiting for it.
+    export_replies: Vec<lmueditor_mcp::Reply>,
+    /// Fonts offered for text layers.
+    fonts: Vec<(&'static str, &'static str)>,
     tab: SideTab,
     project: Option<Project>,
     composite: Option<Arc<RwLock<Composite>>>,
@@ -204,6 +224,7 @@ impl EditorApp {
     fn from_args() -> Self {
         let mut app = Self {
             settings: Settings::load(),
+            fonts: edit::common_fonts(),
             ..Self::default()
         };
         let port = lmueditor_mcp::port();
@@ -332,10 +353,10 @@ impl EditorApp {
                     });
                 }
                 self.doc = None;
+                self.tab = SideTab::Layers;
                 if let Some(entry) = self.doc_pending.take() {
                     self.enter_doc(ctx, entry, path.clone());
                 }
-                self.tab = SideTab::Layers;
                 // The opened template now has a cache: refresh the markers.
                 self.templates
                     .reload(self.settings.game.templates.as_deref());
@@ -394,6 +415,20 @@ impl EditorApp {
         let livery = entry.livery_path();
         let has_thumbnail = entry.thumbnail().is_some();
         let library::Entry { dir, mut project } = entry;
+        // First-version projects: their base image leaves the export's place.
+        let migrated = match library::migrate_base(&dir, &mut project) {
+            Ok(m) => m,
+            Err(e) => {
+                self.error = Some(texts::library_error(&e.to_string()));
+                false
+            }
+        };
+        let livery = project
+            .livery
+            .as_ref()
+            .map(|f| dir.join(f))
+            .filter(|p| p.is_file())
+            .or(livery.filter(|_| !migrated));
         let default = self
             .project
             .as_ref()
@@ -409,11 +444,15 @@ impl EditorApp {
         let moved = project.template.path != template;
         project.template.path = template;
         tracing::info!(dir = %dir.display(), "livery opened");
+        self.tab = SideTab::Livery;
         self.doc = Some(Doc {
+            shown: !project.livery_hidden,
+            saved_layers: project.layers.clone(),
+            edit: editing::Editing::new(&dir),
             dir,
             project,
             // A first save gives every livery its thumbnail.
-            dirty: moved || !has_thumbnail,
+            dirty: moved || migrated || !has_thumbnail,
         });
         // An image given along with the livery (command line, drop) wins over its own.
         if self.livery_pending.is_none() {
@@ -437,7 +476,7 @@ impl EditorApp {
         if let Some(p) = &self.pins {
             doc.project.pins = p.pins.clone();
         }
-        doc.project.livery_hidden = self.livery.as_ref().is_some_and(|l| !l.visible);
+        doc.project.livery_hidden = !doc.shown;
         let saved = library::save(&doc.dir, &mut doc.project).and_then(|()| {
             // Thumbnail: what is on screen, from the mip level of that size.
             let levels = c.image.levels.len();
@@ -449,6 +488,7 @@ impl EditorApp {
         match saved {
             Ok(()) => {
                 doc.dirty = false;
+                doc.saved_layers = doc.project.layers.clone();
                 tracing::info!(dir = %doc.dir.display(), "livery saved");
                 self.info = texts::saved_in(&doc.dir.display().to_string());
             }
@@ -609,11 +649,22 @@ impl EditorApp {
             Some(l) => l.visible,
             None => !std::mem::take(&mut self.livery_start_hidden),
         };
+        let image = Arc::new(loaded.image);
         let top = TopImage {
-            image: Arc::new(loaded.image),
+            image: image.clone(),
             pieces: self.pieces.clone(),
             visible,
         };
+        // A new image (not the same one rebuilt): unless the livery already says which template
+        // layers it shows, hide the template stickers the image leaves out, as its script did.
+        let choices_saved = self.doc.as_ref().is_some_and(|d| {
+            (!d.project.shown_layers.is_empty() || !d.project.hidden_layers.is_empty())
+                && d.project
+                    .livery
+                    .as_deref()
+                    .is_some_and(|f| d.dir.join(f) == path)
+        });
+        let mut hide = Vec::new();
         if let Ok(mut c) = composite.write() {
             if let Err(e) = c.set_top(&project.cache, Some(top)) {
                 self.error = Some(e.to_string());
@@ -621,6 +672,27 @@ impl EditorApp {
             }
             let tiles = c.image.all_tiles();
             self.viewer.update(ctx, &c.image, &tiles);
+            if !is_reload && !choices_saved {
+                hide = c.stickers_missing_from(&project.cache, &image);
+            }
+        }
+        if !hide.is_empty() {
+            let visible = self
+                .composite
+                .as_ref()
+                .and_then(|c| c.read().ok())
+                .map(|c| {
+                    let mut v = c.visible.clone();
+                    for &i in &hide {
+                        v[i] = false;
+                    }
+                    v
+                });
+            if let Some(v) = visible {
+                tracing::info!(layers = ?hide, "template stickers missing from the livery hidden");
+                self.set_visibility(ctx, v);
+                self.info = texts::stickers_hidden(hide.len());
+            }
         }
         tracing::info!(path = %shown, region = loaded.region_path.is_some(), "livery shown");
         if let Some(doc) = &mut self.doc
@@ -646,6 +718,8 @@ impl EditorApp {
     fn set_livery_visible(&mut self, ctx: &egui::Context, visible: bool) {
         if let Some(doc) = &mut self.doc {
             doc.dirty = true;
+            // The whole livery: its layers follow on the next frame.
+            doc.shown = visible;
         }
         let (Some(project), Some(composite), Some(l)) =
             (&self.project, &self.composite, &mut self.livery)
@@ -781,6 +855,529 @@ impl EditorApp {
         }
     }
 
+    // ------------------------------------------------------------------ livery layers
+
+    /// Sends changed layers to the composite and re-uploads what they touched.
+    fn sync_edits(&mut self, ctx: &egui::Context) {
+        let (Some(doc), Some(project), Some(composite), Some(pieces)) =
+            (&mut self.doc, &self.project, &self.composite, &self.pieces)
+        else {
+            return;
+        };
+        match doc.edit.sync(
+            &doc.project.layers,
+            doc.shown,
+            pieces,
+            &project.cache,
+            composite,
+        ) {
+            Ok(Some(rect)) => {
+                if let Ok(c) = composite.read() {
+                    let tiles = c.image.tiles_in(rect);
+                    self.viewer.update(ctx, &c.image, &tiles);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Adds a layer above the selected one (else on top) and selects it.
+    fn add_layer(&mut self, mut layer: EditLayer, at_bottom: bool) {
+        let Some(doc) = &mut self.doc else { return };
+        let layers = &mut doc.project.layers;
+        layer.id = edit::next_id(layers);
+        let at = if at_bottom {
+            0
+        } else {
+            doc.edit
+                .selected
+                .and_then(|id| layers.iter().position(|l| l.id == id))
+                .map_or(layers.len(), |i| i + 1)
+        };
+        doc.edit.selected = Some(layer.id);
+        layers.insert(at, layer);
+        doc.dirty = true;
+        doc.shown = true;
+        self.tab = SideTab::Livery;
+    }
+
+    /// Piece a new image or text goes on: the selected piece, else the one of the selected
+    /// layer (a fill, or a logo limited to a piece).
+    fn target_piece(&self) -> Option<u16> {
+        self.selected.or_else(|| {
+            let doc = self.doc.as_ref()?;
+            let l = doc
+                .project
+                .layers
+                .iter()
+                .find(|l| Some(l.id) == doc.edit.selected)?;
+            match &l.kind {
+                Kind::Fill { piece, .. } => *piece,
+                Kind::Image { place, .. } | Kind::Text { place, .. } => match place.clip {
+                    edit::Clip::Piece(id) => Some(id),
+                    edit::Clip::Pieces => None,
+                },
+            }
+        })
+    }
+
+    fn piece_name(&self, id: u16) -> String {
+        info_panel::piece_name(self.profile.as_ref().map(|p| &p.profile), id)
+            .unwrap_or_else(|| texts::UNNAMED_PIECE.to_owned())
+    }
+
+    fn add_fill(&mut self) {
+        let piece = self.selected;
+        let name = match piece {
+            Some(id) => texts::fill_name(&self.piece_name(id)),
+            None => texts::BASE_COLOR.to_owned(),
+        };
+        let layer = EditLayer {
+            id: 0,
+            name,
+            visible: true,
+            opacity: 1.0,
+            kind: Kind::Fill {
+                color: [200, 32, 44],
+                piece,
+            },
+        };
+        // The base colour goes under everything else.
+        self.add_layer(layer, piece.is_none());
+    }
+
+    fn add_image(&mut self) {
+        let target = self.target_piece();
+        let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
+            return;
+        };
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(
+                texts::DIALOG_FILTER_IMAGE,
+                &["png", "jpg", "jpeg", "tga", "bmp"],
+            )
+            .pick_file()
+        else {
+            return;
+        };
+        let file = match library::import_source(&doc.dir, &path) {
+            Ok(f) => f,
+            Err(e) => {
+                self.error = Some(texts::library_error(&e.to_string()));
+                return;
+            }
+        };
+        let img = match doc.edit.assets.image(&file) {
+            Ok(i) => i,
+            Err(e) => {
+                self.error = Some(texts::layer_error(&e.to_string()));
+                return;
+            }
+        };
+        let (place, room) = editing::spot(pieces, target, self.viewer.visible_texture_rect());
+        let width = (img.width() as f32).min(room).round();
+        let name = path
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_else(|| texts::ADD_IMAGE.to_owned());
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name,
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Image { file, width, place },
+            },
+            false,
+        );
+    }
+
+    fn add_text(&mut self) {
+        let target = self.target_piece();
+        let Some(pieces) = &self.pieces else { return };
+        let (place, room) = editing::spot(pieces, target, self.viewer.visible_texture_rect());
+        let font = self.fonts.first().map_or("arialbd.ttf", |f| f.1).to_owned();
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name: texts::NEW_TEXT.to_owned(),
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Text {
+                    text: texts::NEW_TEXT.to_owned(),
+                    font,
+                    size: (room / 4.0).clamp(24.0, 160.0).round(),
+                    color: [245, 245, 245],
+                    place,
+                },
+            },
+            false,
+        );
+    }
+
+    fn handle_livery_action(&mut self, ctx: &egui::Context, action: livery_panel::LiveryAction) {
+        use livery_panel::LiveryAction as A;
+        let layer_change = !matches!(action, A::None | A::ImportBase | A::RemoveBase);
+        match action {
+            A::None => {}
+            A::Select(id) => {
+                if let Some(doc) = &mut self.doc {
+                    doc.edit.selected = Some(id);
+                    doc.edit.picking = None;
+                }
+            }
+            A::ToggleVisible(id) => {
+                if let Some(l) = self
+                    .doc
+                    .as_mut()
+                    .and_then(|d| d.project.layers.iter_mut().find(|l| l.id == id))
+                {
+                    l.visible = !l.visible;
+                }
+            }
+            A::AddFill => self.add_fill(),
+            A::AddImage => self.add_image(),
+            A::AddText => self.add_text(),
+            A::ImportBase => self.pick_livery(),
+            A::RemoveBase => self.close_livery(ctx),
+        }
+        // A layer selected or added: the piece's highlight would hide its colours.
+        if layer_change
+            && self.selected.is_some()
+            && self.doc.as_ref().is_some_and(|d| d.edit.selected.is_some())
+        {
+            self.select(ctx, None);
+        }
+    }
+
+    fn handle_editor_action(&mut self, action: layer_editor::EditorAction) {
+        use layer_editor::EditorAction as A;
+        let Some(doc) = &mut self.doc else { return };
+        let Some(id) = doc.edit.selected else { return };
+        let layers = &mut doc.project.layers;
+        let Some(i) = layers.iter().position(|l| l.id == id) else {
+            return;
+        };
+        match action {
+            A::None => {}
+            A::Delete => {
+                layers.remove(i);
+                doc.edit.selected = None;
+            }
+            A::Duplicate => {
+                let mut copy = layers[i].clone();
+                copy.id = edit::next_id(layers);
+                copy.name = texts::copy_name(&copy.name);
+                if let Some(p) = copy.placement_mut() {
+                    // Offset, so the copy is seen.
+                    p.x += 24.0;
+                    p.y += 24.0;
+                }
+                doc.edit.selected = Some(copy.id);
+                layers.insert(i + 1, copy);
+            }
+            A::Up if i + 1 < layers.len() => layers.swap(i, i + 1),
+            A::Down if i > 0 => layers.swap(i, i - 1),
+            A::Up | A::Down => {}
+            A::Pick(pick) => {
+                doc.edit.picking = (doc.edit.picking != Some(pick)).then_some(pick);
+            }
+        }
+    }
+
+    /// A click on the texture while editing: the picked piece, or the layer under it.
+    /// Returns true when the click was used.
+    fn click_livery(&mut self, x: u32, y: u32) -> bool {
+        let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
+            return false;
+        };
+        if let Some(pick) = doc.edit.picking.take() {
+            let piece = pieces.piece_at(x, y);
+            let (editing::Pick::Fill(id) | editing::Pick::Clip(id)) = pick;
+            if let (Some(piece), Some(l)) =
+                (piece, doc.project.layers.iter_mut().find(|l| l.id == id))
+            {
+                match (&mut l.kind, pick) {
+                    (Kind::Fill { piece: p, .. }, editing::Pick::Fill(_)) => *p = Some(piece),
+                    (Kind::Image { place, .. } | Kind::Text { place, .. }, _) => {
+                        place.clip = edit::Clip::Piece(piece);
+                    }
+                    _ => {}
+                }
+            }
+            return true;
+        }
+        if !doc.shown {
+            return false;
+        }
+        match doc.edit.hit(&doc.project.layers, x, y, pieces) {
+            Some(id) => {
+                doc.edit.selected = Some(id);
+                true
+            }
+            None => {
+                doc.edit.selected = None;
+                false
+            }
+        }
+    }
+
+    /// Keys of the livery editor: undo, redo, delete, duplicate, nudge.
+    fn livery_keys(&mut self, ctx: &egui::Context) {
+        let Some(doc) = &mut self.doc else { return };
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let shift_cmd = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
+            doc.edit.undo(&mut doc.project.layers);
+        }
+        if ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
+                || i.consume_key(shift_cmd, egui::Key::Z)
+        }) {
+            doc.edit.redo(&mut doc.project.layers);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if doc.edit.picking.is_some() {
+                doc.edit.picking = None;
+            } else {
+                doc.edit.selected = None;
+            }
+        }
+        let Some(id) = doc.edit.selected else { return };
+        if self.selected_pin.is_none() && ctx.input(|i| i.key_pressed(egui::Key::Delete)) {
+            self.handle_editor_action(layer_editor::EditorAction::Delete);
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::D)) {
+            self.handle_editor_action(layer_editor::EditorAction::Duplicate);
+            return;
+        }
+        let Some(doc) = &mut self.doc else { return };
+        let (dx, dy, step) = ctx.input(|i| {
+            let step = if i.modifiers.shift { 10.0 } else { 1.0 };
+            let k = |key| i.key_pressed(key) as i32 as f32;
+            (
+                k(egui::Key::ArrowRight) - k(egui::Key::ArrowLeft),
+                k(egui::Key::ArrowDown) - k(egui::Key::ArrowUp),
+                step,
+            )
+        });
+        if (dx, dy) != (0.0, 0.0)
+            && let Some(p) = doc
+                .project
+                .layers
+                .iter_mut()
+                .find(|l| l.id == id)
+                .and_then(|l| l.placement_mut())
+        {
+            p.x += dx * step;
+            p.y += dy * step;
+        }
+    }
+
+    /// Writes customskin.tga and customskin_region.tga into the livery's folder.
+    fn export_doc(&mut self) {
+        if self.export_job.is_some() {
+            return;
+        }
+        self.save_doc();
+        let (Some(doc), Some(project), Some(composite), Some(pieces)) =
+            (&self.doc, &self.project, &self.composite, &self.pieces)
+        else {
+            return;
+        };
+        let (rasters, sticker) = doc.edit.rasters(&doc.project.layers);
+        let Ok(c) = composite.read() else { return };
+        let frozen = c.freeze().with_livery(rasters);
+        drop(c);
+        let cache = project.cache.clone();
+        let pieces = pieces.clone();
+        let base = self.livery.as_ref().and_then(|l| l.materials.clone());
+        let default = default_visibility(project.layers());
+        let dir = doc.dir.clone();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let t0 = Instant::now();
+            let result = lmueditor_core::export::export(
+                &dir,
+                &frozen,
+                &cache,
+                &pieces,
+                base.as_deref().map(|m| m.as_slice()),
+                &default,
+                &sticker,
+            )
+            .map(|_| dir.clone())
+            .map_err(|e| e.to_string());
+            tracing::info!(dir = %dir.display(), secs = t0.elapsed().as_secs_f32(), ok = result.is_ok(), "livery exported");
+            let _ = tx.send(result);
+        });
+        self.export_job = Some(rx);
+    }
+
+    fn poll_export(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.export_job else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let Ok(result) = rx.try_recv() else { return };
+        self.export_job = None;
+        let answer = result.as_ref().map(|dir| {
+            serde_json::json!({
+                "skin": dir.join(lmueditor_core::export::SKIN_FILE).display().to_string(),
+                "region": dir.join(lmueditor_core::export::REGION_FILE).display().to_string(),
+            })
+        });
+        for reply in self.export_replies.drain(..) {
+            let _ = reply.send(answer.clone().map_err(Clone::clone));
+        }
+        match result {
+            Ok(dir) => {
+                self.error = None;
+                self.info = texts::exported(&dir.display().to_string());
+            }
+            Err(e) => self.error = Some(texts::export_error(&e)),
+        }
+    }
+
+    /// Changes Claude asked for through MCP, done between two frames.
+    fn handle_commands(&mut self, ctx: &egui::Context) {
+        let commands = match self.shared.try_write() {
+            Ok(mut s) => {
+                if s.waker.is_none() {
+                    let ctx = ctx.clone();
+                    s.waker = Some(Arc::new(move || ctx.request_repaint()));
+                }
+                std::mem::take(&mut s.commands)
+            }
+            Err(_) => return,
+        };
+        if commands.is_empty() {
+            return;
+        }
+        let mut replies = Vec::new();
+        for cmd in commands {
+            tracing::info!(tool = %cmd.tool, "MCP command");
+            if cmd.tool == "export" {
+                if self.doc.is_none() {
+                    let _ = cmd.reply.send(Err("no livery open".into()));
+                    continue;
+                }
+                self.export_doc();
+                self.export_replies.push(cmd.reply);
+                continue;
+            }
+            let result = self.run_command(&cmd.tool, cmd.args);
+            replies.push((cmd.reply, result));
+        }
+        // Claude's next call must see the change: the shared state first, then the answers.
+        if let (Ok(mut shared), Some(doc)) = (self.shared.write(), &self.doc)
+            && let Some(state) = shared.project.as_mut()
+            && let Some(d) = state.document.as_mut()
+        {
+            d.layers = doc.project.layers.clone();
+        }
+        for (reply, result) in replies {
+            let _ = reply.send(result);
+        }
+    }
+
+    fn run_command(
+        &mut self,
+        tool: &str,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let view = self.viewer.visible_texture_rect();
+        let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
+            return Err("no livery open".into());
+        };
+        let parse = |v: serde_json::Value| -> Result<lmueditor_mcp::LayerArgs, String> {
+            serde_json::from_value(v).map_err(|e| e.to_string())
+        };
+        let mut target = commands::Target {
+            dir: &doc.dir,
+            pieces,
+            assets: &mut doc.edit.assets,
+            fonts: &self.fonts,
+        };
+        let layers = &mut doc.project.layers;
+        let reply = |l: &EditLayer| serde_json::json!({ "id": l.id, "layer": l });
+        match tool {
+            "add_layer" | "fill_piece" => {
+                let a = if tool == "fill_piece" {
+                    let f: lmueditor_mcp::FillPieceArgs =
+                        serde_json::from_value(args).map_err(|e| e.to_string())?;
+                    lmueditor_mcp::LayerArgs {
+                        kind: Some("fill".into()),
+                        piece: Some(f.piece),
+                        color: Some(f.color),
+                        name: f.name,
+                        ..Default::default()
+                    }
+                } else {
+                    parse(args)?
+                };
+                let mut layer = commands::new_layer(&a, &mut target, view)?;
+                if a.name.is_none()
+                    && let Kind::Fill { piece, .. } = &layer.kind
+                {
+                    layer.name = match piece {
+                        Some(id) => texts::fill_name(
+                            &info_panel::piece_name(self.profile.as_ref().map(|p| &p.profile), *id)
+                                .unwrap_or_else(|| texts::UNNAMED_PIECE.to_owned()),
+                        ),
+                        None => texts::BASE_COLOR.to_owned(),
+                    };
+                }
+                layer.id = edit::next_id(layers);
+                let at = match a.above {
+                    Some(id) => {
+                        layers
+                            .iter()
+                            .position(|l| l.id == id)
+                            .ok_or(format!("no layer {id}"))?
+                            + 1
+                    }
+                    None if matches!(layer.kind, Kind::Fill { piece: None, .. }) => 0,
+                    None => layers.len(),
+                };
+                let out = reply(&layer);
+                doc.edit.selected = Some(layer.id);
+                layers.insert(at, layer);
+                doc.shown = true;
+                Ok(out)
+            }
+            "update_layer" => {
+                let u: lmueditor_mcp::UpdateLayerArgs =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                let i = layers
+                    .iter()
+                    .position(|l| l.id == u.id)
+                    .ok_or(format!("no layer {}", u.id))?;
+                let mut layer = layers[i].clone();
+                commands::apply(&mut layer, &u.fields, &mut target)?;
+                let out = reply(&layer);
+                layers[i] = layer;
+                Ok(out)
+            }
+            "remove_layer" => {
+                let r: lmueditor_mcp::LayerIdArgs =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                let i = layers
+                    .iter()
+                    .position(|l| l.id == r.id)
+                    .ok_or(format!("no layer {}", r.id))?;
+                let removed = layers.remove(i);
+                if doc.edit.selected == Some(removed.id) {
+                    doc.edit.selected = None;
+                }
+                Ok(serde_json::json!({ "removed": removed.id }))
+            }
+            other => Err(format!("unknown command {other}")),
+        }
+    }
+
     /// Copies what the user is pointing at into the state read by Claude. Skipped for a frame
     /// if a tool is reading (render_region), so the UI never waits for it.
     fn sync_shared(&mut self) {
@@ -812,6 +1409,7 @@ impl EditorApp {
         let document = self.doc.as_ref().map(|d| lmueditor_mcp::Document {
             name: d.project.name.clone(),
             dir: d.dir.clone(),
+            layers: d.project.layers.clone(),
         });
         if state.document != document {
             state.document = document;
@@ -982,8 +1580,8 @@ impl EditorApp {
         const DIVIDER: f32 = 19.0;
         let doc = self.doc.is_some();
         let livery = match (&self.livery, doc) {
-            (Some(_), _) => toggle(texts::LIVERY) + ICON,
-            (None, true) => toggle(texts::IMPORT_LIVERY),
+            (_, true) => toggle(texts::LIVERY) + 2.0 * ICON,
+            (Some(_), false) => toggle(texts::LIVERY) + ICON,
             (None, false) => toggle(texts::OPEN_LIVERY),
         };
         let overlays = [
@@ -998,7 +1596,11 @@ impl EditorApp {
         // Home, name, save state, the two dividers, then the right side: zoom and buttons.
         let right = 3.0 * ICON + 56.0 + DIVIDER + 2.0 * ICON + if doc { ICON } else { 0.0 };
         let fixed = ICON + 4.0 + 2.0 * DIVIDER + right + 12.0;
-        let save = if doc { SAVE_W + 8.0 } else { 0.0 };
+        let save = if doc {
+            SAVE_W + 8.0 + widgets::button_width(p, true, texts::EXPORT) + 4.0
+        } else {
+            0.0
+        };
         let title = title_width(p, name, tags, clickable);
         let available = ui.available_width();
         if fixed + title + save + livery + overlays <= available {
@@ -1013,6 +1615,8 @@ impl EditorApp {
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let mut go_home = false;
         let mut save = false;
+        let mut export = false;
+        let (mut undo, mut redo) = (false, false);
         // The name shown: the livery of the library (with its car), else the template.
         let (icon, name, mut tags, clickable) = match (&self.doc, &self.project) {
             (Some(doc), _) => {
@@ -1051,9 +1655,42 @@ impl EditorApp {
             if let Some(doc) = &self.doc {
                 ui.add_space(6.0);
                 save = save_control(ui, doc.dirty, level == 2);
+                ui.add_space(4.0);
+                let exporting = self.export_job.is_some();
+                ui.add_enabled_ui(!exporting, |ui| {
+                    let text = if exporting {
+                        texts::EXPORTING
+                    } else {
+                        texts::EXPORT
+                    };
+                    export = widgets::button(ui, Some(theme::icon::EXPORT), text, false)
+                        .on_hover_text(texts::EXPORT_HINT)
+                        .clicked();
+                });
             }
 
-            if self.project.is_some() {
+            if let Some(doc) = &self.doc {
+                divider(ui);
+                let ctx = ui.ctx().clone();
+                let mut on = doc.shown;
+                widgets::toggle(
+                    ui,
+                    theme::icon::BRUSH,
+                    label(texts::LIVERY, 2),
+                    &mut on,
+                    texts::LIVERY_SHOWN_HINT,
+                );
+                let (can_undo, can_redo) = (doc.edit.can_undo(), doc.edit.can_redo());
+                if on != doc.shown {
+                    self.set_livery_visible(&ctx, on);
+                }
+                ui.add_enabled_ui(can_undo, |ui| {
+                    undo = widgets::icon_button(ui, theme::icon::UNDO, texts::UNDO).clicked();
+                });
+                ui.add_enabled_ui(can_redo, |ui| {
+                    redo = widgets::icon_button(ui, theme::icon::REDO, texts::REDO).clicked();
+                });
+            } else if self.project.is_some() {
                 divider(ui);
                 let ctx = ui.ctx().clone();
                 match self
@@ -1063,11 +1700,7 @@ impl EditorApp {
                 {
                     None => {
                         let mut off = false;
-                        let (text, hint) = if self.doc.is_some() {
-                            (texts::IMPORT_LIVERY, texts::IMPORT_LIVERY_HINT)
-                        } else {
-                            (texts::OPEN_LIVERY, texts::OPEN_LIVERY_HINT)
-                        };
+                        let (text, hint) = (texts::OPEN_LIVERY, texts::OPEN_LIVERY_HINT);
                         let text = label(text, 2);
                         if widgets::toggle(ui, theme::icon::IMAGE, text, &mut off, hint).clicked() {
                             self.pick_livery();
@@ -1085,16 +1718,15 @@ impl EditorApp {
                         if on != visible {
                             self.set_livery_visible(&ctx, on);
                         }
-                        let close = if self.doc.is_some() {
-                            texts::REMOVE_LIVERY
-                        } else {
-                            texts::CLOSE_LIVERY
-                        };
-                        if widgets::icon_button(ui, theme::icon::CLOSE, close).clicked() {
+                        if widgets::icon_button(ui, theme::icon::CLOSE, texts::CLOSE_LIVERY)
+                            .clicked()
+                        {
                             self.close_livery(&ctx);
                         }
                     }
                 }
+            }
+            if self.project.is_some() {
                 divider(ui);
                 let has = |o: Overlay| self.viewer.available.contains(&o);
                 let (wire, materials, outlines) = (
@@ -1180,6 +1812,17 @@ impl EditorApp {
         if save {
             self.save_doc();
         }
+        if export {
+            self.export_doc();
+        }
+        if let Some(doc) = &mut self.doc {
+            if undo {
+                doc.edit.undo(&mut doc.project.layers);
+            }
+            if redo {
+                doc.edit.redo(&mut doc.project.layers);
+            }
+        }
         if go_home {
             self.go_home();
         }
@@ -1188,7 +1831,14 @@ impl EditorApp {
     fn status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 10.0;
-            if let Some(err) = &self.error {
+            if self.doc.as_ref().is_some_and(|d| d.edit.picking.is_some()) {
+                ui.label(widgets::icon(theme::icon::TARGET, 12.0, theme::ACCENT));
+                ui.label(
+                    RichText::new(texts::PICKING)
+                        .size(12.0)
+                        .color(theme::ACCENT),
+                );
+            } else if let Some(err) = &self.error {
                 ui.label(widgets::icon(theme::icon::WARNING, 12.0, theme::DANGER));
                 ui.label(RichText::new(err).size(12.0).color(theme::DANGER));
             } else if let (Some((x, y)), Some(c)) = (
@@ -1249,30 +1899,55 @@ impl EditorApp {
 
     fn side_panel(&mut self, ui: &mut egui::Ui) {
         let pin_count = self.pins.as_ref().map(|p| p.pins.len());
-        ui.columns(2, |cols| {
-            if widgets::tab(
-                &mut cols[0],
-                theme::icon::LAYERS,
-                texts::TAB_LAYERS,
-                None,
-                self.tab == SideTab::Layers,
-            ) {
-                self.tab = SideTab::Layers;
-            }
-            if widgets::tab(
-                &mut cols[1],
-                theme::icon::PIN,
-                texts::TAB_PINS,
-                pin_count.filter(|n| *n > 0),
-                self.tab == SideTab::Pins,
-            ) {
-                self.tab = SideTab::Pins;
+        let doc = self.doc.is_some();
+        if !doc && self.tab == SideTab::Livery {
+            self.tab = SideTab::Layers;
+        }
+        let mut tabs = Vec::new();
+        if doc {
+            tabs.push((SideTab::Livery, theme::icon::BRUSH, texts::TAB_LIVERY, None));
+        }
+        tabs.push((
+            SideTab::Layers,
+            theme::icon::LAYERS,
+            texts::TAB_LAYERS,
+            None,
+        ));
+        tabs.push((
+            SideTab::Pins,
+            theme::icon::PIN,
+            texts::TAB_PINS,
+            pin_count.filter(|n| *n > 0),
+        ));
+        ui.columns(tabs.len(), |cols| {
+            for (col, (tab, icon, label, count)) in cols.iter_mut().zip(tabs) {
+                if widgets::tab(col, icon, label, count, self.tab == tab) {
+                    self.tab = tab;
+                }
             }
         });
+        let mut livery_action = livery_panel::LiveryAction::None;
         widgets::separator(ui);
         egui::Frame::new()
             .inner_margin(Margin::same(10))
             .show(ui, |ui| match (self.tab, &self.project, &self.composite) {
+                (SideTab::Livery, _, _) => {
+                    if let Some(doc) = &self.doc {
+                        let base = self.livery.as_ref().map(|l| {
+                            l.path
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                                .unwrap_or_default()
+                        });
+                        livery_action = livery_panel::ui(
+                            ui,
+                            &doc.project.layers,
+                            doc.edit.selected,
+                            &doc.edit.errors,
+                            base.as_deref(),
+                        );
+                    }
+                }
                 (SideTab::Pins, Some(_), _) if self.pins.is_some() => {
                     let prof = self.profile.as_ref().map(|lp| &lp.profile);
                     let pins = self.pins.as_mut().unwrap();
@@ -1300,6 +1975,8 @@ impl EditorApp {
                 }
                 _ => {}
             });
+        let ctx = ui.ctx().clone();
+        self.handle_livery_action(&ctx, livery_action);
     }
 
     fn handle_browser(&mut self, action: BrowserAction) {
@@ -1571,6 +2248,9 @@ impl eframe::App for EditorApp {
         if let Some(e) = self.home.error.take() {
             self.error = Some(e);
         }
+        self.poll_export(&ctx);
+        self.handle_commands(&ctx);
+        self.livery_keys(&ctx);
         self.poll_livery(&ctx);
         self.watch_livery();
         self.handle_dropped_files(&ctx);
@@ -1580,7 +2260,11 @@ impl eframe::App for EditorApp {
         }
         if !ctx.egui_wants_keyboard_input()
             && ctx.input(|i| i.key_pressed(egui::Key::L))
-            && let Some(visible) = self.livery.as_ref().map(|l| l.visible)
+            && let Some(visible) = self
+                .doc
+                .as_ref()
+                .map(|d| d.shown)
+                .or(self.livery.as_ref().map(|l| l.visible))
         {
             self.set_livery_visible(&ctx, !visible);
         }
@@ -1629,10 +2313,14 @@ impl eframe::App for EditorApp {
         }
 
         let mut info_action = info_panel::InfoAction::None;
+        let mut editor_action = layer_editor::EditorAction::None;
         if opened
             && let (Some(c), Some(project)) = (&self.composite, &self.project)
             && let Ok(c) = c.read()
         {
+            let profile = self.profile.as_ref().map(|p| &p.profile);
+            let fonts = &self.fonts;
+            let doc = &mut self.doc;
             egui::Panel::right("info")
                 .frame(
                     egui::Frame::new()
@@ -1643,6 +2331,25 @@ impl eframe::App for EditorApp {
                 .resizable(false)
                 .exact_size(300.0)
                 .show(ui, |ui| {
+                    // The selected layer of the livery, above the rest.
+                    if let Some(doc) = doc
+                        && let Some(id) = doc.edit.selected
+                        && let Some(i) = doc.project.layers.iter().position(|l| l.id == id)
+                    {
+                        let n = doc.project.layers.len();
+                        widgets::section(ui, texts::LAYER_SECTION);
+                        editor_action = layer_editor::ui(
+                            ui,
+                            &mut doc.project.layers[i],
+                            profile,
+                            fonts,
+                            doc.edit.picking,
+                            (i + 1 < n, i > 0),
+                        );
+                        ui.add_space(12.0);
+                        widgets::separator(ui);
+                        ui.add_space(10.0);
+                    }
                     info_action = info_panel::ui(
                         ui,
                         &info_panel::InfoContext {
@@ -1665,9 +2372,17 @@ impl eframe::App for EditorApp {
             info_panel::InfoAction::None => {}
             info_panel::InfoAction::Frame(bbox) => self.viewer.frame(bbox),
         }
+        self.handle_editor_action(editor_action);
+        self.sync_edits(&ctx);
 
         let mut clicked = None;
         let mut pin_events = Vec::new();
+        let mut gizmo_events = Vec::new();
+        self.viewer.gizmo = self
+            .doc
+            .as_ref()
+            .filter(|d| d.shown && d.edit.picking.is_none())
+            .and_then(|d| d.edit.gizmo(&d.project.layers));
         let mut home_action = home::HomeAction::None;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG))
@@ -1698,12 +2413,24 @@ impl eframe::App for EditorApp {
                     clicked = info.clicked;
                     self.hovered_pin = info.hovered_pin;
                     pin_events = info.pin_events;
+                    gizmo_events = info.gizmo_events;
                 }
             });
         self.handle_home(home_action);
         let dialog_action = self.home.dialogs(&ctx, &mut self.templates);
         self.handle_home(dialog_action);
-        if let Some((x, y)) = clicked {
+        if let Some(doc) = &mut self.doc {
+            for e in gizmo_events {
+                doc.edit.drag(&mut doc.project.layers, e);
+            }
+        }
+        if let Some((x, y)) = clicked
+            && self.click_livery(x, y)
+        {
+            if self.doc.as_ref().is_some_and(|d| d.edit.selected.is_some()) {
+                self.select(&ctx, None);
+            }
+        } else if let Some((x, y)) = clicked {
             let id = self.pieces.as_ref().and_then(|p| p.piece_at(x, y));
             tracing::debug!(x, y, piece = ?id, "click");
             self.select(&ctx, id);
@@ -1711,6 +2438,15 @@ impl eframe::App for EditorApp {
         }
         self.handle_pin_events(pin_events);
         self.pin_popup(&ctx);
+        // Changes are recorded for undo once over (no button down, no field being typed in).
+        let idle = !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
+        if let Some(doc) = &mut self.doc {
+            doc.edit.record(&doc.project.layers, idle);
+            if doc.project.layers != doc.saved_layers {
+                doc.dirty = true;
+            }
+        }
+        self.sync_edits(&ctx);
         // Delete removes the selected pin (not while typing).
         if self.editing_pin.is_none()
             && !ctx.egui_wants_keyboard_input()
@@ -1774,6 +2510,17 @@ mod tests {
         h.run_steps(2);
     }
 
+    /// A picture of the window when `LMUEDITOR_UI_SHOTS` names a folder (needs a GPU).
+    fn shot(h: &mut Harness<'static, EditorApp>, name: &str) {
+        if let Some(dir) = std::env::var_os("LMUEDITOR_UI_SHOTS") {
+            h.run_steps(2);
+            let image = h.render().expect("a rendered frame");
+            image
+                .save(Path::new(&dir).join(format!("{name}.png")))
+                .unwrap();
+        }
+    }
+
     fn click(h: &mut Harness<'static, EditorApp>, label: &str) {
         h.get_by_role_and_label(egui::Role::Button, label).click();
         h.run_steps(2);
@@ -1808,7 +2555,15 @@ mod tests {
             },
             library: Some(lib.clone()),
         };
-        let mut h = Harness::builder()
+        let mut builder = Harness::builder();
+        if std::env::var_os("LMUEDITOR_UI_SHOTS").is_some() {
+            // The real GPU: a software one is too slow for a 4096 texture.
+            let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+            setup.instance_descriptor.backends = wgpu::Backends::DX12;
+            setup.power_preference = wgpu::PowerPreference::HighPerformance;
+            builder = builder.wgpu_setup(egui_wgpu::WgpuSetup::CreateNew(setup));
+        }
+        let mut h = builder
             .with_size(egui::vec2(1400.0, 900.0))
             .allow_missing_glyphs()
             // The editor's canvas and layer rows have no accessible name yet.
@@ -1856,10 +2611,101 @@ mod tests {
         assert!(app.doc.as_ref().is_some_and(|d| d.dirty));
         assert_eq!(
             app.livery.as_ref().map(|l| l.path.clone()),
-            Some(dir.join("customskin.png"))
+            Some(dir.join("sources").join("base.png"))
         );
-        assert!(dir.join("customskin_region.png").is_file());
+        assert!(dir.join("sources/base_region.png").is_file());
         assert!(app.livery_materials().is_some());
+
+        // Layers: a fill of the selected piece (the roof and left flank), a text on it.
+        let (fx, fy) = (2545, 3465);
+        let ctx = h.ctx.clone();
+        h.state_mut().select(&ctx, Some(84));
+        h.state_mut().tab = SideTab::Livery;
+        h.run_steps(2);
+        click(&mut h, texts::ADD_FILL);
+        click(&mut h, texts::ADD_TEXT);
+        let layers = h.state().doc.as_ref().unwrap().project.layers.clone();
+        assert_eq!(layers.len(), 2);
+        assert!(matches!(
+            layers[0].kind,
+            Kind::Fill {
+                piece: Some(84),
+                ..
+            }
+        ));
+        let Kind::Text { place, .. } = &layers[1].kind else {
+            panic!("text expected")
+        };
+        assert_eq!(place.clip, edit::Clip::Piece(84));
+        let text_at = (place.x as u32, place.y as u32);
+        let px = |h: &Harness<'static, EditorApp>, x, y| {
+            h.state()
+                .composite
+                .as_ref()
+                .unwrap()
+                .read()
+                .unwrap()
+                .image
+                .pixel(x, y)
+        };
+        // The flank is the fill's red where the text is not.
+        let away = (0..4096u32 * 4096)
+            .map(|i| (i % 4096, i / 4096))
+            .find(|&(x, y)| {
+                h.state().pieces.as_ref().unwrap().piece_at(x, y) == Some(84)
+                    && (x.abs_diff(text_at.0) > 600 || y.abs_diff(text_at.1) > 300)
+            })
+            .unwrap();
+        assert_eq!(px(&h, away.0, away.1), Some([200, 32, 44, 255]));
+        assert_eq!(px(&h, fx, fy).map(|p| p[3]), Some(255));
+        // The text is selected: its handles are on screen, the arrows nudge it.
+        assert!(h.state().viewer.gizmo.is_some());
+        h.state_mut().viewer.frame([
+            text_at.0 - 500,
+            text_at.1 - 300,
+            text_at.0 + 500,
+            text_at.1 + 300,
+        ]);
+        shot(&mut h, "edit_text");
+        h.key_press(egui::Key::ArrowRight);
+        h.run_steps(2);
+        let moved =
+            |h: &Harness<'static, EditorApp>| match &h.state().doc.as_ref().unwrap().project.layers
+                [1]
+            .kind
+            {
+                Kind::Text { place, .. } => place.x,
+                _ => unreachable!(),
+            };
+        assert_eq!(moved(&h), text_at.0 as f32 + 1.0);
+        // Undo, then redo, through the keyboard.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(2);
+        assert_eq!(moved(&h), text_at.0 as f32);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+        h.run_steps(2);
+        assert_eq!(moved(&h), text_at.0 as f32 + 1.0);
+
+        // Export: the two TGAs in the livery's folder, the fill in the design.
+        click(&mut h, texts::ADD_FILL);
+        shot(&mut h, "edit_fill");
+        click(&mut h, texts::DELETE);
+        click(&mut h, texts::EXPORT);
+        for _ in 0..600 {
+            h.step();
+            if h.state().export_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(h.state().error.is_none(), "{:?}", h.state().error);
+        let skin = image::open(dir.join("customskin.tga")).unwrap().into_rgb8();
+        assert_eq!(skin.get_pixel(away.0, away.1).0, [200, 32, 44]);
+        let region = image::open(dir.join("customskin_region.tga"))
+            .unwrap()
+            .into_rgb8();
+        // The base image's region map (all sticker, blue) is the starting point.
+        assert_eq!(region.get_pixel(away.0, away.1).0, [0, 0, 255]);
 
         // Ctrl+S writes the project and its thumbnail.
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
@@ -1867,7 +2713,8 @@ mod tests {
         assert!(h.state().doc.as_ref().is_some_and(|d| !d.dirty));
         let saved = library::load(&dir).unwrap();
         assert_eq!(saved.project.pins.len(), 1);
-        assert_eq!(saved.project.livery.as_deref(), Some("customskin.png"));
+        assert_eq!(saved.project.livery.as_deref(), Some("sources/base.png"));
+        assert_eq!(saved.project.layers.len(), 2);
         assert!(saved.thumbnail().is_some());
 
         // Hidden livery, then home: saved on the way out, the template is closed.
@@ -1886,8 +2733,108 @@ mod tests {
         let app = h.state();
         assert_eq!(app.pins.as_ref().map(|p| p.pins.len()), Some(1));
         assert_eq!(app.livery.as_ref().map(|l| l.visible), Some(false));
+        assert_eq!(app.doc.as_ref().map(|d| d.project.layers.len()), Some(2));
+        // Hidden livery: the template shows, without the fill.
+        assert_ne!(px(&h, away.0, away.1), Some([200, 32, 44, 255]));
         assert!(app.doc.as_ref().is_some_and(|d| !d.dirty));
         assert!(app.error.is_none(), "{:?}", app.error);
+
+        // Claude's changes through MCP, done on the editor's frame.
+        let command = |h: &mut Harness<'static, EditorApp>, tool: &str, args: serde_json::Value| {
+            let (reply, mut rx) = lmueditor_mcp::reply_channel();
+            h.state()
+                .shared
+                .write()
+                .unwrap()
+                .commands
+                .push(lmueditor_mcp::Command {
+                    tool: tool.to_owned(),
+                    args,
+                    reply,
+                });
+            for _ in 0..600 {
+                h.step();
+                if let Ok(answer) = rx.try_recv() {
+                    return answer;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            panic!("no answer to {tool}");
+        };
+        let base = command(
+            &mut h,
+            "fill_piece",
+            serde_json::json!({"piece": 0, "color": "#102030"}),
+        )
+        .unwrap();
+        let layers = &h.state().doc.as_ref().unwrap().project.layers;
+        assert_eq!(layers[0].id as u64, base["id"].as_u64().unwrap());
+        assert_eq!(layers[0].name, texts::BASE_COLOR);
+        assert!(h.state().doc.as_ref().unwrap().shown);
+        let logo = root.join("logo.png");
+        image::RgbaImage::from_pixel(64, 32, image::Rgba([0, 160, 80, 255]))
+            .save(&logo)
+            .unwrap();
+        let added = command(
+            &mut h,
+            "add_layer",
+            serde_json::json!({"type": "image", "file": logo, "piece": 84, "width": 300, "rotation": -90}),
+        )
+        .unwrap();
+        assert_eq!(added["layer"]["file"], "sources/logo.png");
+        assert_eq!(
+            added["layer"]["place"]["clip"],
+            serde_json::json!({"piece": 84})
+        );
+        assert!(dir.join("sources/logo.png").is_file());
+        let id = added["id"].clone();
+        assert!(
+            command(
+                &mut h,
+                "update_layer",
+                serde_json::json!({"id": id, "color": "vert"})
+            )
+            .is_err()
+        );
+        assert!(
+            command(
+                &mut h,
+                "update_layer",
+                serde_json::json!({"id": id, "piece": 999})
+            )
+            .is_err()
+        );
+        assert!(
+            command(
+                &mut h,
+                "add_layer",
+                serde_json::json!({"type": "text", "text": "A", "font": "pas-une-police.ttf"})
+            )
+            .is_err()
+        );
+        assert!(command(&mut h, "add_layer", serde_json::json!({"type": "sticker"})).is_err());
+        let moved = command(
+            &mut h,
+            "update_layer",
+            serde_json::json!({"id": id, "x": 2500, "y": 3400}),
+        )
+        .unwrap();
+        assert_eq!(moved["layer"]["place"]["x"], 2500.0);
+        assert_eq!(h.state().doc.as_ref().unwrap().project.layers.len(), 4);
+        let exported = command(&mut h, "export", serde_json::json!({})).unwrap();
+        assert!(
+            exported["skin"]
+                .as_str()
+                .unwrap()
+                .ends_with("customskin.tga")
+        );
+        // Claude sees the layers it made.
+        h.run_steps(2);
+        let shared = h.state().shared.read().unwrap();
+        let doc = shared.project.as_ref().unwrap().document.as_ref().unwrap();
+        assert_eq!(doc.layers.len(), 4);
+        drop(shared);
+        assert!(h.state().error.is_none(), "{:?}", h.state().error);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

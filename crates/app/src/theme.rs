@@ -89,6 +89,12 @@ pub mod icon {
     pub const RENAME: char = '\u{E8AC}';
     pub const COPY: char = '\u{E8C8}';
     pub const CHECK: char = '\u{E73E}';
+    pub const FILL: char = '\u{E790}';
+    pub const FONT: char = '\u{E8D2}';
+    pub const UP: char = '\u{E70E}';
+    pub const UNDO: char = '\u{E7A7}';
+    pub const REDO: char = '\u{E7A6}';
+    pub const EXPORT: char = '\u{EDE1}';
 }
 
 /// Installs fonts and style. Missing Windows fonts fall back to egui's own.

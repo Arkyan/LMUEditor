@@ -67,7 +67,11 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
         "Ouvrir un PSD, importer une image de livrée",
     ),
     ("Alt + clic sur un œil", "Isoler un calque"),
-    ("Suppr", "Supprimer l'épingle sélectionnée"),
+    ("Suppr", "Supprimer l'épingle ou le calque sélectionné"),
+    ("Ctrl + Z, Ctrl + Y", "Annuler, rétablir"),
+    ("Ctrl + D", "Dupliquer le calque"),
+    ("Flèches", "Déplacer le calque (Maj : 10 px)"),
+    ("Maj en tournant", "Par pas de 15°"),
     ("Ctrl + S", "Enregistrer la livrée"),
     ("Ctrl + N", "Nouvelle livrée (depuis l'accueil)"),
     ("Ctrl + O", "Ouvrir un PSD"),
@@ -104,9 +108,7 @@ pub const DELETE_TITLE: &str = "Supprimer la livrée";
 pub const SAVE: &str = "Enregistrer";
 pub const SAVE_HINT: &str = "Enregistrer la livrée dans son dossier (Ctrl+S)";
 pub const SAVED: &str = "Enregistrée";
-pub const IMPORT_LIVERY: &str = "Importer une image";
 pub const IMPORT_LIVERY_HINT: &str = "Copier un customskin.tga (ou PNG) dans le dossier de la livrée et l'afficher. On peut aussi glisser le fichier sur la fenêtre.";
-pub const REMOVE_LIVERY: &str = "Retirer l'image (le fichier reste dans le dossier)";
 pub const OPEN_DOC_FOLDER: &str = "Ouvrir le dossier de la livrée";
 pub const TEMPLATE_MISSING: &str =
     "Le template de cette livrée est introuvable : vérifie le dossier des templates.";
@@ -162,6 +164,78 @@ pub fn saved_in(dir: &str) -> String {
 
 pub fn save_error(e: &str) -> String {
     format!("Livrée non enregistrée : {e}")
+}
+
+// --- Livery editing
+pub const TAB_LIVERY: &str = "Livrée";
+pub const BASE_IMAGE: &str = "Image de base";
+pub const NO_BASE: &str = "Aucune : les calques se posent sur le template.";
+pub const IMPORT_BASE: &str = "Importer une image…";
+pub const REPLACE_BASE: &str = "Remplacer l'image de base";
+pub const REMOVE_BASE: &str = "Retirer l'image de base (le fichier reste dans sources)";
+pub const LIVERY_LAYERS: &str = "Calques de la livrée";
+pub const ADD_FILL: &str = "Aplat";
+pub const ADD_FILL_HINT: &str =
+    "Peindre d'une couleur la pièce sélectionnée, ou toutes les pièces si aucune ne l'est";
+pub const ADD_IMAGE: &str = "Image";
+pub const ADD_IMAGE_HINT: &str =
+    "Ajouter un logo (PNG, JPEG, TGA) : il est copié dans le dossier sources de la livrée";
+pub const ADD_TEXT: &str = "Texte";
+pub const ADD_TEXT_HINT: &str = "Ajouter du texte";
+pub const NEW_TEXT: &str = "TEXTE";
+pub const BASE_COLOR: &str = "Couleur de base";
+pub const NO_LAYER: &str = "Ajoute un aplat sur une pièce, un logo ou un texte.";
+pub const LAYER_SECTION: &str = "Calque";
+pub const LAYER_NAME: &str = "Nom du calque";
+pub const PICK_COLOR: &str = "Choisir la couleur";
+pub const ALL_PIECES: &str = "Toutes les pièces";
+pub const PICK_PIECE: &str = "Choisir la pièce en cliquant sur la texture";
+pub const PICKING: &str = "Clique une pièce sur la texture (Échap pour annuler)";
+pub const FIELD_ROTATION: &str = "Rotation";
+pub const QUARTER_TURN: &str = "Tourner d'un quart de tour";
+pub const FIELD_CLIP: &str = "Limité à";
+pub const FIELD_FILE: &str = "Fichier";
+pub const FIELD_WIDTH: &str = "Largeur";
+pub const FIELD_TEXT: &str = "Texte";
+pub const FIELD_FONT: &str = "Police";
+pub const FIELD_FONT_SIZE: &str = "Taille";
+pub const STICKER: &str = "Sticker";
+pub const STICKER_HINT: &str =
+    "Compte comme sticker dans customskin_region.tga, comme les logos du skill";
+pub const LAYER_UP: &str = "Monter";
+pub const LAYER_DOWN: &str = "Descendre";
+pub const DUPLICATE_LAYER: &str = "Dupliquer (Ctrl+D)";
+pub const UNDO: &str = "Annuler (Ctrl+Z)";
+pub const REDO: &str = "Rétablir (Ctrl+Y)";
+pub const EXPORT: &str = "Exporter";
+pub const EXPORTING: &str = "Export…";
+pub const EXPORT_HINT: &str =
+    "Écrire customskin.tga et customskin_region.tga dans le dossier de la livrée";
+pub const LIVERY_SHOWN_HINT: &str = "Afficher / masquer la livrée sur le template (L)";
+pub const DIALOG_FILTER_IMAGE: &str = "Image (PNG, JPEG, TGA, BMP)";
+
+pub fn stickers_hidden(n: usize) -> String {
+    format!("{n} stickers du template absents de l'image masqués (onglet Calques)")
+}
+
+pub fn fill_name(piece: &str) -> String {
+    format!("Aplat – {piece}")
+}
+
+pub fn layer_eye(name: &str) -> String {
+    format!("Afficher / masquer {name}")
+}
+
+pub fn layer_error(e: &str) -> String {
+    format!("Calque impossible à dessiner : {e}")
+}
+
+pub fn exported(dir: &str) -> String {
+    format!("Livrée exportée dans {dir}")
+}
+
+pub fn export_error(e: &str) -> String {
+    format!("Export impossible : {e}")
 }
 
 // --- Template browser

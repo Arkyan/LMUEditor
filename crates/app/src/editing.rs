@@ -1,0 +1,404 @@
+//! Editing a livery of the library: its layers turned into rasters for the composite, the
+//! selected layer, undo / redo, and the piece being picked on the texture.
+
+use std::collections::HashMap;
+use std::sync::{Arc, RwLock};
+
+use eframe::egui::Vec2;
+use lmueditor_core::cache::LayerCache;
+use lmueditor_core::compose::{Composite, Rect};
+use lmueditor_core::edit::{self, Assets, Clip, EditLayer, Kind, Placement, Raster};
+use lmueditor_core::pieces::Pieces;
+
+use crate::viewer::{Gizmo, GizmoEvent};
+
+/// Changes kept for undo.
+const HISTORY: usize = 200;
+
+/// A piece to choose by clicking the texture, for a layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Pick {
+    /// The piece a fill covers.
+    Fill(u32),
+    /// The piece an image or a text is limited to.
+    Clip(u32),
+}
+
+struct Cached {
+    layer: EditLayer,
+    raster: Option<Arc<Raster>>,
+    /// Size before rotation (images and text), for the handles.
+    size: Option<(f32, f32)>,
+}
+
+#[derive(Default)]
+pub struct Editing {
+    pub assets: Assets,
+    cache: HashMap<u32, Cached>,
+    pub selected: Option<u32>,
+    pub picking: Option<Pick>,
+    /// Layers that could not be drawn, and why.
+    pub errors: HashMap<u32, String>,
+    undo: Vec<Vec<EditLayer>>,
+    redo: Vec<Vec<EditLayer>>,
+    committed: Option<Vec<EditLayer>>,
+    /// The layer as it was when a drag of its handles began.
+    drag_origin: Option<EditLayer>,
+    /// What the composite holds: the layers, and whether the livery was shown.
+    applied: Option<(Vec<EditLayer>, bool)>,
+}
+
+impl Editing {
+    pub fn new(dir: &std::path::Path) -> Self {
+        Editing {
+            assets: Assets::new(dir),
+            ..Default::default()
+        }
+    }
+
+    /// Sends the layers to the composite if they changed; returns the area to re-upload.
+    pub fn sync(
+        &mut self,
+        layers: &[EditLayer],
+        shown: bool,
+        pieces: &Arc<Pieces>,
+        cache: &LayerCache,
+        composite: &RwLock<Composite>,
+    ) -> Result<Option<Rect>, String> {
+        if self
+            .applied
+            .as_ref()
+            .is_some_and(|(l, s)| l == layers && *s == shown)
+        {
+            return Ok(None);
+        }
+        let mut rasters = Vec::new();
+        for layer in layers {
+            let cached = self.cache.get(&layer.id).filter(|c| c.layer == *layer);
+            let raster = match cached {
+                Some(c) => c.raster.clone(),
+                None => {
+                    let (raster, error) = match edit::rasterize(layer, pieces, &mut self.assets) {
+                        Ok(r) => (r.map(Arc::new), None),
+                        Err(e) => (None, Some(e.to_string())),
+                    };
+                    match error {
+                        Some(e) => self.errors.insert(layer.id, e),
+                        None => self.errors.remove(&layer.id),
+                    };
+                    let size = edit::natural_size(layer, &mut self.assets);
+                    self.cache.insert(
+                        layer.id,
+                        Cached {
+                            layer: layer.clone(),
+                            raster: raster.clone(),
+                            size,
+                        },
+                    );
+                    raster
+                }
+            };
+            rasters.extend(raster);
+        }
+        self.cache
+            .retain(|id, _| layers.iter().any(|l| l.id == *id));
+        self.errors
+            .retain(|id, _| layers.iter().any(|l| l.id == *id));
+        let shown_rasters = if shown { rasters } else { Vec::new() };
+        let dirty = composite
+            .write()
+            .map_err(|_| "composite locked".to_owned())?
+            .set_edits(cache, shown_rasters, Some(pieces.clone()))
+            .map_err(|e| e.to_string())?;
+        self.applied = Some((layers.to_vec(), shown));
+        Ok(dirty)
+    }
+
+    /// Rasters of the visible layers, bottom to top, and which of them are stickers.
+    pub fn rasters(&self, layers: &[EditLayer]) -> (Vec<Arc<Raster>>, Vec<bool>) {
+        layers
+            .iter()
+            .filter_map(|l| {
+                let r = self.cache.get(&l.id)?.raster.clone()?;
+                Some((r, l.is_sticker()))
+            })
+            .unzip()
+    }
+
+    /// Topmost image or text drawing at (x, y).
+    pub fn hit(&self, layers: &[EditLayer], x: u32, y: u32, pieces: &Pieces) -> Option<u32> {
+        layers.iter().rev().find_map(|l| {
+            l.placement()?;
+            let r = self.cache.get(&l.id)?.raster.as_ref()?;
+            (r.alpha_at(x, y, &pieces.labels, pieces.size) > 0).then_some(l.id)
+        })
+    }
+
+    /// Handles of the selected image or text.
+    pub fn gizmo(&self, layers: &[EditLayer]) -> Option<Gizmo> {
+        let l = layers.iter().find(|l| Some(l.id) == self.selected)?;
+        let p = l.placement()?;
+        let (w, h) = self.cache.get(&l.id)?.size?;
+        Some(Gizmo {
+            center: Vec2::new(p.x, p.y),
+            size: Vec2::new(w, h),
+            rotation: p.rotation,
+        })
+    }
+
+    /// Applies a drag of the selected layer's handles.
+    pub fn drag(&mut self, layers: &mut [EditLayer], event: GizmoEvent) {
+        let Some(layer) = layers.iter_mut().find(|l| Some(l.id) == self.selected) else {
+            return;
+        };
+        match event {
+            GizmoEvent::Begin => self.drag_origin = Some(layer.clone()),
+            GizmoEvent::End => self.drag_origin = None,
+            GizmoEvent::Move(d) => {
+                if let (Some(o), Some(p)) = (
+                    self.drag_origin.as_ref().and_then(|o| o.placement()),
+                    layer.placement_mut(),
+                ) {
+                    p.x = (o.x + d.x).round();
+                    p.y = (o.y + d.y).round();
+                }
+            }
+            GizmoEvent::Rotate(a) => {
+                if let (Some(o), Some(p)) = (
+                    self.drag_origin.as_ref().and_then(|o| o.placement()),
+                    layer.placement_mut(),
+                ) {
+                    p.rotation = normalize_angle(o.rotation + a);
+                }
+            }
+            GizmoEvent::Scale(f) => {
+                let Some(origin) = &self.drag_origin else {
+                    return;
+                };
+                match (&origin.kind, &mut layer.kind) {
+                    (Kind::Image { width: w0, .. }, Kind::Image { width, .. }) => {
+                        *width = (w0 * f).round().clamp(4.0, 8192.0);
+                    }
+                    (Kind::Text { size: s0, .. }, Kind::Text { size, .. }) => {
+                        *size = (s0 * f).round().clamp(4.0, 2048.0);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    /// Records the layers for undo once a change is over (no button down, no typing).
+    pub fn record(&mut self, layers: &[EditLayer], idle: bool) {
+        match &self.committed {
+            None => self.committed = Some(layers.to_vec()),
+            Some(c) if c != layers && idle => {
+                let before = self.committed.replace(layers.to_vec()).unwrap_or_default();
+                self.undo.push(before);
+                if self.undo.len() > HISTORY {
+                    self.undo.remove(0);
+                }
+                self.redo.clear();
+            }
+            _ => {}
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
+    }
+
+    pub fn undo(&mut self, layers: &mut Vec<EditLayer>) -> bool {
+        self.record(layers, true);
+        let Some(prev) = self.undo.pop() else {
+            return false;
+        };
+        self.redo.push(std::mem::replace(layers, prev));
+        self.committed = Some(layers.clone());
+        self.keep_selection(layers);
+        true
+    }
+
+    pub fn redo(&mut self, layers: &mut Vec<EditLayer>) -> bool {
+        let Some(next) = self.redo.pop() else {
+            return false;
+        };
+        self.undo.push(std::mem::replace(layers, next));
+        self.committed = Some(layers.clone());
+        self.keep_selection(layers);
+        true
+    }
+
+    fn keep_selection(&mut self, layers: &[EditLayer]) {
+        if self
+            .selected
+            .is_some_and(|id| !layers.iter().any(|l| l.id == id))
+        {
+            self.selected = None;
+        }
+    }
+}
+
+/// An angle in (-180, 180].
+pub fn normalize_angle(a: f32) -> f32 {
+    let a = a.rem_euclid(360.0);
+    if a > 180.0 { a - 360.0 } else { a }
+}
+
+/// Where a new image or text goes: the selected piece, else the middle of the view.
+pub fn spot(pieces: &Pieces, piece: Option<u16>, view: Option<[u32; 4]>) -> (Placement, f32) {
+    let (rect, clip) = match piece.and_then(|id| pieces.piece(id)) {
+        Some(p) => (p.bbox, Clip::Piece(p.id)),
+        None => (
+            view.unwrap_or([0, 0, pieces.size, pieces.size]),
+            Clip::Pieces,
+        ),
+    };
+    let [x0, y0, x1, y1] = rect;
+    let (x, y, room) = match clip {
+        Clip::Piece(id) => roomiest(pieces, id, rect),
+        Clip::Pieces => (
+            ((x0 + x1) / 2) as f32,
+            ((y0 + y1) / 2) as f32,
+            ((x1 - x0).min(y1 - y0) as f32 * 0.5),
+        ),
+    };
+    let place = Placement {
+        x,
+        y,
+        rotation: 0.0,
+        clip,
+        sticker: true,
+    };
+    (place, room.max(32.0))
+}
+
+/// The point of a piece farthest from its edges (sampled), and the room around it: a piece
+/// is rarely a rectangle, its box's centre may be outside it.
+fn roomiest(pieces: &Pieces, id: u16, [x0, y0, x1, y1]: [u32; 4]) -> (f32, f32, f32) {
+    let n = pieces.size as i32;
+    let inside = |x: i32, y: i32| {
+        x >= 0 && y >= 0 && x < n && y < n && pieces.labels[(y * n + x) as usize] == id
+    };
+    // Distance to the edge along 8 directions, capped.
+    let clearance = |x: i32, y: i32| {
+        const DIRS: [(i32, i32); 8] = [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, -1),
+        ];
+        DIRS.iter()
+            .map(|&(dx, dy)| {
+                let step = if dx != 0 && dy != 0 { 1.414 } else { 1.0 };
+                let mut k = 1;
+                while k < 2048 && inside(x + dx * k, y + dy * k) {
+                    k += 4;
+                }
+                k as f32 * step
+            })
+            .fold(f32::MAX, f32::min)
+    };
+    let step = (((x1 - x0).max(y1 - y0)) / 48).max(1) as usize;
+    let mut best = (((x0 + x1) / 2) as f32, ((y0 + y1) / 2) as f32, 0.0f32);
+    for y in (y0..y1).step_by(step) {
+        for x in (x0..x1).step_by(step) {
+            if inside(x as i32, y as i32) {
+                let c = clearance(x as i32, y as i32);
+                if c > best.2 {
+                    best = (x as f32, y as f32, c);
+                }
+            }
+        }
+    }
+    // Room for a layer: a little less than the clear diameter.
+    (best.0, best.1, best.2 * 1.6)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layer(id: u32, x: f32) -> EditLayer {
+        EditLayer {
+            id,
+            name: format!("l{id}"),
+            visible: true,
+            opacity: 1.0,
+            kind: Kind::Text {
+                text: "A".into(),
+                font: "ariblk.ttf".into(),
+                size: 50.0,
+                color: [0; 3],
+                place: Placement {
+                    x,
+                    y: 0.0,
+                    rotation: 0.0,
+                    clip: Clip::Pieces,
+                    sticker: true,
+                },
+            },
+        }
+    }
+
+    #[test]
+    fn undo_keeps_finished_changes_only() {
+        let mut e = Editing::default();
+        let mut layers = vec![layer(1, 0.0)];
+        e.record(&layers, true);
+        // A drag: several frames with the button down, one change recorded at the end.
+        for x in [1.0, 2.0, 3.0] {
+            layers[0] = layer(1, x);
+            e.record(&layers, false);
+        }
+        e.record(&layers, true);
+        layers.push(layer(2, 0.0));
+        e.record(&layers, true);
+        assert!(e.undo(&mut layers));
+        assert_eq!(layers, vec![layer(1, 3.0)]);
+        assert!(e.undo(&mut layers));
+        assert_eq!(layers, vec![layer(1, 0.0)]);
+        assert!(!e.undo(&mut layers));
+        assert!(e.redo(&mut layers) && e.redo(&mut layers));
+        assert_eq!(layers.len(), 2);
+        assert!(!e.can_redo());
+        // A new change after an undo drops what could be redone.
+        e.undo(&mut layers);
+        layers[0] = layer(1, 9.0);
+        e.record(&layers, true);
+        assert!(!e.can_redo());
+        // Undo of a change not recorded yet (typing): it is recorded, then undone.
+        layers[0] = layer(1, 10.0);
+        e.selected = Some(1);
+        assert!(e.undo(&mut layers));
+        assert_eq!(layers[0], layer(1, 9.0));
+    }
+
+    #[test]
+    fn handles_move_scale_and_rotate_from_where_the_drag_began() {
+        let mut e = Editing {
+            selected: Some(1),
+            ..Default::default()
+        };
+        let mut layers = vec![layer(1, 100.0)];
+        e.drag(&mut layers, GizmoEvent::Begin);
+        e.drag(&mut layers, GizmoEvent::Move(Vec2::new(10.4, -5.0)));
+        e.drag(&mut layers, GizmoEvent::Move(Vec2::new(20.0, 0.0)));
+        e.drag(&mut layers, GizmoEvent::Scale(2.0));
+        e.drag(&mut layers, GizmoEvent::Rotate(190.0));
+        e.drag(&mut layers, GizmoEvent::End);
+        let Kind::Text { size, place, .. } = &layers[0].kind else {
+            unreachable!()
+        };
+        assert_eq!((place.x, place.y, *size), (120.0, 0.0, 100.0));
+        assert_eq!(place.rotation, -170.0);
+    }
+}
