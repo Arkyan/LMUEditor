@@ -4,8 +4,10 @@
 //! same integer arithmetic as Pillow's `alpha_composite`, so a Python composite of the
 //! reference layers can be compared with it. Only the area that changed is recomposed.
 //!
-//! With a livery, the order is the skill's: the template's full-size layers (base paint,
-//! mask), the livery's base image, the livery's own layers, then the template's stickers.
+//! With a livery, the order is the skill's: the template's full-size paint layers (base),
+//! the livery's base image, the livery's own layers, then the template's other layers in
+//! their order: stickers, carbon, and the mask that blacks out what lies outside the pieces
+//! (template shapes often spill out of their piece, the mask hides it).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -79,6 +81,9 @@ struct Parts<'a> {
     edits: &'a [Arc<Raster>],
     over: Stack<'a>,
     labels: Option<&'a [u16]>,
+    /// With a livery: guide layers (the mask) are drawn outside the pieces only, so they
+    /// black out what spills there without shading the livery (they are not exported).
+    guides_outside: bool,
 }
 
 impl Parts<'_> {
@@ -112,6 +117,26 @@ impl Parts<'_> {
             blend_raster(row, x0, y, r, self.labels, size);
         }
         for (info, img) in &self.over {
+            if self.guides_outside
+                && is_guide(info)
+                && let Some(labels) = self.labels
+            {
+                let mut masked = row.to_vec();
+                blend_row(&mut masked, x0 as i32, y as i32, info, img);
+                let line = &labels[y * size + x0..y * size + x1];
+                for (i, (d, m)) in row
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(masked.as_chunks::<4>().0)
+                    .enumerate()
+                {
+                    if line[i] == 0 {
+                        *d = *m;
+                    }
+                }
+                continue;
+            }
             blend_row(row, x0 as i32, y as i32, info, img);
         }
     }
@@ -183,7 +208,7 @@ fn split<'a>(
             continue;
         }
         let Some(img) = decoded.get(&i) else { continue };
-        if !livery || is_full_size(l, size) {
+        if !livery || (is_full_size(l, size) && !is_guide(l)) {
             under.push((l, img.as_ref()));
         } else {
             over.push((l, img.as_ref()));
@@ -210,6 +235,7 @@ impl Frozen {
             edits: &self.edits,
             over,
             labels: self.pieces.as_ref().map(|p| p.labels.as_slice()),
+            guides_outside: true,
         };
         let mut rgb = vec![0u8; size * size * 3];
         rgb.par_chunks_mut(size * 3).enumerate().for_each_init(
@@ -492,7 +518,12 @@ impl Composite {
             top,
             edits: &self.edits,
             over,
-            labels: self.pieces.as_ref().map(|p| p.labels.as_slice()),
+            labels: self
+                .pieces
+                .as_ref()
+                .or(top.and_then(|t| t.pieces.as_ref()))
+                .map(|p| p.labels.as_slice()),
+            guides_outside: livery,
         };
         self.image.levels[0]
             .par_chunks_mut(size * 4)

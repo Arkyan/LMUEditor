@@ -363,6 +363,7 @@ fn livery_layers_and_export() {
     let pieces = Arc::new(Pieces::load(&p.cache, 4096).unwrap());
     let visible = default_visibility(p.layers());
     let mut c = Composite::new(&p.cache, 4096, visible.clone()).unwrap();
+    let template = c.image.levels[0].clone();
     let dir = std::env::temp_dir().join(format!("lmueditor-export-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("sources")).unwrap();
@@ -417,6 +418,13 @@ fn livery_layers_and_export() {
     assert_eq!(c.image.pixel(fx, fy), Some([20, 40, 200, 255])); // left flank
     assert_eq!(c.image.pixel(2545, 3465), Some([250, 200, 0, 255])); // the logo
     assert_eq!(c.image.pixel(2, 2), Some([0, 0, 0, 255])); // outside: the mask
+    // The mask stays over the template's shapes that spill out of their piece, as without a
+    // livery: outside the pieces, nothing changed.
+    for i in (0..4096 * 4096).step_by(97) {
+        if pieces.labels[i] == 0 {
+            assert_eq!(c.image.levels[0][i * 4..i * 4 + 4], template[i * 4..i * 4 + 4]);
+        }
+    }
 
     let (skin, region) = export::export(
         &dir,
