@@ -227,7 +227,12 @@ struct EditorApp {
     hovered_pin: Option<String>,
     viewer: viewer::Viewer,
     /// The livery's layers the materials view was built for.
-    materials_of: Option<Vec<EditLayer>>,
+    materials_of: Option<editing::Snapshot>,
+    /// The livery's region map as its export writes it, and the state it was made for: what
+    /// Claude's renders and probes see.
+    doc_materials: Option<(editing::Snapshot, Arc<Vec<u8>>)>,
+    /// That map being made in the background, for this state.
+    materials_job: Option<(editing::Snapshot, Receiver<Option<Vec<u8>>>)>,
     /// Template being opened in the background.
     loading: Option<Receiver<OpenResult>>,
     layers: layers_panel::LayersPanel,
@@ -616,24 +621,84 @@ impl EditorApp {
     /// export writes (its logos as sticker, the materials chosen for its layers); else the
     /// shown livery image's, or the template's.
     fn materials_map(&self) -> Option<Vec<u8>> {
+        if self.doc.is_none() {
+            return self.livery_materials().map(|m| m.to_vec());
+        }
+        if let (Some((s, map)), Some(now)) = (&self.doc_materials, self.snapshot())
+            && *s == now
+        {
+            return Some(map.to_vec());
+        }
+        self.livery_region_map()?()
+    }
+
+    /// What makes the livery's region map (as its export writes it), to run here or on
+    /// another thread. `None` without a livery of the library.
+    fn livery_region_map(&self) -> Option<impl FnOnce() -> Option<Vec<u8>> + Send + 'static> {
         let (Some(doc), Some(project), Some(composite), Some(pieces)) =
             (&self.doc, &self.project, &self.composite, &self.pieces)
         else {
-            return self.livery_materials().map(|m| m.to_vec());
+            return None;
         };
         let (rasters, uses) = doc.edit.rasters(&doc.project.layers);
         let frozen = composite.read().ok()?.freeze().with_livery(rasters);
         let base = self.livery.as_ref().and_then(|l| l.materials.clone());
-        lmueditor_core::export::region_map(
-            &frozen,
-            &project.cache,
-            pieces,
-            base.as_deref().map(|m| m.as_slice()),
-            &default_visibility(project.layers()),
-            &uses,
-        )
-        .map_err(|e| tracing::warn!(error = %e, "materials of the livery"))
-        .ok()
+        let cache = project.cache.clone();
+        let pieces = pieces.clone();
+        let default = default_visibility(project.layers());
+        Some(move || {
+            lmueditor_core::export::region_map(
+                &frozen,
+                &cache,
+                &pieces,
+                base.as_deref().map(|m| m.as_slice()),
+                &default,
+                &uses,
+            )
+            .map_err(|e| tracing::warn!(error = %e, "materials of the livery"))
+            .ok()
+        })
+    }
+
+    /// Keeps the livery's region map up to date for Claude: made in the background after a
+    /// change of the user's, at once (`now`) after one of Claude's, so its next render sees it.
+    fn refresh_doc_materials(&mut self, now: bool) {
+        if let Some((s, rx)) = &self.materials_job
+            && let Ok(map) = rx.try_recv()
+        {
+            let s = s.clone();
+            self.materials_job = None;
+            if let Some(map) = map
+                && self.snapshot().as_ref() == Some(&s)
+            {
+                self.doc_materials = Some((s, Arc::new(map)));
+            }
+        }
+        let Some(snapshot) = self.snapshot() else {
+            self.doc_materials = None;
+            return;
+        };
+        if self
+            .doc_materials
+            .as_ref()
+            .is_some_and(|(s, _)| *s == snapshot)
+        {
+            return;
+        }
+        let Some(make) = self.livery_region_map() else {
+            return;
+        };
+        if now {
+            if let Some(map) = make() {
+                self.doc_materials = Some((snapshot, Arc::new(map)));
+            }
+        } else if self.materials_job.is_none() {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(make());
+            });
+            self.materials_job = Some((snapshot, rx));
+        }
     }
 
     /// Overlays that exist for what is on screen (the livery can bring its own materials).
@@ -1008,13 +1073,6 @@ impl EditorApp {
             }
             Ok(None) => {}
             Err(e) => self.error = Some(e),
-        }
-        // The materials view follows the livery's layers.
-        if self.viewer.shown.materials
-            && self.viewer.has_overlay(Overlay::Materials)
-            && self.materials_of.as_ref() != Some(&doc.project.layers)
-        {
-            self.viewer.drop_overlay(Overlay::Materials);
         }
     }
 
@@ -1890,11 +1948,19 @@ impl EditorApp {
             self.record_now();
         }
         // Claude's next call must see the change: the shared state first, then the answers.
+        // Its materials too (a render of them, a probe), as the export would write them.
+        if self.doc.is_some() {
+            self.sync_edits(ctx);
+            self.refresh_doc_materials(true);
+        }
         if let (Ok(mut shared), Some(doc)) = (self.shared.write(), &self.doc)
             && let Some(state) = shared.project.as_mut()
             && let Some(d) = state.document.as_mut()
         {
             d.layers = doc.project.layers.clone();
+            if let Some((_, m)) = &self.doc_materials {
+                state.livery_materials = Some(m.clone());
+            }
         }
         for (reply, result) in replies {
             let _ = reply.send(result);
@@ -2061,7 +2127,15 @@ impl EditorApp {
         state.selection = self.selected;
         let shown = self.livery.as_ref().filter(|l| l.visible);
         state.livery = shown.map(|l| l.path.clone());
-        state.livery_materials = shown.and_then(|l| l.materials.clone());
+        state.livery_materials = match &self.doc {
+            // A livery of the library: what its export writes (layers' materials included).
+            Some(_) => self
+                .doc_materials
+                .as_ref()
+                .map(|(_, m)| m.clone())
+                .or_else(|| shown.and_then(|l| l.materials.clone())),
+            None => shown.and_then(|l| l.materials.clone()),
+        };
         state.view =
             self.viewer
                 .visible_texture_rect()
@@ -2217,7 +2291,7 @@ impl EditorApp {
                     }
                 }
                 (Overlay::Materials, _, Some(p)) => {
-                    self.materials_of = self.doc.as_ref().map(|d| d.project.layers.clone());
+                    self.materials_of = self.snapshot();
                     Some(match self.materials_map() {
                         Some(map) => overlays::materials_from(p.size, &map),
                         None => overlays::materials(p),
@@ -3194,6 +3268,19 @@ impl eframe::App for EditorApp {
             }
         }
         self.sync_edits(&ctx);
+        // The materials view follows the livery: its layers and their materials, its base
+        // image, the template layers shown. Shown or not: hidden, it would come back stale.
+        if self.doc.is_some() && self.viewer.has_overlay(Overlay::Materials) {
+            let now = self.snapshot();
+            if self.materials_of != now {
+                self.viewer.drop_overlay(Overlay::Materials);
+            }
+        }
+        if idle {
+            self.refresh_doc_materials(false);
+        } else if self.materials_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         // Delete removes the selected pin (not while typing).
         if self.editing_pin.is_none()
             && !ctx.egui_wants_keyboard_input()
@@ -4163,14 +4250,42 @@ mod tests {
         let map = h.state().materials_map().unwrap();
         eprintln!("materials map in {:?}", t0.elapsed());
         assert_eq!(map[(y * 4096 + x) as usize], Material::Sticker as u8);
-        assert_eq!(h.state().materials_of.as_ref(), Some(&layers(&h)));
+        let shown_for = |h: &Harness<'static, EditorApp>| {
+            h.state().materials_of.as_ref().map(|s| s.layers.clone())
+        };
+        assert_eq!(shown_for(&h), Some(layers(&h)));
         h.state_mut().doc.as_mut().unwrap().project.layers[0]
             .set_region_material(Some(Material::Other));
         h.run_steps(3);
-        assert_eq!(h.state().materials_of.as_ref(), Some(&layers(&h)));
+        assert_eq!(shown_for(&h), Some(layers(&h)));
         let map = h.state().materials_map().unwrap();
         assert_eq!(map[(y * 4096 + x) as usize], Material::Other as u8);
         shot(&mut h, "materials_view");
+        // Changed while the view is hidden (Claude at work): shown again, it is up to date.
+        h.state_mut().viewer.shown.materials = false;
+        h.run_steps(2);
+        h.state_mut().doc.as_mut().unwrap().project.layers[0]
+            .set_region_material(Some(Material::Carbon));
+        h.run_steps(2);
+        h.state_mut().viewer.shown.materials = true;
+        h.run_steps(3);
+        assert_eq!(shown_for(&h), Some(layers(&h)));
+        // Claude's renders and probes see the same map once it is made.
+        let t0 = std::time::Instant::now();
+        loop {
+            h.run_steps(1);
+            let shared = h.state().shared.read().unwrap();
+            let m = shared
+                .project
+                .as_ref()
+                .and_then(|p| p.livery_materials.clone());
+            if m.is_some_and(|m| m[(y * 4096 + x) as usize] == Material::Carbon as u8) {
+                break;
+            }
+            drop(shared);
+            assert!(t0.elapsed().as_secs() < 20, "the shared map never followed");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
