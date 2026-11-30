@@ -218,6 +218,31 @@ pub fn stickers_hidden(n: usize) -> String {
     format!("{n} stickers du template absents de l'image masqués (onglet Calques)")
 }
 
+pub const SEND_TO_GAME: &str = "Envoyer au jeu";
+pub const GAME_FOLDER_NEEDED: &str =
+    "Indique d'abord le dossier UserData\\Liveries du jeu dans « Dossiers ».";
+
+pub fn send_hint(dir: &str) -> String {
+    format!(
+        "Exporter puis copier customskin.tga et customskin_region.tga à la racine de {dir}, où le jeu lit la livrée active (le Showroom la recharge tout seul)"
+    )
+}
+
+pub fn sent(dir: &str, backup: Option<&str>) -> String {
+    match backup {
+        Some(b) => format!("Livrée envoyée au jeu ({dir}) ; la précédente est rangée dans {b}"),
+        None => format!("Livrée envoyée au jeu ({dir})"),
+    }
+}
+
+pub fn send_error(e: &str) -> String {
+    format!("envoi au jeu impossible : {e} (le jeu utilise peut-être le fichier)")
+}
+
+pub fn in_game_since(date: &str) -> String {
+    format!("Dans le jeu depuis le {date}")
+}
+
 pub fn fill_name(piece: &str) -> String {
     format!("Aplat – {piece}")
 }
@@ -262,8 +287,7 @@ pub const SETTINGS_TITLE: &str = "Dossiers";
 pub const TEMPLATES_DIR: &str = "Templates de livrées";
 pub const TEMPLATES_DIR_HELP: &str = r"Le dossier Support\LiveryTemplates du jeu, ou une copie : ses voitures apparaissent dans la liste.";
 pub const LIVERIES_DIR: &str = r"Livrées perso (UserData\Liveries)";
-pub const LIVERIES_DIR_HELP: &str =
-    "Là où le jeu lit tes livrées. Servira à l'export ; pour l'instant, LMUEditor n'y écrit rien.";
+pub const LIVERIES_DIR_HELP: &str = "Là où le jeu lit la livrée active : « Envoyer au jeu » y copie customskin.tga et sa carte des matières (une livrée qui n'y a pas été mise par LMUEditor est d'abord rangée dans ancienne_livree).";
 pub const BROWSE: &str = "Parcourir…";
 pub const CLEAR: &str = "Effacer";
 pub const NOT_SET: &str = "non défini";

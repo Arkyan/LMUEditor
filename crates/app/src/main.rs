@@ -127,7 +127,13 @@ struct Doc {
     edit: editing::Editing,
 }
 
-type ExportResult = Result<PathBuf, String>;
+/// An export done: the livery's folder, and what sending it to the game did.
+struct Exported {
+    dir: PathBuf,
+    sent: Option<lmueditor_core::export::SendReport>,
+}
+
+type ExportResult = Result<Exported, String>;
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum SideTab {
@@ -161,6 +167,8 @@ struct EditorApp {
     doc: Option<Doc>,
     /// Livery of the library whose template is being opened.
     doc_pending: Option<library::Entry>,
+    /// Where the settings are saved (`None`: `%APPDATA%\LMUEditor\settings.json`).
+    settings_path: Option<PathBuf>,
     /// Export running in the background.
     export_job: Option<Receiver<ExportResult>>,
     /// Claude's export calls waiting for it.
@@ -238,6 +246,13 @@ impl EditorApp {
         // `LMUEditor <template.psd> [livery.tga]`, or `LMUEditor <livery folder>`
         app.open_files(std::env::args_os().skip(1).map(PathBuf::from).collect());
         app
+    }
+
+    fn save_settings(&self) -> std::io::Result<()> {
+        match &self.settings_path {
+            Some(p) => self.settings.save_to(p),
+            None => self.settings.save(),
+        }
     }
 
     fn open(&mut self, path: PathBuf) {
@@ -1179,10 +1194,29 @@ impl EditorApp {
     }
 
     /// Writes customskin.tga and customskin_region.tga into the livery's folder.
-    fn export_doc(&mut self) {
+    fn export_doc(&mut self, to_game: bool) {
         if self.export_job.is_some() {
             return;
         }
+        // Where the game reads the livery: asked for first if it is not set.
+        let game_dir = match (to_game, &self.settings.game.liveries) {
+            (false, _) => None,
+            (true, Some(d)) => Some(d.clone()),
+            (true, None) => {
+                self.error = Some(texts::GAME_FOLDER_NEEDED.to_owned());
+                self.settings_window.open = true;
+                for reply in self.export_replies.drain(..) {
+                    let _ = reply.send(Err(texts::GAME_FOLDER_NEEDED.to_owned()));
+                }
+                return;
+            }
+        };
+        let last = self.settings.sent.clone();
+        let name = self
+            .doc
+            .as_ref()
+            .map(|d| d.project.name.clone())
+            .unwrap_or_default();
         self.save_doc();
         let (Some(doc), Some(project), Some(composite), Some(pieces)) =
             (&self.doc, &self.project, &self.composite, &self.pieces)
@@ -1210,9 +1244,23 @@ impl EditorApp {
                 &default,
                 &sticker,
             )
-            .map(|_| dir.clone())
-            .map_err(|e| e.to_string());
-            tracing::info!(dir = %dir.display(), secs = t0.elapsed().as_secs_f32(), ok = result.is_ok(), "livery exported");
+            .map_err(|e| e.to_string())
+            .and_then(|_| {
+                tracing::info!(dir = %dir.display(), secs = t0.elapsed().as_secs_f32(), "livery exported");
+                let sent = game_dir
+                    .map(|g| {
+                        lmueditor_core::export::send_to_game(&dir, &name, &g, last.as_ref())
+                            .map_err(|e| texts::send_error(&e.to_string()))
+                    })
+                    .transpose()?;
+                if let Some(s) = &sent {
+                    tracing::info!(target = %s.target.display(), backup = ?s.backup, "livery sent to the game");
+                }
+                Ok(Exported {
+                    dir: dir.clone(),
+                    sent,
+                })
+            });
             let _ = tx.send(result);
         });
         self.export_job = Some(rx);
@@ -1223,17 +1271,39 @@ impl EditorApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         let Ok(result) = rx.try_recv() else { return };
         self.export_job = None;
-        let answer = result.as_ref().map(|dir| {
+        let answer = result.as_ref().map(|done| {
+            let path = |f: &str| done.dir.join(f).display().to_string();
             serde_json::json!({
-                "skin": dir.join(lmueditor_core::export::SKIN_FILE).display().to_string(),
-                "region": dir.join(lmueditor_core::export::REGION_FILE).display().to_string(),
+                "skin": path(lmueditor_core::export::SKIN_FILE),
+                "region": path(lmueditor_core::export::REGION_FILE),
+                "sent_to_game": done.sent.as_ref().map(|s| serde_json::json!({
+                    "folder": s.target.display().to_string(),
+                    "previous_livery_put_aside_in": s.backup.as_ref().map(|b| b.display().to_string()),
+                })),
             })
         });
         for reply in self.export_replies.drain(..) {
             let _ = reply.send(answer.clone().map_err(Clone::clone));
         }
         match result {
-            Ok(dir) => {
+            Ok(Exported {
+                sent: Some(report), ..
+            }) => {
+                self.error = None;
+                self.info = texts::sent(
+                    &report.target.display().to_string(),
+                    report
+                        .backup
+                        .as_ref()
+                        .map(|b| b.display().to_string())
+                        .as_deref(),
+                );
+                self.settings.sent = Some(report.sent);
+                if let Err(e) = self.save_settings() {
+                    tracing::warn!(error = %e, "settings not saved");
+                }
+            }
+            Ok(Exported { dir, sent: None }) => {
                 self.error = None;
                 self.info = texts::exported(&dir.display().to_string());
             }
@@ -1264,8 +1334,9 @@ impl EditorApp {
                     let _ = cmd.reply.send(Err("no livery open".into()));
                     continue;
                 }
-                self.export_doc();
+                let to_game = cmd.args.get("to_game").and_then(|v| v.as_bool()) == Some(true);
                 self.export_replies.push(cmd.reply);
+                self.export_doc(to_game);
                 continue;
             }
             let result = self.run_command(&cmd.tool, cmd.args);
@@ -1597,7 +1668,12 @@ impl EditorApp {
         let right = 3.0 * ICON + 56.0 + DIVIDER + 2.0 * ICON + if doc { ICON } else { 0.0 };
         let fixed = ICON + 4.0 + 2.0 * DIVIDER + right + 12.0;
         let save = if doc {
-            SAVE_W + 8.0 + widgets::button_width(p, true, texts::EXPORT) + 4.0
+            SAVE_W
+                + 8.0
+                + widgets::button_width(p, true, texts::EXPORT)
+                + 4.0
+                + widgets::button_width(p, true, texts::SEND_TO_GAME)
+                + 4.0
         } else {
             0.0
         };
@@ -1616,6 +1692,7 @@ impl EditorApp {
         let mut go_home = false;
         let mut save = false;
         let mut export = false;
+        let mut send = false;
         let (mut undo, mut redo) = (false, false);
         // The name shown: the livery of the library (with its car), else the template.
         let (icon, name, mut tags, clickable) = match (&self.doc, &self.project) {
@@ -1665,6 +1742,14 @@ impl EditorApp {
                     };
                     export = widgets::button(ui, Some(theme::icon::EXPORT), text, false)
                         .on_hover_text(texts::EXPORT_HINT)
+                        .clicked();
+                    ui.add_space(4.0);
+                    let hint = match &self.settings.game.liveries {
+                        Some(d) => texts::send_hint(&d.display().to_string()),
+                        None => texts::GAME_FOLDER_NEEDED.to_owned(),
+                    };
+                    send = widgets::button(ui, Some(theme::icon::GAME), texts::SEND_TO_GAME, false)
+                        .on_hover_text(hint)
                         .clicked();
                 });
             }
@@ -1812,8 +1897,8 @@ impl EditorApp {
         if save {
             self.save_doc();
         }
-        if export {
-            self.export_doc();
+        if export || send {
+            self.export_doc(send);
         }
         if let Some(doc) = &mut self.doc {
             if undo {
@@ -1939,12 +2024,20 @@ impl EditorApp {
                                 .map(|n| n.to_string_lossy().into_owned())
                                 .unwrap_or_default()
                         });
+                        let in_game = self
+                            .settings
+                            .sent
+                            .as_ref()
+                            .filter(|s| s.livery == doc.dir)
+                            .and_then(|s| library::day_of(&s.at))
+                            .map(|(y, m, d)| texts::in_game_since(&texts::short_date(y, m, d)));
                         livery_action = livery_panel::ui(
                             ui,
                             &doc.project.layers,
                             doc.edit.selected,
                             &doc.edit.errors,
                             base.as_deref(),
+                            in_game.as_deref(),
                         );
                     }
                 }
@@ -2292,7 +2385,7 @@ impl eframe::App for EditorApp {
             if library_changed && self.doc.is_none() {
                 self.home.reload(&self.settings.library_dir());
             }
-            if let Err(e) = self.settings.save() {
+            if let Err(e) = self.save_settings() {
                 tracing::warn!(error = %e, "settings not saved");
                 self.error = Some(format!("{} : {e}", texts::SETTINGS_SAVE_FAILED));
             }
@@ -2548,13 +2641,20 @@ mod tests {
             .save(root.join("v1_region.png"))
             .unwrap();
 
+        // The game's Liveries folder, with a livery of the user's own already active.
+        let game = root.join("Le Mans Ultimate/UserData/Liveries");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("customskin.tga"), b"their livery").unwrap();
+        std::fs::write(game.join("customskin_region.tga"), b"their region").unwrap();
         let settings = Settings {
             game: GameFolders {
                 templates: Some(templates.clone()),
                 liveries: None,
             },
             library: Some(lib.clone()),
+            sent: None,
         };
+        let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
         if std::env::var_os("LMUEDITOR_UI_SHOTS").is_some() {
             // The real GPU: a software one is too slow for a 4096 texture.
@@ -2572,6 +2672,8 @@ mod tests {
             .build_eframe(|_| {
                 let mut app = EditorApp {
                     settings,
+                    // Never the user's own settings file.
+                    settings_path: Some(settings_file),
                     ..Default::default()
                 };
                 app.templates.reload(Some(&templates));
@@ -2821,6 +2923,44 @@ mod tests {
         .unwrap();
         assert_eq!(moved["layer"]["place"]["x"], 2500.0);
         assert_eq!(h.state().doc.as_ref().unwrap().project.layers.len(), 4);
+        // Sending to the game without its folder: refused, the folders dialog opens.
+        assert!(command(&mut h, "export", serde_json::json!({"to_game": true})).is_err());
+        assert!(h.state().settings_window.open);
+        h.state_mut().settings_window.open = false;
+        // The app's settings file is not touched by the test: only the folder in memory.
+        h.state_mut().settings.game.liveries = Some(game.clone());
+        let sent = command(&mut h, "export", serde_json::json!({"to_game": true})).unwrap();
+        let put_aside = sent["sent_to_game"]["previous_livery_put_aside_in"]
+            .as_str()
+            .expect("the user's livery put aside");
+        assert_eq!(
+            std::fs::read(Path::new(put_aside).join("customskin.tga")).unwrap(),
+            b"their livery"
+        );
+        assert_eq!(
+            std::fs::read(game.join("customskin.tga")).unwrap(),
+            std::fs::read(dir.join("customskin.tga")).unwrap()
+        );
+        assert_eq!(
+            h.state().settings.sent.as_ref().map(|s| s.livery.clone()),
+            Some(dir.clone())
+        );
+        assert!(root.join("settings.json").is_file());
+        // Sent again after a change: LMUEditor's own livery is replaced, nothing put aside.
+        command(
+            &mut h,
+            "update_layer",
+            serde_json::json!({"id": id, "x": 2510}),
+        )
+        .unwrap();
+        let again = command(&mut h, "export", serde_json::json!({"to_game": true})).unwrap();
+        assert!(again["sent_to_game"]["previous_livery_put_aside_in"].is_null());
+        assert_eq!(
+            std::fs::read_dir(game.join("ancienne_livree"))
+                .unwrap()
+                .count(),
+            1
+        );
         let exported = command(&mut h, "export", serde_json::json!({})).unwrap();
         assert!(
             exported["skin"]

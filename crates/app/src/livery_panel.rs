@@ -36,8 +36,17 @@ pub fn ui(
     selected: Option<u32>,
     errors: &HashMap<u32, String>,
     base: Option<&str>,
+    in_game: Option<&str>,
 ) -> LiveryAction {
     let mut action = LiveryAction::None;
+    if let Some(text) = in_game {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(widgets::icon(theme::icon::GAME, 13.0, theme::OK));
+            ui.label(RichText::new(text).size(12.0).color(theme::TEXT_WEAK));
+        });
+        ui.add_space(8.0);
+    }
 
     widgets::section(ui, texts::BASE_IMAGE);
     match base {

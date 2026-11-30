@@ -148,6 +148,15 @@ pub struct LayerIdArgs {
     pub id: u32,
 }
 
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ExportArgs {
+    /// Also copy the two files to the root of the game's UserData/Liveries, where the game
+    /// reads the active livery (a livery LMUEditor did not put there is moved to
+    /// ancienne_livree first). Do it when the user asks to see it in the game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_game: Option<bool>,
+}
+
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct FillPieceArgs {
     /// The piece to paint (0 = every piece: the base colour).
@@ -617,10 +626,14 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Saves the livery and writes customskin.tga and customskin_region.tga (4096 px, 24-bit, uncompressed) into its folder, ready for the game's UserData/Liveries. Takes a few seconds."
+        description = "Saves the livery and writes customskin.tga and customskin_region.tga (4096 px, 24-bit, uncompressed) into its folder, ready for the game. With to_game, also copies them into the game's UserData/Liveries (the Showroom reloads them). Takes a few seconds."
     )]
-    async fn export(&self) -> Result<CallToolResult, McpError> {
-        self.command("export", json!({})).await
+    async fn export(
+        &self,
+        Parameters(args): Parameters<ExportArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("export", forward).await
     }
 
     #[tool(
