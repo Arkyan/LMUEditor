@@ -360,13 +360,17 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
     });
     ui.add_space(4.0);
 
+    // Its material only (a carbon eraser): no colour to set.
+    let material_only = layer.material_only;
     match &mut layer.kind {
         Kind::Fill {
             color: c,
             piece,
             area,
         } => {
-            field(ui, texts::FIELD_COLOR, |ui| color(ui, c, palette));
+            if !material_only {
+                field(ui, texts::FIELD_COLOR, |ui| color(ui, c, palette));
+            }
             let (pick, all) = target(
                 ui,
                 texts::FIELD_PIECE,
@@ -419,7 +423,9 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
             edge,
             place,
         } => {
-            field(ui, texts::FIELD_COLOR, |ui| color(ui, c, palette));
+            if !material_only {
+                field(ui, texts::FIELD_COLOR, |ui| color(ui, c, palette));
+            }
             field(ui, texts::FIELD_SHAPE, |ui| {
                 ui.selectable_value(shape, ZoneShape::Rectangle, texts::SHAPE_RECTANGLE);
                 ui.selectable_value(shape, ZoneShape::Ellipse, texts::SHAPE_ELLIPSE);
@@ -532,6 +538,13 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
     }
     mirror_field(ui, layer, cx, &mut action);
     material_field(ui, layer);
+    // A fill or a zone can set its material without drawing (a carbon eraser).
+    if matches!(layer.kind, Kind::Fill { .. } | Kind::Zone { .. }) {
+        field(ui, "", |ui| {
+            ui.checkbox(&mut layer.material_only, texts::MATERIAL_ONLY)
+                .on_hover_text(texts::MATERIAL_ONLY_HINT);
+        });
+    }
     field(ui, texts::FIELD_OPACITY, |ui| {
         let mut pct = (layer.opacity * 100.0).round();
         ui.add(
@@ -574,7 +587,7 @@ pub fn palette(layers: &[EditLayer]) -> Vec<[u8; 3]> {
         Some(e) => e.1 += 1,
         None => count.push((c, 1)),
     };
-    for l in layers {
+    for l in layers.iter().filter(|l| !l.material_only) {
         match &l.kind {
             Kind::Fill { color, .. } => add(*color),
             Kind::Zone { color, edge, .. } => {

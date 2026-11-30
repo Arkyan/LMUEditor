@@ -40,7 +40,9 @@ logo the largest size its piece allows; split_base turns an existing livery imag
 image) into such layers, to rework a livery made elsewhere; mirror: true \
 copies a layer on the other side of the car (left door -> right door) and keeps it in step. The \
 template's stickers stay on top, as in the game; set_template_layers hides one the livery should \
-not have (find it with list_layers or probe). Check the result with render_region, then \
+not have (find it with list_layers or probe). To remove the template's carbon somewhere, add a \
+zone (or a fill of the piece) with material \"paint\" and material_only true: a carbon eraser that \
+draws nothing; render_region with the materials overlay shows the result at once. Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
 // ---------------------------------------------------------------- arguments
@@ -183,6 +185,12 @@ pub struct LayerArgs {
     /// template's carbon), "carbon", "other" (chrome, matte...), "sticker", or "unchanged".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
+    /// true: the layer draws nothing on the texture and only writes its material where it
+    /// would draw. A carbon eraser: a zone (or a fill of a piece) with material "paint" and
+    /// material_only true turns the template's carbon under it into paint, the livery's colours
+    /// left as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_only: Option<bool>,
     /// Also draw the layer on the other side of the car, across the mirror axis, kept in step
     /// with it (a logo on the left door appears on the right one). Fills and zones are
     /// reflected onto the mirror piece; images and texts stay readable (see mirror_turn).

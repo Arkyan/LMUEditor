@@ -14,6 +14,8 @@ pub enum InfoAction {
     None,
     /// Frame this box in the view.
     Frame([u32; 4]),
+    /// Turn the template's carbon of this piece into paint (an invisible fill set to paint).
+    RemoveCarbon(u16),
 }
 
 /// What the panel shows.
@@ -28,6 +30,17 @@ pub struct InfoContext<'a> {
     pub layers: &'a [LayerInfo],
     pub hover: Option<(u32, u32)>,
     pub selected: Option<u16>,
+    /// The livery's own region map, as its export writes it (a livery of the library).
+    pub materials: Option<&'a [u8]>,
+    /// A livery of the library is open: its pieces can lose their carbon.
+    pub editable: bool,
+}
+
+impl InfoContext<'_> {
+    /// The material map in force: the livery's (its layers included), else its image's.
+    fn map(&self) -> Option<&[u8]> {
+        self.materials.or(self.livery.and_then(|(_, m)| m))
+    }
 }
 
 /// Name of a piece in the profile.
@@ -175,8 +188,8 @@ fn selected_piece(ui: &mut egui::Ui, cx: &InfoContext, action: &mut InfoAction) 
     ui.add_space(2.0);
     // With a livery that has a region map, the materials are the livery's.
     let shares = cx
-        .livery
-        .and_then(|(_, map)| p.shares_in(piece.id, map?))
+        .map()
+        .and_then(|map| p.shares_in(piece.id, map))
         .unwrap_or(piece.materials);
     for m in Material::ALL {
         let share = shares[m as usize];
@@ -189,12 +202,22 @@ fn selected_piece(ui: &mut egui::Ui, cx: &InfoContext, action: &mut InfoAction) 
     if widgets::button(ui, Some(theme::icon::FIT), texts::FRAME_PIECE, false).clicked() {
         *action = InfoAction::Frame(piece.bbox);
     }
+    // Carbon of the template left on it: it can become paint.
+    if cx.editable && shares[Material::Carbon as usize] >= 0.0005 {
+        ui.add_space(4.0);
+        if widgets::button(ui, Some(theme::icon::ERASER), texts::REMOVE_CARBON, false)
+            .on_hover_text(texts::REMOVE_CARBON_HINT)
+            .clicked()
+        {
+            *action = InfoAction::RemoveCarbon(piece.id);
+        }
+    }
 }
 
 /// Material under a point: the livery's region map when there is one, else the template's.
 fn material_at(cx: &InfoContext, x: u32, y: u32) -> Option<Material> {
     let pieces = cx.pieces?;
-    match cx.livery.and_then(|(_, map)| map) {
+    match cx.map() {
         Some(map) => map
             .get((y * pieces.size + x) as usize)
             .map(|&m| Material::from_u8(m)),

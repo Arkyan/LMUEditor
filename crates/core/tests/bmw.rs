@@ -385,6 +385,7 @@ fn livery_layers_and_export() {
             },
             material: None,
             mirror: None,
+            material_only: false,
         },
         EditLayer {
             id: 2,
@@ -408,6 +409,7 @@ fn livery_layers_and_export() {
             },
             material: None,
             mirror: None,
+            material_only: false,
         },
     ];
     let mut assets = Assets::new(&dir);
@@ -483,6 +485,7 @@ fn livery_layers_and_export() {
         },
         material: None,
         mirror: None,
+        material_only: false,
     };
     repaint.set_region_material(Some(Material::Paint));
     let raster = Arc::new(
@@ -608,6 +611,7 @@ fn mirror_copies_match_the_skill() {
         },
         material: None,
         mirror: Some(MirrorCopy::default()),
+        material_only: false,
     };
     let copy = |l: &EditLayer| {
         let c = l.mirror_copy(&pieces, prof.as_ref()).expect("a copy");
@@ -681,6 +685,7 @@ fn largest_logo_that_fits() {
             },
             material: None,
             mirror: None,
+            material_only: false,
         }
     };
     let width = |l: &EditLayer| match &l.kind {

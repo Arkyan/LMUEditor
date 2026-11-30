@@ -26,6 +26,8 @@ pub enum LiveryAction {
     ToggleVisible(u32),
     AddFill,
     AddZone(ZoneKind),
+    /// An invisible zone that turns the template's carbon under it into paint.
+    AddEraser,
     AddImage,
     AddText,
     /// Layer dragged to this place (index in the bottom-to-top list), into this folder (or out
@@ -184,7 +186,7 @@ pub fn ui(
         .inner;
     egui::Popup::menu(&add).show(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        let items: [(char, &str, &str, LiveryAction); 6] = [
+        let items: [(char, &str, &str, LiveryAction); 7] = [
             (
                 theme::icon::FILL,
                 texts::ADD_FILL,
@@ -208,6 +210,12 @@ pub fn ui(
                 texts::ADD_BAND,
                 texts::ADD_BAND_HINT,
                 LiveryAction::AddZone(ZoneKind::Band),
+            ),
+            (
+                theme::icon::ERASER,
+                texts::ADD_ERASER,
+                texts::ADD_ERASER_HINT,
+                LiveryAction::AddEraser,
             ),
             (
                 theme::icon::IMAGE,
@@ -650,6 +658,16 @@ fn row(
     // Kind, with the fill's colour as a swatch.
     let icon_c = egui::pos2(rect.left() + 44.0, rect.center().y);
     match &l.kind {
+        // Its material only: no colour of its own.
+        _ if l.material_only => {
+            painter.text(
+                icon_c,
+                Align2::CENTER_CENTER,
+                theme::icon::ERASER,
+                theme::icons(14.0),
+                theme::TEXT_WEAK,
+            );
+        }
         Kind::Fill { color, .. } | Kind::Zone { color, .. } => {
             let sw = Rect::from_center_size(icon_c, Vec2::splat(14.0));
             // A zone's swatch takes its shape; a fill's is a rounded square.
@@ -738,6 +756,7 @@ mod tests {
             },
             material: None,
             mirror: None,
+            material_only: false,
         }
     }
 

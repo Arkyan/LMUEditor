@@ -110,6 +110,15 @@ l'autre flanc, identique sur une pièce qui fait le tour de la voiture ou qui es
 pare-chocs, capot, toit), comme les logos du côté droit de la livrée BMW du skill. « Sens »
 force l'un ou l'autre ; « Séparer la copie » en fait un calque à part, à retoucher à la main.
 
+**Retirer le carbone du template** : sur la pièce sélectionnée, « Retirer le carbone »
+(inspecteur, sous ses matières) fait de tout son carbone de la peinture ; pour un bout de pièce,
+« Ajouter un calque › Gomme à carbone » pose une zone invisible, à placer, étirer et tourner comme
+une zone, sous laquelle le carbone devient peinture. Ce sont des calques « matière seule » (case
+de l'inspecteur, pour un aplat ou une zone) : ils ne dessinent rien sur la texture, ils ne
+changent que la carte des matières, à l'export comme dans la vue « Matières » (qui ne montre les
+matières que sur les pièces). Ils s'annulent avec `Ctrl+Z`, et Claude en pose avec
+`material_only`.
+
 **Dossiers** : le bouton à côté de « Ajouter un calque » crée un dossier (le calque sélectionné y
 va) et le nomme aussitôt ; un double-clic le renomme. Un calque glissé sur un dossier y entre,
 glissé entre les calques d'un dossier il en fait partie, glissé ailleurs il en sort ; le clic

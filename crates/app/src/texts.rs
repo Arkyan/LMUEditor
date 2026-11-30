@@ -243,6 +243,18 @@ pub const ADD_TEXT: &str = "Texte";
 pub const ADD_TEXT_HINT: &str = "Ajouter du texte";
 pub const NEW_TEXT: &str = "TEXTE";
 pub const BASE_COLOR: &str = "Couleur de base";
+pub const REMOVE_CARBON: &str = "Retirer le carbone";
+pub const REMOVE_CARBON_HINT: &str = "Le carbone du template sur cette pièce devient de la peinture (un calque « matière seule » invisible, qui s'annule avec Ctrl+Z). Pour un bout de pièce seulement : Ajouter un calque › Gomme à carbone.";
+pub const ADD_ERASER: &str = "Gomme à carbone";
+pub const ADD_ERASER_HINT: &str = "Une zone invisible à placer et étirer : sous elle, le carbone du template devient de la peinture (à l'export et dans la vue Matières)";
+pub const ERASER_NAME: &str = "Gomme à carbone";
+pub const MATERIAL_ONLY: &str = "Matière seule";
+pub const MATERIAL_ONLY_HINT: &str = "Ne dessine rien sur la texture : le calque ne change que la carte des matières, là où il serait dessiné (une gomme à carbone).";
+
+pub fn no_carbon_name(piece: &str) -> String {
+    format!("Sans carbone – {piece}")
+}
+
 pub const NEW_FOLDER: &str = "Nouveau dossier";
 pub const FOLDER_NAME: &str = "Nom du dossier";
 pub const NEW_FOLDER_HINT: &str =

@@ -279,6 +279,9 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
             p.sticker = s;
         }
     }
+    if let Some(only) = a.material_only {
+        layer.material_only = only;
+    }
     if let Some(m) = &a.material {
         layer.set_region_material(parse_material(m)?);
     }
@@ -400,6 +403,7 @@ pub fn new_layer(
         kind,
         material: None,
         mirror: None,
+        material_only: false,
     };
     // The piece is already applied; the rest of the fields are details.
     let details = LayerArgs {

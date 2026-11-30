@@ -172,6 +172,8 @@ fn blend_raster(
                 over(&mut row[(x as usize - x0) * 4..][..4], s);
             }
         }
+        // Its material only: nothing on the texture.
+        Raster::Material(_) => {}
         Raster::Fill { rgba, rect, piece } => {
             let Some(labels) = labels else { return };
             if y < rect[1] as usize || y >= rect[3] as usize {
@@ -633,6 +635,20 @@ fn over(d: &mut [u8], s: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_material_raster_draws_nothing() {
+        let r = Raster::Material(Box::new(Raster::Pixels {
+            x0: 0,
+            y0: 0,
+            w: 2,
+            h: 1,
+            pixels: vec![255, 0, 0, 255, 255, 0, 0, 255],
+        }));
+        let mut row = vec![10u8, 20, 30, 255, 10, 20, 30, 255];
+        blend_raster(&mut row, 0, 0, &r, None, 2);
+        assert_eq!(row, [10, 20, 30, 255, 10, 20, 30, 255]);
+    }
 
     #[test]
     fn over_opaque_and_transparent() {

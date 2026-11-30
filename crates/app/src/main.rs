@@ -1157,6 +1157,7 @@ impl EditorApp {
             },
             material: None,
             mirror: None,
+            material_only: false,
         };
         // The base colour goes under everything else.
         self.add_layer(layer, piece.is_none());
@@ -1164,6 +1165,61 @@ impl EditorApp {
 
     /// A rectangle, an ellipse, or a band along the car (on its axis, with pinstripes, as
     /// the skill's centre stripe).
+    /// The template's carbon of a piece becomes paint: an invisible fill of it set to paint.
+    fn remove_carbon(&mut self, piece: u16) {
+        let name = texts::no_carbon_name(
+            &info_panel::piece_name(self.profile.as_ref().map(|p| &p.profile), piece)
+                .unwrap_or_else(|| texts::piece_number(piece)),
+        );
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name,
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Fill {
+                    color: [0, 0, 0],
+                    piece: Some(piece),
+                    area: None,
+                },
+                material: Some(lmueditor_core::pieces::Material::Paint),
+                mirror: None,
+                material_only: true,
+            },
+            false,
+        );
+    }
+
+    /// A carbon eraser: an invisible zone set to paint, on the selected piece (else in view).
+    fn add_eraser(&mut self) {
+        let target = self.target_piece();
+        let Some(pieces) = &self.pieces else { return };
+        let (mut place, room) = editing::spot(pieces, target, self.viewer.visible_texture_rect());
+        place.sticker = false;
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name: texts::ERASER_NAME.to_owned(),
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Zone {
+                    color: [235, 64, 52],
+                    width: (room * 0.5).round(),
+                    height: (room * 0.3).round(),
+                    shape: edit::ZoneShape::Rectangle,
+                    edge: None,
+                    place,
+                },
+                material: Some(lmueditor_core::pieces::Material::Paint),
+                mirror: None,
+                material_only: true,
+            },
+            false,
+        );
+        // Its effect shows in the materials view.
+        self.viewer.shown.materials = true;
+    }
+
     fn add_zone(&mut self, kind: livery_panel::ZoneKind) {
         use livery_panel::ZoneKind as Z;
         let target = self.target_piece();
@@ -1222,6 +1278,7 @@ impl EditorApp {
                 },
                 material: None,
                 mirror: None,
+                material_only: false,
             },
             false,
         );
@@ -1278,6 +1335,7 @@ impl EditorApp {
                 },
                 material: None,
                 mirror: None,
+                material_only: false,
             },
             false,
         );
@@ -1305,6 +1363,7 @@ impl EditorApp {
                 },
                 material: None,
                 mirror: None,
+                material_only: false,
             },
             false,
         );
@@ -1335,6 +1394,7 @@ impl EditorApp {
             }
             A::AddFill => self.add_fill(),
             A::AddZone(k) => self.add_zone(k),
+            A::AddEraser => self.add_eraser(),
             A::Move(id, to, folder) => {
                 if let Some(doc) = &mut self.doc
                     && let Some(from) = doc.project.layers.iter().position(|l| l.id == id)
@@ -3275,6 +3335,7 @@ impl eframe::App for EditorApp {
                 .show(ui, |ui| self.side_panel(ui));
         }
 
+        let has_doc = self.doc.is_some();
         let mut info_action = info_panel::InfoAction::None;
         let mut editor_action = layer_editor::EditorAction::None;
         if opened
@@ -3338,6 +3399,12 @@ impl eframe::App for EditorApp {
                             layers: project.layers(),
                             hover: self.viewer.hover,
                             selected: self.selected,
+                            materials: self
+                                .doc_materials
+                                .as_ref()
+                                .filter(|_| has_doc)
+                                .map(|(_, m)| m.as_slice()),
+                            editable: has_doc,
                         },
                     );
                 });
@@ -3345,6 +3412,7 @@ impl eframe::App for EditorApp {
         match info_action {
             info_panel::InfoAction::None => {}
             info_panel::InfoAction::Frame(bbox) => self.viewer.frame(bbox),
+            info_panel::InfoAction::RemoveCarbon(piece) => self.remove_carbon(piece),
         }
         self.handle_editor_action(editor_action);
         self.sync_edits(&ctx);
@@ -4124,6 +4192,7 @@ mod tests {
                 },
                 material: None,
                 mirror: None,
+                material_only: false,
             },
             false,
         );
@@ -4213,7 +4282,7 @@ mod tests {
                 let p = &pixels[(dy as usize * *w as usize + dx as usize) * 4..][..4];
                 (p[3] > 0).then(|| [p[0], p[1], p[2]])
             }
-            edit::Raster::Fill { .. } => None,
+            edit::Raster::Fill { .. } | edit::Raster::Material(_) => None,
         })
     }
 
@@ -4253,6 +4322,7 @@ mod tests {
                 },
                 material: None,
                 mirror: None,
+                material_only: false,
             },
             false,
         );
@@ -4355,6 +4425,7 @@ mod tests {
             },
             material: None,
             mirror: None,
+            material_only: false,
         };
         h.state_mut().add_layer(layer.clone(), false);
         h.run_steps(3);
