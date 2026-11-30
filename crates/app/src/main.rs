@@ -1,6 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod layers_panel;
+mod settings_window;
+mod templates_panel;
 mod texts;
 
 use std::path::PathBuf;
@@ -8,7 +10,8 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::Instant;
 
 use eframe::egui;
-use lmueditor_core::{Project, PsdError};
+use lmueditor_core::{Project, PsdError, Settings};
+use settings_window::SettingsChange;
 
 fn main() -> eframe::Result {
     tracing_subscriber::fmt()
@@ -29,8 +32,19 @@ fn main() -> eframe::Result {
 
 type OpenResult = (PathBuf, Result<Project, PsdError>, f32);
 
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+enum SideTab {
+    #[default]
+    Templates,
+    Layers,
+}
+
 #[derive(Default)]
 struct EditorApp {
+    settings: Settings,
+    settings_window: settings_window::SettingsWindow,
+    templates: templates_panel::TemplatesPanel,
+    tab: SideTab,
     project: Option<Project>,
     /// Template being opened in the background (the first open decodes every layer).
     loading: Option<Receiver<OpenResult>>,
@@ -41,7 +55,11 @@ struct EditorApp {
 impl EditorApp {
     /// A PSD path given on the command line is opened at start-up.
     fn from_args() -> Self {
-        let mut app = Self::default();
+        let mut app = Self {
+            settings: Settings::load(),
+            ..Self::default()
+        };
+        app.templates.reload(app.settings.game.templates.as_deref());
         if let Some(path) = std::env::args_os().nth(1) {
             app.open(PathBuf::from(path));
         }
@@ -72,6 +90,10 @@ impl EditorApp {
                 self.status = texts::opened(&shown, p.layers().len(), p.cache.reused, secs);
                 self.layers = Default::default();
                 self.project = Some(p);
+                self.tab = SideTab::Layers;
+                // The opened template now has a cache: refresh the ⚡ markers.
+                self.templates
+                    .reload(self.settings.game.templates.as_deref());
             }
             Err(e) => {
                 tracing::warn!(path = %shown, error = %e, "open failed");
@@ -110,6 +132,11 @@ impl eframe::App for EditorApp {
                         ui.close();
                         self.pick_and_open();
                     }
+                    if ui.button(texts::MENU_SETTINGS).clicked() {
+                        ui.close();
+                        self.settings_window.open = true;
+                    }
+                    ui.separator();
                     if ui.button(texts::QUIT).clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -128,13 +155,38 @@ impl eframe::App for EditorApp {
                 });
             });
         });
-        if let Some(p) = &self.project {
-            egui::Panel::left("layers")
-                .resizable(true)
-                .default_size(340.0)
-                .show(ui, |ui| {
-                    self.layers.ui(ui, p.layers());
+        if let SettingsChange::Folders(folders) = self.settings_window.ui(&ctx, &self.settings.game)
+        {
+            self.settings.game = folders;
+            if let Err(e) = self.settings.save() {
+                tracing::warn!(error = %e, "settings not saved");
+                self.status = format!("{} : {e}", texts::SETTINGS_SAVE_FAILED);
+            }
+            self.templates
+                .reload(self.settings.game.templates.as_deref());
+        }
+        let mut to_open = None;
+        egui::Panel::left("side")
+            .resizable(true)
+            .default_size(340.0)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.tab, SideTab::Templates, texts::TAB_TEMPLATES);
+                    if self.project.is_some() {
+                        ui.selectable_value(&mut self.tab, SideTab::Layers, texts::TAB_LAYERS);
+                    }
                 });
+                ui.separator();
+                match (self.tab, &self.project) {
+                    (SideTab::Layers, Some(p)) => self.layers.ui(ui, p.layers()),
+                    _ => {
+                        let current = self.project.as_ref().map(|p| p.psd_path.as_path());
+                        to_open = self.templates.ui(ui, current, self.loading.is_some());
+                    }
+                }
+            });
+        if let Some(path) = to_open {
+            self.open(path);
         }
         egui::CentralPanel::default().show(ui, |ui| match &self.project {
             None => {
