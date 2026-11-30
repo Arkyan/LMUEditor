@@ -35,7 +35,8 @@ user's editor, and the livery of their library being made on it. Coordinates are
 numbered like the livery skill; the mirror of (x, y) is (x, axis2 - y). When the user says 'look \
 at my pin' or points at something, call list_pins / get_selection / get_view first, then probe or \
 render_region for details. A livery is built from layers (list_livery_layers): fill_piece paints \
-a piece, add_layer adds an image (logo) or a text, update_layer / remove_layer change them; mirror: true \
+a piece, add_layer adds an image (logo) or a text, update_layer / remove_layer change them; fit_layer gives a \
+logo the largest size its piece allows; mirror: true \
 copies a layer on the other side of the car (left door -> right door) and keeps it in step. The \
 template's stickers stay on top, as in the game. Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
@@ -200,6 +201,16 @@ pub struct UpdateLayerArgs {
 pub struct LayerIdArgs {
     /// Layer id (list_livery_layers).
     pub id: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FitLayerArgs {
+    /// Layer id (list_livery_layers): an image, a text or a zone.
+    pub id: u32,
+    /// Space kept between the drawing and the piece's edge, in texture pixels (default 12:
+    /// 6 looked like it touched the edge in game).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub margin: Option<f32>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -657,6 +668,17 @@ impl LmuTools {
     ) -> Result<CallToolResult, McpError> {
         let forward = serde_json::to_value(&args).unwrap_or_default();
         self.command("update_layer", forward).await
+    }
+
+    #[tool(
+        description = "Gives an image, a text or a zone the largest size that fits its piece around where it is: its drawing (and contour) stays `margin` px inside the piece and off the template's stickers and shapes, and it moves as little as needed (a door logo grows on the door, not onto the roof sharing its piece). It can also shrink a layer that overflows. Returns the layer with its new size and centre."
+    )]
+    async fn fit_layer(
+        &self,
+        Parameters(args): Parameters<FitLayerArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("fit_layer", forward).await
     }
 
     #[tool(description = "Removes a livery layer (the user can undo it).")]

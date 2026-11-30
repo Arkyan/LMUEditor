@@ -1586,6 +1586,12 @@ impl EditorApp {
         args: serde_json::Value,
     ) -> Result<serde_json::Value, String> {
         let view = self.viewer.visible_texture_rect();
+        let covered = match (tool, &self.composite, &self.project) {
+            ("fit_layer", Some(c), Some(project)) => {
+                c.read().ok().map(|c| c.covered(project.layers()))
+            }
+            _ => None,
+        };
         let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
             return Err("no livery open".into());
         };
@@ -1671,6 +1677,26 @@ impl EditorApp {
                     doc.edit.selected = None;
                 }
                 Ok(serde_json::json!({ "removed": removed.id }))
+            }
+            "fit_layer" => {
+                let f: lmueditor_mcp::FitLayerArgs =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                let i = layers
+                    .iter()
+                    .position(|l| l.id == f.id)
+                    .ok_or(format!("no layer {}", f.id))?;
+                let margin = f.margin.unwrap_or(fit::MARGIN).clamp(0.0, 200.0);
+                let layer = fit::largest(
+                    &layers[i],
+                    pieces,
+                    covered.as_deref(),
+                    margin,
+                    target.assets,
+                )
+                .map_err(|e| e.to_string())?;
+                let out = reply(&layer);
+                layers[i] = layer;
+                Ok(out)
             }
             other => Err(format!("unknown command {other}")),
         }
@@ -3718,6 +3744,20 @@ mod tests {
         click(&mut h, texts::FIT_LARGEST);
         let error = h.state().error.clone().unwrap_or_default();
         assert!(error.contains("aucune pièce"), "{error}");
+
+        // Through MCP, with a wider margin: a little smaller than with the default one.
+        let id = layers(&h)[0].id;
+        let fitted = h
+            .state_mut()
+            .run_command("fit_layer", serde_json::json!({"id": id, "margin": 30}))
+            .unwrap();
+        let w = fitted["layer"]["width"].as_f64().unwrap() as f32;
+        assert!(w > 200.0 && w < *width, "{w} vs {width}");
+        let off = layers(&h)[1].id;
+        let refused = h
+            .state_mut()
+            .run_command("fit_layer", serde_json::json!({"id": off}));
+        assert!(refused.is_err());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
