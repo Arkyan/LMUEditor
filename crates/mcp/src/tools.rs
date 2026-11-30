@@ -723,7 +723,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Cuts the livery's base image (an existing customskin.tga, e.g. imported from the game) into editable layers: the main colour of the car becomes a fill of every piece, each piece of another colour a fill of its own, and every logo, number, lettering or stripe an image layer cut out of the livery at its exact place and size (files in sources/elements). The livery's region map gives the layers their materials. The base image is then removed: the layers alone give the same texture. Returns the number of fills and elements, the share of the livery given back exactly (fidelity) and the new layers' ids and names. Takes a few seconds."
+        description = "Cuts the livery's base image (an existing customskin.tga, e.g. imported from the game) into editable layers: the main colour of the car becomes a fill of every piece, each piece of another colour a fill of its own, each plain stripe, rectangle or disc a zone, and every logo, number or lettering an image layer cut out of the livery at its exact place and size (files in sources/elements); an element found on both sides of the car becomes one layer with its mirror copy. The livery's region map gives the layers their materials. The base image is then removed: the layers alone give the same texture. Returns the number of fills and elements, the share of the livery given back exactly (fidelity) and the new layers' ids and names. Takes a few seconds."
     )]
     async fn split_base(&self) -> Result<CallToolResult, McpError> {
         self.command("split_base", json!({})).await

@@ -150,6 +150,8 @@ struct Split {
     layers: Vec<EditLayer>,
     fills: usize,
     elements: usize,
+    /// Elements that stood twice, once each side: one layer with its copy across the axis.
+    mirrored: usize,
     fidelity: f32,
 }
 
@@ -1604,6 +1606,7 @@ impl EditorApp {
                 names,
             ))
         })();
+        let profile = self.profile.as_ref().map(|p| p.profile.clone());
         let Some((dir, image, materials, pieces, excluded, names)) = ready else {
             let e = texts::SPLIT_NEEDS_BASE.to_owned();
             for reply in self.split_replies.drain(..) {
@@ -1634,13 +1637,25 @@ impl EditorApp {
                     Naming::Fill(id) => texts::fill_name(&piece(id)),
                     Naming::Element(id, k) => texts::element_name(&piece(id), k),
                     Naming::WholePiece(id) => texts::whole_piece_name(&piece(id)),
+                    Naming::Zone(id, k) => texts::zone_name(&piece(id), k),
                 })
-                .map(|layers| Split {
-                    fills: plan.fills.len() + usize::from(plan.base.is_some()),
-                    elements: plan.elements.len(),
-                    fidelity: plan.fidelity,
-                    dir: dir.clone(),
-                    layers,
+                .map(|mut layers| {
+                    // A logo on both sides: one layer, its copy follows it.
+                    let mut assets = edit::Assets::new(&dir);
+                    let mirrored = decompose::fold_mirrors(
+                        &mut layers,
+                        &pieces,
+                        profile.as_ref(),
+                        &mut assets,
+                    );
+                    Split {
+                        fills: plan.fills.len() + usize::from(plan.base.is_some()),
+                        elements: plan.elements.len() - mirrored,
+                        mirrored,
+                        fidelity: plan.fidelity,
+                        dir: dir.clone(),
+                        layers,
+                    }
                 })
                 .map_err(|e| e.to_string());
             tracing::info!(
@@ -1675,6 +1690,7 @@ impl EditorApp {
                 "added": layers.len(),
                 "fills": split.fills,
                 "elements": split.elements,
+                "mirrored": split.mirrored,
                 "fidelity": (split.fidelity * 10000.0).round() / 10000.0,
                 "layers": layers.iter().map(|l| serde_json::json!({ "id": l.id, "name": l.name })).collect::<Vec<_>>(),
             });
@@ -1683,18 +1699,24 @@ impl EditorApp {
             doc.edit.selected = None;
             doc.dirty = true;
             doc.shown = true;
-            Ok((answer, split.fills, split.elements, split.fidelity))
+            Ok((
+                answer,
+                split.fills,
+                split.elements,
+                split.mirrored,
+                split.fidelity,
+            ))
         });
         for reply in self.split_replies.drain(..) {
             let _ = reply.send(result.as_ref().map(|r| r.0.clone()).map_err(Clone::clone));
         }
         match result {
-            Ok((_, fills, elements, fidelity)) => {
+            Ok((_, fills, elements, mirrored, fidelity)) => {
                 // The layers now draw the livery: its image would stay under a moved logo.
                 self.close_livery(ctx);
                 self.record_now();
                 self.tab = SideTab::Livery;
-                self.info = texts::split_done(fills, elements, fidelity);
+                self.info = texts::split_done(fills, elements, mirrored, fidelity);
             }
             Err(e) => self.error = Some(texts::split_error(&e)),
         }

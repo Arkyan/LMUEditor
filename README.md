@@ -60,6 +60,11 @@ calques modifiables :
   de l'autre restent ensemble (les lettres d'un mot) ; une pièce sans couleur dominante
   (dégradé, photo, camouflage) est gardée entière en une image ; les points isolés de moins de
   4 px sont laissés à la couleur de la pièce ;
+- une bande, un rectangle ou un disque d'une seule couleur devient une **zone** (rectangulaire
+  ou ronde) à étirer et recolorer, pas une image ; sans carte des matières, c'est de la
+  peinture ;
+- un élément présent des deux côtés de la voiture (le même logo sur les deux portières) devient
+  un seul calque avec sa **copie en miroir** : la modifier change les deux côtés ;
 - ce que le template dessine par-dessus (ses stickers affichés, à partir d'environ 10 %
   d'opacité) n'est pas repris : le template le redessine ;
 - avec une carte des matières, chaque aplat et chaque élément reprend sa matière (sticker,

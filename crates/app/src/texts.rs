@@ -181,13 +181,23 @@ pub const REPLACE_BASE: &str = "Remplacer l'image de base";
 pub const REMOVE_BASE: &str = "Retirer l'image de base (le fichier reste dans sources)";
 pub const SPLIT_BASE: &str = "Découper en calques";
 pub const SPLITTING: &str = "Découpage…";
-pub const SPLIT_BASE_HINT: &str = "Refaire l'image de base en calques modifiables : la couleur de chaque pièce devient un aplat, les logos, numéros et motifs deviennent des images découpées à leur place (dans sources\\elements). L'image de base est ensuite retirée ; Ctrl+Z annule tout le découpage.";
+pub const SPLIT_BASE_HINT: &str = "Refaire l'image de base en calques modifiables : la couleur de chaque pièce devient un aplat, les bandes et disques unis des zones, les logos, numéros et motifs des images découpées à leur place (dans sources\\elements) ; un logo présent des deux côtés devient un seul calque avec sa copie en miroir. L'image de base est ensuite retirée ; Ctrl+Z annule tout le découpage.";
 
-pub fn split_done(fills: usize, elements: usize, fidelity: f32) -> String {
+pub fn split_done(fills: usize, elements: usize, mirrored: usize, fidelity: f32) -> String {
+    let mirrored = match mirrored {
+        0 => String::new(),
+        1 => ", dont 1 avec sa copie de l'autre côté".to_owned(),
+        n => format!(", dont {n} avec leur copie de l'autre côté"),
+    };
     format!(
-        "Image découpée : {fills} aplats et {elements} éléments ajoutés ({:.1} % de la livrée redonnés à l'identique)",
+        "Image découpée : {fills} aplats et {elements} éléments ajoutés{mirrored} ({:.1} % de la livrée redonnés à l'identique)",
         fidelity * 100.0
     )
+}
+
+/// Name of a plain rectangle or ellipse cut out of the base image.
+pub fn zone_name(piece: &str, n: usize) -> String {
+    format!("{piece} – zone {n}")
 }
 
 pub const SPLIT_NEEDS_BASE: &str =
