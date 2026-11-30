@@ -63,11 +63,8 @@ pub fn label(name: &str) -> String {
         || has("numbersboard")
         || joined == "numplates"
     {
-        return if has("don t move") || has("dont move") {
-            "Plaques de numéro (ne pas déplacer)".into()
-        } else {
-            "Plaques de numéro".into()
-        };
+        // "Don't move" is the rule of every plate: no need to say it in the list.
+        return "Plaques de numéro".into();
     }
     if has("display panel") || has("dsiplay panel") {
         return "Panneau de position (LED)".into();
@@ -301,18 +298,9 @@ mod tests {
             ("Region", "Carte des matières"),
             ("Region 2", "Zone de matière 2"),
             ("Levels 1", "Réglage de luminosité"),
-            (
-                "Number Plate (Don't Move)",
-                "Plaques de numéro (ne pas déplacer)",
-            ),
-            (
-                "Number Plates - Don't move!",
-                "Plaques de numéro (ne pas déplacer)",
-            ),
-            (
-                "Nimber Plates (Don't Move)",
-                "Plaques de numéro (ne pas déplacer)",
-            ),
+            ("Number Plate (Don't Move)", "Plaques de numéro"),
+            ("Number Plates - Don't move!", "Plaques de numéro"),
+            ("Nimber Plates (Don't Move)", "Plaques de numéro"),
             ("Numplates", "Plaques de numéro"),
             ("Display Panel Position", "Panneau de position (LED)"),
             ("Dsiplay Panel Position", "Panneau de position (LED)"),
