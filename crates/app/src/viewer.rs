@@ -116,6 +116,8 @@ pub struct Gizmo {
     pub center: Vec2,
     pub size: Vec2,
     pub rotation: f32,
+    /// Handles on the sides too, to stretch it in one direction (a zone).
+    pub stretch: bool,
 }
 
 /// A drag of the handles. Values are relative to where the drag began.
@@ -128,6 +130,8 @@ pub enum GizmoEvent {
     Scale(f32),
     /// Turned by this many degrees, clockwise.
     Rotate(f32),
+    /// Stretched by these factors along its own width and height.
+    Stretch(f32, f32),
     End,
 }
 
@@ -136,6 +140,8 @@ enum Grip {
     Body,
     Corner,
     Rotate,
+    /// A side handle: 0 = left / right (width), 1 = top / bottom (height).
+    Side(u8),
 }
 
 /// Distance of the rotation handle above the box, in points.
@@ -324,6 +330,17 @@ impl Viewer {
         (corners, top + rot(Vec2::new(0.0, -ROTATE_HANDLE)), top)
     }
 
+    /// Middles of the sides: right, bottom, left, top.
+    fn gizmo_sides(&self, rect: Rect, g: &Gizmo) -> [Pos2; 4] {
+        let (c, _, _) = self.gizmo_points(rect, g);
+        [
+            c[1].lerp(c[2], 0.5),
+            c[2].lerp(c[3], 0.5),
+            c[3].lerp(c[0], 0.5),
+            c[0].lerp(c[1], 0.5),
+        ]
+    }
+
     fn grip_at(&self, rect: Rect, g: &Gizmo, p: Pos2) -> Option<Grip> {
         let (corners, handle, _) = self.gizmo_points(rect, g);
         if handle.distance(p) <= 9.0 {
@@ -331,6 +348,14 @@ impl Viewer {
         }
         if corners.iter().any(|c| c.distance(p) <= 8.0) {
             return Some(Grip::Corner);
+        }
+        if g.stretch
+            && let Some(i) = self
+                .gizmo_sides(rect, g)
+                .iter()
+                .position(|c| c.distance(p) <= 8.0)
+        {
+            return Some(Grip::Side((i % 2) as u8));
         }
         let (s, c) = g.rotation.to_radians().sin_cos();
         let d = p - self.to_screen(rect, g.center);
@@ -481,6 +506,23 @@ impl Viewer {
                     Grip::Corner => {
                         GizmoEvent::Scale((ptr - c0).length() / (start - c0).length().max(1.0))
                     }
+                    Grip::Side(axis) => {
+                        // Distance from the centre along the box's own axis, before / now.
+                        let (sin, cos) = g0.rotation.to_radians().sin_cos();
+                        let along = |v: Vec2| {
+                            if axis == 0 {
+                                (v.x * cos + v.y * sin).abs()
+                            } else {
+                                (-v.x * sin + v.y * cos).abs()
+                            }
+                        };
+                        let f = along(ptr - c0) / along(start - c0).max(1.0);
+                        if axis == 0 {
+                            GizmoEvent::Stretch(f, 1.0)
+                        } else {
+                            GizmoEvent::Stretch(1.0, f)
+                        }
+                    }
                     Grip::Rotate => {
                         let angle = |v: Vec2| v.y.atan2(v.x).to_degrees();
                         let mut a = angle(ptr - c0) - angle(start - c0);
@@ -541,6 +583,8 @@ impl Viewer {
             ui.ctx().set_cursor_icon(match grip {
                 Grip::Body => egui::CursorIcon::Move,
                 Grip::Corner => egui::CursorIcon::ResizeNwSe,
+                Grip::Side(0) => egui::CursorIcon::ResizeHorizontal,
+                Grip::Side(_) => egui::CursorIcon::ResizeVertical,
                 Grip::Rotate => egui::CursorIcon::Grab,
             });
         } else if resp.dragged() {
@@ -648,6 +692,18 @@ impl Viewer {
             painter.circle(handle, 5.0, theme::TEXT, Stroke::new(1.5, theme::ACCENT));
             for c in corners {
                 painter.circle(c, 4.5, theme::TEXT, Stroke::new(1.5, theme::ACCENT));
+            }
+            if g.stretch {
+                for c in self.gizmo_sides(rect, &g) {
+                    let r = Rect::from_center_size(c, Vec2::splat(7.0));
+                    painter.rect(
+                        r,
+                        1.5,
+                        theme::TEXT,
+                        Stroke::new(1.5, theme::ACCENT),
+                        egui::StrokeKind::Middle,
+                    );
+                }
             }
         }
 
