@@ -19,6 +19,7 @@ use lmueditor_core::compose::{Composite, default_visibility};
 use lmueditor_core::game::TemplateEntry;
 use lmueditor_core::overlays::{self, Overlay};
 use lmueditor_core::pieces::{Mirror, Pieces};
+use lmueditor_core::profile::{self, LoadedProfile};
 use lmueditor_core::{Project, PsdError, Settings};
 use settings_window::SettingsChange;
 
@@ -61,6 +62,8 @@ struct Opened {
     composite: Composite,
     /// Pieces, or why they could not be found.
     pieces: Result<Pieces, String>,
+    /// Car profile (`None`: none for this template), or why it could not be read.
+    profile: Result<Option<LoadedProfile>, String>,
     secs: f32,
 }
 
@@ -83,6 +86,8 @@ struct EditorApp {
     composite: Option<Composite>,
     pieces: Option<Pieces>,
     pieces_error: Option<String>,
+    profile: Option<LoadedProfile>,
+    profile_error: Option<String>,
     selected: Option<u16>,
     viewer: viewer::Viewer,
     /// Template being opened in the background.
@@ -148,10 +153,12 @@ impl EditorApp {
                 let visible = default_visibility(project.layers());
                 let composite = Composite::new(&project.cache, size, visible)?;
                 let pieces = Pieces::load(&project.cache, size).map_err(|e| e.to_string());
+                let profile = profile::find(&path, &profile::user_dir()).map_err(|e| e.to_string());
                 Ok(Opened {
                     project,
                     composite,
                     pieces,
+                    profile,
                     secs: t0.elapsed().as_secs_f32(),
                 })
             });
@@ -196,6 +203,16 @@ impl EditorApp {
                 self.viewer.shown = Default::default();
                 self.pieces = pieces;
                 self.pieces_error = error;
+                match o.profile {
+                    Ok(p) => {
+                        self.profile = p;
+                        self.profile_error = None;
+                    }
+                    Err(e) => {
+                        self.profile = None;
+                        self.profile_error = Some(texts::profile_error(&e));
+                    }
+                }
                 self.project = Some(o.project);
                 self.composite = Some(o.composite);
                 self.tab = SideTab::Layers;
@@ -244,7 +261,8 @@ impl EditorApp {
             if let Some((bbox, w, h, rgba)) = overlays::highlight(p, id, [242, 169, 59]) {
                 items.push((bbox, w, h, rgba, id.to_string(), [242, 169, 59]));
             }
-            if let Some(Mirror::Pair(m)) = p.piece(id).map(|pc| pc.mirror)
+            let prof = self.profile.as_ref().map(|lp| &lp.profile);
+            if let Some((Mirror::Pair(m), _)) = profile::mirror_of(p, prof, id)
                 && let Some((bbox, w, h, rgba)) = overlays::highlight(p, m, viewer::MIRROR_COLOR)
             {
                 items.push((bbox, w, h, rgba, m.to_string(), viewer::MIRROR_COLOR));
@@ -400,7 +418,9 @@ impl EditorApp {
         ui.add_space(8.0);
         match (self.tab, &self.project, &self.composite) {
             (SideTab::Layers, Some(p), Some(c)) => {
-                if let LayerAction::SetVisible(v) = self.layers.ui(ui, p.layers(), &c.visible) {
+                let prof = self.profile.as_ref().map(|lp| &lp.profile);
+                if let LayerAction::SetVisible(v) = self.layers.ui(ui, p.layers(), &c.visible, prof)
+                {
                     let ctx = ui.ctx().clone();
                     self.set_visibility(&ctx, v);
                 }
@@ -496,17 +516,21 @@ impl eframe::App for EditorApp {
                         .fill(theme::PANEL)
                         .inner_margin(Margin::same(10)),
                 )
-                .resizable(true)
-                .default_size(280.0)
-                .size_range(240.0..=420.0)
+                // Fixed width: hovering a piece with a long name must not move the texture.
+                .resizable(false)
+                .exact_size(320.0)
                 .show(ui, |ui| {
                     info_action = info_panel::ui(
                         ui,
-                        self.pieces.as_ref(),
-                        self.pieces_error.as_deref(),
-                        c,
-                        self.viewer.hover,
-                        self.selected,
+                        &info_panel::InfoContext {
+                            pieces: self.pieces.as_ref(),
+                            pieces_error: self.pieces_error.as_deref(),
+                            profile: self.profile.as_ref(),
+                            profile_error: self.profile_error.as_deref(),
+                            composite: c,
+                            hover: self.viewer.hover,
+                            selected: self.selected,
+                        },
                     );
                 });
         }
@@ -541,6 +565,15 @@ impl eframe::App for EditorApp {
             self.select(&ctx, id);
         }
         self.build_overlays(&ctx);
+
+        // Piece under the cursor: number, name and traps next to the pointer.
+        if let (Some((x, y)), Some(p)) = (self.viewer.hover, &self.pieces)
+            && let Some(id) = p.piece_at(x, y)
+            && !ctx.input(|i| i.pointer.any_down())
+            && let Some(at) = ctx.pointer_hover_pos()
+        {
+            info_panel::piece_tooltip(&ctx, at, self.profile.as_ref(), id);
+        }
     }
 }
 

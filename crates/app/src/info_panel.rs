@@ -1,8 +1,10 @@
-//! Right-hand panel: what is under the cursor, and the selected piece.
+//! Right-hand panel: what is under the cursor, the selected piece (with its name and traps from
+//! the car profile), and the template; plus the tooltip shown on a piece in the view.
 
-use eframe::egui::{self, RichText, Vec2};
+use eframe::egui::{self, Pos2, RichText, Vec2};
 use lmueditor_core::compose::Composite;
 use lmueditor_core::pieces::{Material, Mirror, Pieces};
+use lmueditor_core::profile::{self, LoadedProfile};
 
 use crate::{texts, theme};
 
@@ -14,35 +16,41 @@ pub enum InfoAction {
     Select(u16),
 }
 
-pub fn ui(
-    ui: &mut egui::Ui,
-    pieces: Option<&Pieces>,
-    pieces_error: Option<&str>,
-    composite: &Composite,
-    hover: Option<(u32, u32)>,
-    selected: Option<u16>,
-) -> InfoAction {
+/// What the panel shows.
+pub struct InfoContext<'a> {
+    pub pieces: Option<&'a Pieces>,
+    pub pieces_error: Option<&'a str>,
+    pub profile: Option<&'a LoadedProfile>,
+    pub profile_error: Option<&'a str>,
+    pub composite: &'a Composite,
+    pub hover: Option<(u32, u32)>,
+    pub selected: Option<u16>,
+}
+
+pub fn ui(ui: &mut egui::Ui, cx: &InfoContext) -> InfoAction {
     let mut action = InfoAction::None;
+    let prof = cx.profile.map(|p| &p.profile);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
             section(ui, texts::UNDER_CURSOR);
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                // Always the same five rows, so the cards below never move when the cursor
-                // leaves the texture (the buttons stay where the hand is going).
+                // Always the same rows, so the cards below never move when the cursor leaves
+                // the texture (the buttons stay where the hand is going).
                 let dash = || RichText::new(texts::NONE).color(theme::TEXT_FAINT);
                 let mono = |s: String| RichText::new(s).font(theme::mono(12.5));
                 grid(ui, "hover", |row| {
-                    let Some((x, y)) = hover else {
+                    let Some((x, y)) = cx.hover else {
                         row(
                             texts::FIELD_POSITION,
                             RichText::new(texts::MOVE_OVER_TEXTURE).color(theme::TEXT_WEAK),
                         );
                         for k in [
-                            texts::FIELD_COLOR,
                             texts::FIELD_PIECE,
+                            texts::FIELD_NAME,
                             texts::FIELD_MATERIAL,
+                            texts::FIELD_COLOR,
                             texts::FIELD_MIRROR_POINT,
                         ] {
                             row(k, dash());
@@ -50,17 +58,10 @@ pub fn ui(
                         return;
                     };
                     row(texts::FIELD_POSITION, mono(format!("{x}, {y}")));
-                    row(
-                        texts::FIELD_COLOR,
-                        match composite.image.pixel(x, y) {
-                            Some([r, g, b, _]) => mono(format!("#{r:02X}{g:02X}{b:02X}")),
-                            None => dash(),
-                        },
-                    );
-                    let piece = pieces.and_then(|p| p.piece_at(x, y));
+                    let piece = cx.pieces.and_then(|p| p.piece_at(x, y));
                     row(
                         texts::FIELD_PIECE,
-                        match (pieces, piece) {
+                        match (cx.pieces, piece) {
                             (_, Some(id)) => {
                                 RichText::new(id.to_string()).font(theme::semibold(13.5))
                             }
@@ -71,15 +72,29 @@ pub fn ui(
                         },
                     );
                     row(
+                        texts::FIELD_NAME,
+                        match piece.and_then(|id| prof?.piece(id)?.name.clone()) {
+                            Some(n) => RichText::new(n),
+                            None => dash(),
+                        },
+                    );
+                    row(
                         texts::FIELD_MATERIAL,
-                        match (piece, pieces.and_then(|p| p.material_at(x, y))) {
+                        match (piece, cx.pieces.and_then(|p| p.material_at(x, y))) {
                             (Some(_), Some(m)) => RichText::new(texts::material(m)),
                             _ => dash(),
                         },
                     );
                     row(
+                        texts::FIELD_COLOR,
+                        match cx.composite.image.pixel(x, y) {
+                            Some([r, g, b, _]) => mono(format!("#{r:02X}{g:02X}{b:02X}")),
+                            None => dash(),
+                        },
+                    );
+                    row(
                         texts::FIELD_MIRROR_POINT,
-                        match pieces.and_then(|p| p.mirror_point(x, y)) {
+                        match cx.pieces.and_then(|p| p.mirror_point(x, y)) {
                             Some((mx, my)) => mono(format!("{mx}, {my}")),
                             None => dash(),
                         },
@@ -91,23 +106,25 @@ pub fn ui(
             section(ui, texts::SELECTED_PIECE);
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let Some(p) = pieces else {
+                let Some(p) = cx.pieces else {
                     ui.label(
-                        RichText::new(pieces_error.unwrap_or(texts::PIECES_LOADING))
+                        RichText::new(cx.pieces_error.unwrap_or(texts::PIECES_LOADING))
                             .color(theme::TEXT_WEAK),
                     );
                     return;
                 };
-                let Some(piece) = selected.and_then(|id| p.piece(id)) else {
+                let Some(piece) = cx.selected.and_then(|id| p.piece(id)) else {
                     ui.label(RichText::new(texts::CLICK_A_PIECE).color(theme::TEXT_WEAK));
                     return;
                 };
-                ui.horizontal(|ui| {
-                    ui.label(
-                        RichText::new(texts::piece_title(piece.id)).font(theme::semibold(18.0)),
-                    );
-                });
+                let entry = prof.and_then(|pr| pr.piece(piece.id));
+                ui.label(RichText::new(texts::piece_title(piece.id)).font(theme::semibold(18.0)));
+                if let Some(name) = entry.and_then(|e| e.name.as_deref()) {
+                    ui.label(RichText::new(name).size(13.5));
+                }
                 ui.add_space(4.0);
+                let (mirror, declared) =
+                    profile::mirror_of(p, prof, piece.id).unwrap_or((Mirror::None, false));
                 grid(ui, "piece", |row| {
                     let [x0, y0, x1, y1] = piece.bbox;
                     row(
@@ -119,8 +136,10 @@ pub fn ui(
                         RichText::new(texts::size(x1 - x0, y1 - y0)),
                     );
                     row(texts::FIELD_AREA, RichText::new(texts::pixels(piece.area)));
-                    let mirror = match piece.mirror {
+                    let text = match mirror {
                         Mirror::Centered => RichText::new(texts::MIRROR_CENTERED),
+                        Mirror::Pair(m) if declared => RichText::new(texts::mirror_declared(m))
+                            .color(egui::Color32::from_rgb(96, 168, 255)),
                         Mirror::Pair(m) => RichText::new(texts::mirror_pair(m, piece.mirror_share))
                             .color(egui::Color32::from_rgb(96, 168, 255)),
                         Mirror::PartOf(m) => {
@@ -128,8 +147,18 @@ pub fn ui(
                         }
                         Mirror::None => RichText::new(texts::MIRROR_NONE).color(theme::TEXT_WEAK),
                     };
-                    row(texts::FIELD_MIRROR, mirror);
+                    row(texts::FIELD_MIRROR, text);
                 });
+
+                if let Some(e) = entry
+                    && !e.notes.is_empty()
+                {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new(texts::TRAPS).small().color(theme::TEXT_WEAK));
+                    for note in &e.notes {
+                        note_line(ui, note);
+                    }
+                }
 
                 ui.add_space(8.0);
                 ui.label(
@@ -151,7 +180,7 @@ pub fn ui(
                     if ui.add(button(texts::FRAME_PIECE.to_owned())).clicked() {
                         action = InfoAction::Frame(piece.bbox);
                     }
-                    if let Mirror::Pair(m) | Mirror::PartOf(m) = piece.mirror
+                    if let Mirror::Pair(m) | Mirror::PartOf(m) = mirror
                         && ui.add(button(texts::go_to_mirror(m))).clicked()
                     {
                         action = InfoAction::Select(m);
@@ -159,30 +188,116 @@ pub fn ui(
                 });
             });
 
-            if let Some(p) = pieces {
-                ui.add_space(14.0);
-                section(ui, texts::TEMPLATE);
-                theme::card().show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    grid(ui, "template", |row| {
+            ui.add_space(14.0);
+            section(ui, texts::TEMPLATE);
+            theme::card().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                grid(ui, "template", |row| {
+                    row(
+                        texts::FIELD_PROFILE,
+                        match (cx.profile, cx.profile_error) {
+                            (_, Some(err)) => RichText::new(err).color(theme::DANGER),
+                            (Some(lp), None) => RichText::new(&lp.profile.car),
+                            (None, None) => {
+                                RichText::new(texts::NO_PROFILE).color(theme::TEXT_WEAK)
+                            }
+                        },
+                    );
+                    if let Some(lp) = cx.profile {
+                        row(
+                            texts::FIELD_PROFILE_FILE,
+                            RichText::new(texts::profile_source(&lp.file_name, lp.path.as_deref()))
+                                .small()
+                                .color(theme::TEXT_WEAK),
+                        );
+                    }
+                    if let Some(p) = cx.pieces {
                         row(
                             texts::FIELD_PIECES,
-                            RichText::new(p.pieces.len().to_string()),
+                            RichText::new(texts::pieces_named(
+                                p.pieces.len(),
+                                prof.map_or(0, |pr| pr.pieces.len()),
+                            )),
                         );
                         row(
                             texts::FIELD_AXIS,
                             RichText::new(texts::axis_value(p.axis2, p.axis_score))
                                 .font(theme::mono(12.0)),
                         );
+                        if let Some(expected) = prof.and_then(|pr| pr.axis2) {
+                            row(
+                                texts::FIELD_AXIS_CHECK,
+                                if expected == p.axis2 {
+                                    RichText::new(texts::AXIS_MATCHES).color(theme::TEXT_WEAK)
+                                } else {
+                                    RichText::new(texts::axis_mismatch(expected, p.axis2))
+                                        .color(theme::DANGER)
+                                },
+                            );
+                        }
                         row(
                             texts::FIELD_PIECES_FROM,
                             RichText::new(texts::mask_source(&p.source)),
                         );
-                    });
+                    }
                 });
-            }
+            });
         });
     action
+}
+
+/// Tooltip next to the cursor over a piece: number, name and traps from the profile.
+pub fn piece_tooltip(ctx: &egui::Context, at: Pos2, profile: Option<&LoadedProfile>, id: u16) {
+    let entry = profile.and_then(|p| p.profile.piece(id));
+    egui::Area::new(egui::Id::unique("piece-tooltip"))
+        .order(egui::Order::Tooltip)
+        .fixed_pos(at + Vec2::new(18.0, 18.0))
+        .interactable(false)
+        .constrain(true)
+        .show(ctx, |ui| {
+            egui::Frame::new()
+                .fill(theme::PANEL)
+                .stroke(egui::Stroke::new(1.0, theme::BORDER))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::symmetric(10, 8))
+                .shadow(egui::Shadow {
+                    offset: [0, 4],
+                    blur: 12,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(120),
+                })
+                .show(ui, |ui| {
+                    ui.set_max_width(360.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(texts::piece_title(id)).font(theme::semibold(13.5)));
+                        if let Some(name) = entry.and_then(|e| e.name.as_deref()) {
+                            ui.label(RichText::new(name).color(theme::TEXT_WEAK));
+                        }
+                    });
+                    if let Some(e) = entry {
+                        for note in &e.notes {
+                            note_line(ui, note);
+                        }
+                    }
+                    if entry.is_none() && profile.is_some() {
+                        ui.label(
+                            RichText::new(texts::NOT_IN_PROFILE)
+                                .small()
+                                .color(theme::TEXT_FAINT),
+                        );
+                    }
+                });
+        });
+}
+
+/// One trap / note: an amber marker and wrapped text.
+fn note_line(ui: &mut egui::Ui, note: &str) {
+    ui.horizontal_top(|ui| {
+        let (r, _) = ui.allocate_exact_size(Vec2::new(8.0, 16.0), egui::Sense::hover());
+        ui.painter()
+            .circle_filled(r.center() + Vec2::new(0.0, 1.0), 2.5, theme::ACCENT);
+        ui.add(egui::Label::new(RichText::new(note).size(12.5)).wrap());
+    });
 }
 
 fn section(ui: &mut egui::Ui, title: &str) {
@@ -201,7 +316,8 @@ fn grid(ui: &mut egui::Ui, id: &str, body: impl FnOnce(&mut dyn FnMut(&str, Rich
         .show(ui, |ui| {
             let mut row = |k: &str, v: RichText| {
                 ui.label(RichText::new(k).color(theme::TEXT_WEAK));
-                ui.label(v);
+                // One line per value: long names are cut, so rows keep their height.
+                ui.add(egui::Label::new(v).truncate());
                 ui.end_row();
             };
             body(&mut row);

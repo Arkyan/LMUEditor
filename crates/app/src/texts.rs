@@ -41,6 +41,57 @@ pub const MATERIALS: &str = "Matières";
 pub const MIRROR_CENTERED: &str = "centrée (sur l'axe)";
 pub const MIRROR_NONE: &str = "pas de symétrique";
 pub const FRAME_PIECE: &str = "Cadrer";
+pub const FIELD_NAME: &str = "Nom";
+pub const TRAPS: &str = "Pièges connus";
+pub const FIELD_PROFILE: &str = "Profil";
+pub const FIELD_PROFILE_FILE: &str = "Fichier";
+pub const NO_PROFILE: &str = "aucun profil pour ce template";
+pub const FIELD_AXIS_CHECK: &str = "Vérification";
+pub const AXIS_MATCHES: &str = "axe conforme au profil";
+pub const NOT_IN_PROFILE: &str = "Pas encore décrite dans le profil";
+pub const FIELD_ROLE: &str = "Rôle";
+
+pub fn mirror_declared(m: u16) -> String {
+    format!("{m}  (déclarée dans le profil)")
+}
+
+pub fn profile_source(file: &str, path: Option<&std::path::Path>) -> String {
+    match path {
+        Some(p) => p.display().to_string(),
+        None => format!("{file} (intégré)"),
+    }
+}
+
+pub fn pieces_named(total: usize, named: usize) -> String {
+    if named == 0 {
+        total.to_string()
+    } else {
+        format!("{total} ({named} nommées)")
+    }
+}
+
+pub fn axis_mismatch(expected: u32, computed: u32) -> String {
+    format!("profil {expected}, calculé {computed} : vérifier le profil")
+}
+
+pub fn profile_error(e: &str) -> String {
+    format!("Profil illisible : {e}")
+}
+
+/// Name of a layer role declared in a car profile (`[layers]`).
+pub fn layer_role(key: &str) -> String {
+    match key {
+        "lm_gt3_badges" => "badge LM GT3".to_owned(),
+        "fia_aco" => "FIA | ACO".to_owned(),
+        "goodyear_front_blue" => "Goodyear avant (bleu)".to_owned(),
+        "right_wing_panel_cover" => "couvre le panneau d'aile droit".to_owned(),
+        "corvette_rear_lettering" => "lettrage CORVETTE".to_owned(),
+        "chevrolet_bowtie" => "logo Chevrolet".to_owned(),
+        "sun_strip_sticker" => "sticker pare-soleil".to_owned(),
+        "roof_arrows" => "flèches de toit".to_owned(),
+        other => other.replace('_', " "),
+    }
+}
 
 pub fn shortcut(key: &str) -> String {
     format!("Raccourci : {key}")

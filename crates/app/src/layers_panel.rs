@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use eframe::egui::{self, Align2, Rect, Sense, Vec2};
 use lmueditor_core::LayerInfo;
+use lmueditor_core::profile::Profile;
 
 use crate::{texts, theme};
 
@@ -27,7 +28,13 @@ pub struct LayersPanel {
 }
 
 impl LayersPanel {
-    pub fn ui(&mut self, ui: &mut egui::Ui, layers: &[LayerInfo], visible: &[bool]) -> LayerAction {
+    pub fn ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        layers: &[LayerInfo],
+        visible: &[bool],
+        profile: Option<&Profile>,
+    ) -> LayerAction {
         let mut action = LayerAction::None;
         let shown = visible.iter().filter(|v| **v).count();
         let with_pixels = layers.iter().filter(|l| l.has_pixels).count();
@@ -71,7 +78,9 @@ impl LayersPanel {
                     ui.label(egui::RichText::new(texts::NO_MATCH).color(theme::TEXT_WEAK));
                 }
                 for (i, depth) in rows {
-                    if let Some(v) = self.row(ui, layers, visible, i, depth, !needle.is_empty()) {
+                    if let Some(v) =
+                        self.row(ui, layers, visible, profile, i, depth, !needle.is_empty())
+                    {
                         action = LayerAction::SetVisible(v);
                     }
                 }
@@ -81,7 +90,7 @@ impl LayersPanel {
             ui.add_space(6.0);
             theme::card().show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                details(ui, layers, &layers[i], visible[i]);
+                details(ui, layers, &layers[i], visible[i], profile);
             });
         }
         action
@@ -107,11 +116,13 @@ impl LayersPanel {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn row(
         &mut self,
         ui: &mut egui::Ui,
         layers: &[LayerInfo],
         visible: &[bool],
+        profile: Option<&Profile>,
         i: usize,
         depth: usize,
         with_path: bool,
@@ -211,6 +222,24 @@ impl LayersPanel {
             theme::mono(11.0),
             theme::TEXT_FAINT,
         );
+        // Role from the car profile, as a small tag left of the index.
+        if let Some(role) =
+            profile.and_then(|p| p.layer_roles(i).first().map(|r| texts::layer_role(r)))
+        {
+            let galley =
+                painter.layout_no_wrap(role, egui::FontId::proportional(10.5), theme::ACCENT);
+            let w = galley.size().x + 10.0;
+            let tag = Rect::from_min_size(
+                egui::pos2(rect.max.x - index_w - w, rect.center().y - 8.0),
+                Vec2::new(w, 16.0),
+            );
+            painter.rect_filled(tag, 4.0, theme::ACCENT_BG);
+            painter.galley(
+                tag.min + Vec2::new(5.0, (16.0 - galley.size().y) / 2.0),
+                galley,
+                theme::ACCENT,
+            );
+        }
 
         if resp.clicked() && !eye.contains_pointer() {
             if l.is_group() && !self.open_groups.remove(&i) {
@@ -292,7 +321,13 @@ fn hover(l: &LayerInfo) -> String {
     s
 }
 
-fn details(ui: &mut egui::Ui, layers: &[LayerInfo], l: &LayerInfo, shown: bool) {
+fn details(
+    ui: &mut egui::Ui,
+    layers: &[LayerInfo],
+    l: &LayerInfo,
+    shown: bool,
+    profile: Option<&Profile>,
+) {
     ui.label(egui::RichText::new(&l.name).font(theme::semibold(13.5)));
     ui.add_space(2.0);
     egui::Grid::new("layer-details")
@@ -305,6 +340,16 @@ fn details(ui: &mut egui::Ui, layers: &[LayerInfo], l: &LayerInfo, shown: bool) 
                 ui.end_row();
             };
             field(texts::FIELD_INDEX, l.index.to_string());
+            if let Some(p) = profile {
+                let roles: Vec<String> = p
+                    .layer_roles(l.index)
+                    .into_iter()
+                    .map(texts::layer_role)
+                    .collect();
+                if !roles.is_empty() {
+                    field(texts::FIELD_ROLE, roles.join(", "));
+                }
+            }
             field(
                 texts::FIELD_GROUP,
                 l.group
