@@ -202,7 +202,7 @@ impl LmuTools {
 #[tool_router]
 impl LmuTools {
     #[tool(
-        description = "Template open in the editor: PSD path, car profile, texture size, mirror axis (axis2 = 2*AX), layer and piece counts, and the livery file shown over it (null if none; when set, colours, materials and render_region are the livery's)."
+        description = "Template open in the editor: PSD path, car profile, texture size, mirror axis (axis2 = 2*AX), layer and piece counts, the livery file shown over it (null if none; when set, colours, materials and render_region are the livery's), and livery_project: the livery of the user's library being worked on (null if only a template is open). Its dir is where its files belong: write customskin.tga and customskin_region.tga there and the editor shows them at once; logos and scripts go in its sources folder."
     )]
     async fn get_project(&self) -> Result<CallToolResult, McpError> {
         self.run("get_project", json!({}), |p| {
@@ -214,6 +214,10 @@ impl LmuTools {
                 "layer_count": p.layers().len(),
                 "piece_count": p.pieces.as_ref().map(|pc| pc.pieces.len()),
                 "livery": p.livery.as_ref().map(|l| l.display().to_string()),
+                "livery_project": p.document.as_ref().map(|d| json!({
+                    "name": d.name,
+                    "dir": d.dir.display().to_string(),
+                })),
             }))
         })
         .await

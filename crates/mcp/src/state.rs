@@ -36,6 +36,15 @@ pub struct ProjectState {
     pub livery: Option<PathBuf>,
     /// The livery's region map, used instead of the template's materials while it is shown.
     pub livery_materials: Option<Arc<Vec<u8>>>,
+    /// The livery of the library being worked on: its name and its folder.
+    pub document: Option<Document>,
+}
+
+/// A livery of the user's library, open in the editor.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Document {
+    pub name: String,
+    pub dir: PathBuf,
 }
 
 impl ProjectState {

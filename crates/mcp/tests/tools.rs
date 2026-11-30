@@ -121,6 +121,7 @@ async fn tools_over_http_on_the_bmw() {
         }),
         livery: None,
         livery_materials: None,
+        document: None,
     });
 
     let p = json_of(&call("get_project", json!({})).await.unwrap());
@@ -129,6 +130,7 @@ async fn tools_over_http_on_the_bmw() {
     assert_eq!(p["layer_count"], 125);
     assert_eq!(p["car_profile"], "BMW M4 LMGT3");
     assert!(p["livery"].is_null());
+    assert!(p["livery_project"].is_null());
 
     let pins = json_of(&call("list_pins", json!({})).await.unwrap());
     assert_eq!(pins[0]["id"], "p1");
@@ -187,9 +189,14 @@ async fn tools_over_http_on_the_bmw() {
     if let Some(p) = shared.write().unwrap().project.as_mut() {
         p.livery = Some(PathBuf::from("C:/liveries/raccoon/customskin.tga"));
         p.livery_materials = Some(Arc::new(vec![3; 4096 * 4096]));
+        p.document = Some(lmueditor_mcp::Document {
+            name: "Raccoon".into(),
+            dir: PathBuf::from("C:/liveries/raccoon"),
+        });
     }
     let p = json_of(&call("get_project", json!({})).await.unwrap());
     assert!(p["livery"].as_str().unwrap().ends_with("customskin.tga"));
+    assert_eq!(p["livery_project"]["name"], "Raccoon");
     let probe = json_of(&call("probe", json!({"x": 3913, "y": 3040})).await.unwrap());
     assert_eq!(probe["material"], "sticker");
     let sel = json_of(&call("get_selection", json!({})).await.unwrap());

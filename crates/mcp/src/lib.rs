@@ -13,7 +13,7 @@ use std::net::SocketAddr;
 use rmcp::transport::streamable_http_server::session::local::LocalSessionManager;
 use rmcp::transport::streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService};
 
-pub use state::{EditorState, ProjectState, Shared, View, shared};
+pub use state::{Document, EditorState, ProjectState, Shared, View, shared};
 pub use tools::{Backend, LmuTools};
 
 /// Port of the editor's MCP endpoint, overridable with `LMUEDITOR_MCP_PORT`.
