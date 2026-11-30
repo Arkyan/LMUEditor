@@ -34,27 +34,40 @@ duplique, ouvre son dossier ou l'envoie à la corbeille. « Templates » ouvre u
 
 ### Éditer une livrée
 
-L'onglet « Livrée » (à gauche) tient l'image de base et les calques de la livrée :
+L'onglet « Livrée » (à gauche) tient l'image de base et les calques de la livrée ;
+« Ajouter un calque » propose :
 
 - **Image de base** (facultative) : un `customskin.tga` existant ou le rendu d'un script, copié
-  dans `sources\base.tga` ; un script qui réécrit ce fichier met l'écran à jour tout seul. À
+  dans `sourcesase.tga` ; un script qui réécrit ce fichier met l'écran à jour tout seul. À
   l'import, les stickers du template absents de l'image (ceux que son script avait retirés ou
   recolorés) sont masqués, et restent réactivables dans l'onglet « Calques ».
-- **Aplat** : la pièce sélectionnée (ou toutes les pièces : la couleur de base) d'une couleur.
+- **Aplat** : la pièce sélectionnée (ou toutes les pièces : la couleur de base) d'une couleur,
+  ou seulement une **partie** de la pièce quand le profil de la voiture la nomme (le toit de la
+  BMW, qui partage sa pièce avec le flanc gauche ; pare-soleil, capot, toit de la Corvette).
+- **Zone rectangulaire, zone ronde** : un rectangle ou une ellipse de couleur, à placer,
+  tourner et étirer (poignées des côtés), limité à une pièce.
+- **Bande** : une bande sur l'axe de la voiture, avec un liseré de chaque côté (la bande
+  centrale du skill : blanc, écart, rouge), à étirer et recolorer.
 - **Image** : un logo (PNG, JPEG, TGA), copié dans `sources\`, posé au point le plus dégagé de
-  la pièce sélectionnée et limité à cette pièce.
-- **Texte** : une police Windows (Arial Black, Impact, Bahnschrift…), sa taille, sa couleur.
+  la pièce sélectionnée et limité à cette pièce. Options : retirer son fond uni, le recolorer
+  d'une seule couleur, un contour (le bord blanc d'un autocollant), une ombre.
+- **Texte** : une police Windows (Arial Black, Impact, Bahnschrift…), sa taille, sa couleur,
+  un contour et une ombre.
 
 Le calque sélectionné se déplace, se redimensionne (coins) et tourne (poignée du haut, `Maj` par
-pas de 15°) sur la texture ; ses réglages sont dans l'inspecteur à droite (position, largeur ou
-taille, rotation, pièce limite choisie en cliquant la texture, matière sticker, opacité).
-Les stickers du template restent par-dessus, comme dans le jeu. `Ctrl+Z` / `Ctrl+Y` annulent et
-rétablissent, `Suppr` supprime le calque, `Ctrl+D` le duplique, les flèches le déplacent.
+pas de 15°) sur la texture ; ses réglages sont dans l'inspecteur à droite, avec les couleurs
+déjà utilisées dans la livrée en un clic. Chaque calque peut écrire une **matière** dans la
+carte des matières : peinture (qui repasse une pièce carbone du template en peinture), carbone,
+autre (chrome, mat…) ou sticker. Les stickers du template restent par-dessus, comme dans le jeu.
+Dans la liste, un calque se glisse pour changer d'ordre. `Ctrl+Z` / `Ctrl+Y` annulent et
+rétablissent, `Suppr` supprime le calque, `Ctrl+D` le duplique, les flèches le déplacent,
+`Ctrl+C` / `Ctrl+V` le copient vers une autre livrée (son image suit).
 
 « Exporter » écrit `customskin.tga` et `customskin_region.tga` dans le dossier de la livrée
 (4096 px, 24 bits, non compressés, au même format que le skill), sans les calques guides
 (masque, régions, maillage). La carte des matières part de celle de l'image de base (ou du
-template), marque logos et textes en sticker, et garde le carbone du template.
+template), marque logos et textes en sticker, garde le carbone du template, puis applique les
+matières choisies pour les calques.
 
 « Envoyer au jeu » exporte puis copie les deux fichiers à la racine du dossier
 `UserData\Liveries` du jeu (réglé dans « Dossiers », détecté via Steam), où le jeu lit la livrée
@@ -118,7 +131,8 @@ l'antibrouillard, puis demander « regarde mon épingle » → Claude répond «
 y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
-`add_layer` (aplat, image, texte), `update_layer`, `remove_layer`, `export` (avec
+`add_layer` (aplat, partie de pièce, zone, bande, image, texte, avec les mêmes réglages que
+l'inspecteur : fond retiré, contour, ombre, matière…), `update_layer`, `remove_layer`, `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.
