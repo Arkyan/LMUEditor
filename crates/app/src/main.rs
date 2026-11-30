@@ -981,6 +981,7 @@ impl EditorApp {
                 area: None,
             },
             material: None,
+            mirror: None,
         };
         // The base colour goes under everything else.
         self.add_layer(layer, piece.is_none());
@@ -1045,6 +1046,7 @@ impl EditorApp {
                     place,
                 },
                 material: None,
+                mirror: None,
             },
             false,
         );
@@ -1100,6 +1102,7 @@ impl EditorApp {
                     shadow: None,
                 },
                 material: None,
+                mirror: None,
             },
             false,
         );
@@ -1126,6 +1129,7 @@ impl EditorApp {
                     shadow: None,
                 },
                 material: None,
+                mirror: None,
             },
             false,
         );
@@ -3415,6 +3419,7 @@ mod tests {
                     shadow: None,
                 },
                 material: None,
+                mirror: None,
             },
             false,
         );

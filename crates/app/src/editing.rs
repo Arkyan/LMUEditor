@@ -381,6 +381,7 @@ mod tests {
                 shadow: None,
             },
             material: None,
+            mirror: None,
         }
     }
 

@@ -374,6 +374,7 @@ pub fn new_layer(
         opacity: 1.0,
         kind,
         material: None,
+        mirror: None,
     };
     // The piece is already applied; the rest of the fields are details.
     let details = LayerArgs {

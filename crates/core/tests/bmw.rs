@@ -384,6 +384,7 @@ fn livery_layers_and_export() {
                 area: None,
             },
             material: None,
+            mirror: None,
         },
         EditLayer {
             id: 2,
@@ -406,6 +407,7 @@ fn livery_layers_and_export() {
                 shadow: None,
             },
             material: None,
+            mirror: None,
         },
     ];
     let mut assets = Assets::new(&dir);
@@ -480,6 +482,7 @@ fn livery_layers_and_export() {
             area: None,
         },
         material: None,
+        mirror: None,
     };
     repaint.set_region_material(Some(Material::Paint));
     let raster = Arc::new(
@@ -567,4 +570,63 @@ fn livery_layers_and_export() {
         );
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Copies on the other side land where the skill's BMW livery put its right-side logos by
+/// hand (references/cars/bmw_m4_lmgt3_2025.md).
+#[test]
+fn mirror_copies_match_the_skill() {
+    use lmueditor_core::edit::{Clip, EditLayer, Kind, MirrorCopy, Placement};
+    use lmueditor_core::pieces::Pieces;
+    use lmueditor_core::profile;
+    let Some(path) = common::template(PSD, ENV) else {
+        return;
+    };
+    let p = Project::open(&path).unwrap();
+    let pieces = Pieces::load(&p.cache, 4096).unwrap();
+    let none = std::env::temp_dir().join("lmueditor-no-user-profiles");
+    let prof = profile::find(&path, &none).unwrap().map(|l| l.profile);
+    let logo = |x: f32, y: f32, rotation: f32, piece: u16| EditLayer {
+        id: 1,
+        name: "Logo".into(),
+        visible: true,
+        opacity: 1.0,
+        kind: Kind::Image {
+            file: "logo.png".into(),
+            width: 200.0,
+            place: Placement {
+                x,
+                y,
+                rotation,
+                clip: Clip::Piece(piece),
+                sticker: true,
+            },
+            remove_background: false,
+            recolor: None,
+            outline: None,
+            shadow: None,
+        },
+        material: None,
+        mirror: Some(MirrorCopy::default()),
+    };
+    let copy = |l: &EditLayer| {
+        let c = l.mirror_copy(&pieces, prof.as_ref()).expect("a copy");
+        let pl = *c.placement().unwrap();
+        (pl.y, pl.rotation, pl.clip)
+    };
+    // Team name on the left door (84): turned, with the mirrored angle, on the right door
+    // (59); the skill put it at y = 1796, rot 180 − 2.28.
+    let (y, rot, clip) = copy(&logo(1818.0, 3522.0, 2.55, 84));
+    assert_eq!((y, clip), (1797.0, Clip::Piece(59)));
+    assert!((rot - 177.45).abs() < 1e-3, "{rot}");
+    // ACDelco on the left skirt (122) lands turned on the right one (53).
+    let (_, rot, clip) = copy(&logo(1820.0, 3992.0, 0.0, 122));
+    assert_eq!((rot, clip), (180.0, Clip::Piece(53)));
+    // elf on the nose (38, wraps around the car): the same image at the mirrored y.
+    let (y, rot, clip) = copy(&logo(446.0, 3135.0, -90.0, 38));
+    assert_eq!((y, rot, clip), (2184.0, -90.0, Clip::Piece(38)));
+    // A logo on the bonnet beside the axis: the same image, on the bonnet.
+    let bonnet = pieces.piece_at(868, 2659).unwrap();
+    let (_, rot, clip) = copy(&logo(868.0, 2500.0, 0.0, bonnet));
+    assert_eq!((rot, clip), (0.0, Clip::Piece(bonnet)));
 }

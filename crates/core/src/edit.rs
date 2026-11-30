@@ -14,7 +14,8 @@ use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::pieces::{Material, Pieces};
+use crate::pieces::{Material, Mirror, Pieces};
+use crate::profile::{self, Profile};
 use crate::pyramid::Rect;
 
 #[derive(Debug, thiserror::Error)]
@@ -101,6 +102,28 @@ pub struct Edge {
     pub color: [u8; 3],
 }
 
+/// How the copy of an image or a text on the other side of the car is turned.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum Turn {
+    /// Turned when the copy lands on another piece (the sides), the same on a piece that
+    /// wraps around the car (nose, bumper) or sits on its axis (roof, bonnet).
+    #[default]
+    Auto,
+    /// Half a turn with the mirrored angle (180° − rotation): readable on the right side.
+    Turned,
+    /// The same image at the same angle.
+    Same,
+}
+
+/// A copy of the layer on the other side of the car, across the mirror axis, that follows
+/// every change of the layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct MirrorCopy {
+    #[serde(default)]
+    pub turn: Turn,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Kind {
@@ -171,9 +194,95 @@ pub struct EditLayer {
     /// except for images and texts marked sticker).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<Material>,
+    /// Also drawn on the other side of the car.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<MirrorCopy>,
+}
+
+/// An angle in (-180, 180].
+fn angle(a: f32) -> f32 {
+    let a = a.rem_euclid(360.0);
+    if a > 180.0 { a - 360.0 } else { a }
+}
+
+/// The piece across the axis: the profile's pair first, then the computed mirror; a piece
+/// centred on the axis is its own mirror.
+pub fn mirror_piece(pieces: &Pieces, profile: Option<&Profile>, id: u16) -> Option<u16> {
+    match profile::mirror_of(pieces, profile, id)?.0 {
+        Mirror::Pair(m) | Mirror::PartOf(m) => Some(m),
+        Mirror::Centered => Some(id),
+        Mirror::None => None,
+    }
 }
 
 impl EditLayer {
+    /// Its copy on the other side of the car, as a layer of its own (`None` when it has none,
+    /// or when the copy would have nowhere to go). Texel row k mirrors row axis2 − k, so a
+    /// centre y mirrors to axis2 + 1 − y. Fills and zones are reflected; an image or a text
+    /// stays readable: turned on another piece, the same on a piece around the axis.
+    pub fn mirror_copy(&self, pieces: &Pieces, profile: Option<&Profile>) -> Option<EditLayer> {
+        let turn = self.mirror?.turn;
+        let axis = pieces.axis2 + 1;
+        let piece_at = |x: f32, y: f32| {
+            (x >= 0.0 && y >= 0.0)
+                .then(|| pieces.piece_at(x as u32, y as u32))
+                .flatten()
+        };
+        let mut copy = self.clone();
+        copy.mirror = None;
+        match &mut copy.kind {
+            Kind::Fill { piece, area, .. } => {
+                let p = (*piece)?;
+                let (kind, _) = profile::mirror_of(pieces, profile, p)?;
+                let flip = |a: [u32; 4]| {
+                    [
+                        a[0],
+                        axis.saturating_sub(a[3]),
+                        a[2],
+                        axis.saturating_sub(a[1]).min(pieces.size),
+                    ]
+                };
+                *area = match (*area, kind) {
+                    (Some(a), _) => Some(flip(a)),
+                    // The reflection covers only a part of the other piece.
+                    (None, Mirror::PartOf(_)) => Some(flip(pieces.piece(p)?.bbox)),
+                    // Its own mirror: the copy would be the fill itself.
+                    (None, Mirror::Centered) => return None,
+                    (None, _) => None,
+                };
+                *piece = Some(mirror_piece(pieces, profile, p)?);
+            }
+            Kind::Zone { place, .. } => {
+                let y = axis as f32 - place.y;
+                place.clip = mirror_clip(place.clip, place.x, y, pieces, profile);
+                place.y = y;
+                place.rotation = angle(-place.rotation);
+            }
+            Kind::Image { place, .. } | Kind::Text { place, .. } => {
+                let y = axis as f32 - place.y;
+                let from = match place.clip {
+                    Clip::Piece(id) => Some(id),
+                    Clip::Pieces => piece_at(place.x, place.y),
+                };
+                place.clip = mirror_clip(place.clip, place.x, y, pieces, profile);
+                let to = match place.clip {
+                    Clip::Piece(id) => Some(id),
+                    Clip::Pieces => piece_at(place.x, y),
+                };
+                let turned = match turn {
+                    Turn::Turned => true,
+                    Turn::Same => false,
+                    Turn::Auto => from.is_none() || from != to,
+                };
+                place.y = y;
+                if turned {
+                    place.rotation = angle(180.0 - place.rotation);
+                }
+            }
+        }
+        Some(copy)
+    }
+
     pub fn placement(&self) -> Option<&Placement> {
         match &self.kind {
             Kind::Fill { .. } => None,
@@ -218,6 +327,20 @@ impl EditLayer {
         if let Some(p) = self.placement_mut() {
             p.sticker = false;
         }
+    }
+}
+
+/// The clip of a copy across the axis: the mirror piece, else the piece under its centre.
+fn mirror_clip(clip: Clip, x: f32, y: f32, pieces: &Pieces, profile: Option<&Profile>) -> Clip {
+    match clip {
+        Clip::Pieces => Clip::Pieces,
+        Clip::Piece(id) => mirror_piece(pieces, profile, id)
+            .or_else(|| {
+                (x >= 0.0 && y >= 0.0)
+                    .then(|| pieces.piece_at(x as u32, y as u32))
+                    .flatten()
+            })
+            .map_or(Clip::Pieces, Clip::Piece),
     }
 }
 
@@ -1056,6 +1179,21 @@ pub fn rasterize(
     }))
 }
 
+/// The raster of a layer and the one of its copy on the other side of the car.
+pub fn rasterize_with_copy(
+    layer: &EditLayer,
+    pieces: &Pieces,
+    profile: Option<&Profile>,
+    assets: &mut Assets,
+) -> Result<(Option<Raster>, Option<Raster>), EditError> {
+    let own = rasterize(layer, pieces, assets)?;
+    let copy = match layer.mirror_copy(pieces, profile) {
+        Some(c) => rasterize(&c, pieces, assets)?,
+        None => None,
+    };
+    Ok((own, copy))
+}
+
 /// Centre of a layer whose image grew unevenly (a shadow on one side), rotated with it.
 fn shifted(place: &Placement, sx: f32, sy: f32) -> (f32, f32) {
     let (sin, cos) = place.rotation.to_radians().sin_cos();
@@ -1132,6 +1270,7 @@ mod tests {
             opacity: 1.0,
             kind,
             material: None,
+            mirror: None,
         }
     }
 
@@ -1465,5 +1604,146 @@ mod tests {
         assert_eq!(px(5, 5), &[255, 255, 255, 255]); // the square, now white
         assert_eq!(px(0, 0)[3], 0); // the background, gone (texel (3, 3): inside a piece)
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// 16 × 16, axis2 = 15 (row k mirrors row 15 − k): piece 1 above the axis, its pair 2
+    /// below, piece 3 across the axis.
+    fn mirrored_pieces() -> Pieces {
+        let n = 16u32;
+        let mut labels = vec![0u16; (n * n) as usize];
+        for y in 0..n {
+            for x in 0..n {
+                let l = match (x, y) {
+                    (2..=7, 1..=6) => 1,
+                    (2..=7, 9..=14) => 2,
+                    (9..=14, 3..=12) => 3,
+                    _ => 0,
+                };
+                labels[(y * n + x) as usize] = l;
+            }
+        }
+        let piece = |id, bbox, mirror| Piece {
+            id,
+            bbox,
+            area: 36,
+            mirror,
+            mirror_share: 1.0,
+            materials: [1.0, 0.0, 0.0, 0.0],
+        };
+        Pieces {
+            size: n,
+            source: MaskSource::MaskLayer(0),
+            axis2: 15,
+            axis_score: 1.0,
+            region_layers: Vec::new(),
+            pieces: vec![
+                piece(1, [2, 1, 8, 7], Mirror::Pair(2)),
+                piece(2, [2, 9, 8, 15], Mirror::Pair(1)),
+                piece(3, [9, 3, 15, 13], Mirror::Centered),
+            ],
+            labels,
+            materials: vec![Material::Paint as u8; (n * n) as usize],
+        }
+    }
+
+    #[test]
+    fn copies_on_the_other_side() {
+        let p = mirrored_pieces();
+        let mut assets = Assets::default();
+        let on = Some(MirrorCopy::default());
+        // A fill of a side goes to the other side; of a piece across the axis, nowhere,
+        // unless it covers only a part of it.
+        let mut fill = layer(Kind::Fill {
+            color: [1, 2, 3],
+            piece: Some(1),
+            area: None,
+        });
+        assert!(fill.mirror_copy(&p, None).is_none(), "no copy asked");
+        fill.mirror = on;
+        let Kind::Fill { piece, area, .. } = fill.mirror_copy(&p, None).unwrap().kind else {
+            unreachable!()
+        };
+        assert_eq!((piece, area), (Some(2), None));
+        fill.kind = Kind::Fill {
+            color: [1, 2, 3],
+            piece: Some(3),
+            area: None,
+        };
+        assert!(fill.mirror_copy(&p, None).is_none());
+        fill.kind = Kind::Fill {
+            color: [1, 2, 3],
+            piece: Some(3),
+            area: Some([9, 3, 15, 6]),
+        };
+        let (own, copy) = rasterize_with_copy(&fill, &p, None, &mut assets).unwrap();
+        let (own, copy) = (own.unwrap(), copy.unwrap());
+        for y in 0..16 {
+            for x in 0..16 {
+                let a = own.alpha_at(x, y, &p.labels, 16);
+                assert_eq!(a, copy.alpha_at(x, 15 - y, &p.labels, 16), "({x}, {y})");
+            }
+        }
+
+        // A zone is reflected, texel for texel.
+        let mut zone = layer(Kind::Zone {
+            color: [9, 9, 9],
+            width: 4.0,
+            height: 2.0,
+            shape: ZoneShape::Rectangle,
+            edge: None,
+            place: place(5.0, 3.0, Clip::Piece(1)),
+        });
+        zone.mirror = on;
+        let (own, copy) = rasterize_with_copy(&zone, &p, None, &mut assets).unwrap();
+        let (own, copy) = (own.unwrap(), copy.unwrap());
+        let mut drawn = 0;
+        for y in 0..16 {
+            for x in 0..16 {
+                let a = own.alpha_at(x, y, &p.labels, 16);
+                drawn += usize::from(a > 0);
+                assert_eq!(a, copy.alpha_at(x, 15 - y, &p.labels, 16), "({x}, {y})");
+            }
+        }
+        assert_eq!(drawn, 8);
+        if let Kind::Zone { place: pl, .. } = &mut zone.kind {
+            pl.rotation = 20.0;
+        }
+        assert_eq!(zone.mirror_copy(&p, None).unwrap().placement().unwrap().rotation, -20.0);
+
+        // An image stays readable: turned (180° − angle) on the other side, the same on a
+        // piece across the axis; or as asked.
+        let mut logo = layer(Kind::Image {
+            file: "logo.png".into(),
+            width: 4.0,
+            place: Placement {
+                rotation: 10.0,
+                ..place(5.0, 3.0, Clip::Piece(1))
+            },
+            remove_background: false,
+            recolor: None,
+            outline: None,
+            shadow: None,
+        });
+        logo.mirror = on;
+        let at = |l: &EditLayer| {
+            let c = l.mirror_copy(&p, None).unwrap();
+            let pl = *c.placement().unwrap();
+            (pl.x, pl.y, pl.rotation, pl.clip)
+        };
+        assert_eq!(at(&logo), (5.0, 13.0, 170.0, Clip::Piece(2)));
+        logo.placement_mut().unwrap().clip = Clip::Piece(3);
+        logo.placement_mut().unwrap().x = 12.0;
+        assert_eq!(at(&logo), (12.0, 13.0, 10.0, Clip::Piece(3)));
+        logo.mirror = Some(MirrorCopy { turn: Turn::Turned });
+        assert_eq!(at(&logo).2, 170.0);
+        logo.mirror = Some(MirrorCopy { turn: Turn::Same });
+        logo.placement_mut().unwrap().clip = Clip::Piece(1);
+        assert_eq!(at(&logo).2, 10.0);
+
+        // Kept in the project file only when asked.
+        let json = serde_json::to_value(&logo).unwrap();
+        assert_eq!(json["mirror"], serde_json::json!({"turn": "same"}));
+        logo.mirror = None;
+        assert!(serde_json::to_value(&logo).unwrap().get("mirror").is_none());
     }
 }
