@@ -1,10 +1,11 @@
 # LMUEditor
 
-Visualiseur de templates de livrées Le Mans Ultimate (v0), relié à Claude en lecture seule :
-on ouvre le PSD du template, on désigne une pièce ou un point (clic, épingle), et Claude lit
-cette désignation au lieu de deviner à partir d'une capture.
+Éditeur de livrées Le Mans Ultimate, relié à Claude par MCP : on ouvre le template PSD d'une
+voiture, on désigne une pièce ou un point (clic, épingle), et on construit la livrée en calques
+(aplats sur des pièces, logos, textes), à la main ou en le demandant à Claude. L'export écrit
+`customskin.tga` et `customskin_region.tga` pour le jeu.
 
-La v0 ne modifie jamais le PSD ni rien dans le dossier du jeu.
+LMUEditor ne modifie jamais le PSD ni rien dans le dossier du jeu.
 
 ## Compiler et lancer
 
@@ -23,17 +24,38 @@ duplique, ouvre son dossier ou l'envoie à la corbeille. « Templates » ouvre u
 
 ```text
 <Mes livrées>\BMW M4 LMGT3\Raccoon Racing Club\
-    livree.json            le projet : voiture, template, épingles, calques masqués
-    customskin.tga         l'image de la livrée (importée, ou écrite là par un script)
+    livree.json            le projet : voiture, template, calques, épingles, calques masqués
+    customskin.tga         la livrée exportée, telle que le jeu la lit
     customskin_region.tga  sa carte des matières
     apercu.png             la vignette de l'accueil
-    sources\               logos, scripts : ce qui a servi à la faire
+    sources\               logos, polices, scripts, et l'image de base (base.tga)
 ```
 
-Dans une livrée, « Importer une image » (ou un glisser-déposer) copie le TGA dans ce dossier ;
-un script qui y réécrit `customskin.tga` met l'écran à jour tout seul. `Ctrl+S` enregistre, et
-la livrée est aussi enregistrée en revenant à l'accueil ou en fermant. Le PSD du template n'est
-que référencé, jamais copié ni modifié.
+### Éditer une livrée
+
+L'onglet « Livrée » (à gauche) tient l'image de base et les calques de la livrée :
+
+- **Image de base** (facultative) : un `customskin.tga` existant ou le rendu d'un script, copié
+  dans `sources\base.tga` ; un script qui réécrit ce fichier met l'écran à jour tout seul. À
+  l'import, les stickers du template absents de l'image (ceux que son script avait retirés ou
+  recolorés) sont masqués, et restent réactivables dans l'onglet « Calques ».
+- **Aplat** : la pièce sélectionnée (ou toutes les pièces : la couleur de base) d'une couleur.
+- **Image** : un logo (PNG, JPEG, TGA), copié dans `sources\`, posé au point le plus dégagé de
+  la pièce sélectionnée et limité à cette pièce.
+- **Texte** : une police Windows (Arial Black, Impact, Bahnschrift…), sa taille, sa couleur.
+
+Le calque sélectionné se déplace, se redimensionne (coins) et tourne (poignée du haut, `Maj` par
+pas de 15°) sur la texture ; ses réglages sont dans l'inspecteur à droite (position, largeur ou
+taille, rotation, pièce limite choisie en cliquant la texture, matière sticker, opacité).
+Les stickers du template restent par-dessus, comme dans le jeu. `Ctrl+Z` / `Ctrl+Y` annulent et
+rétablissent, `Suppr` supprime le calque, `Ctrl+D` le duplique, les flèches le déplacent.
+
+« Exporter » écrit `customskin.tga` et `customskin_region.tga` dans le dossier de la livrée
+(4096 px, 24 bits, non compressés, au même format que le skill), sans les calques guides
+(masque, régions, maillage). La carte des matières part de celle de l'image de base (ou du
+template), marque logos et textes en sticker, et garde le carbone du template. `Ctrl+S`
+enregistre ; la livrée est aussi enregistrée en revenant à l'accueil ou en fermant. Le PSD du
+template n'est que référencé, jamais copié ni modifié.
 
 Sur un template ouvert seul, une image s'affiche aussi par-dessus sans être copiée : bouton
 « Ouvrir une livrée », glisser-déposer, ou en argument
@@ -81,9 +103,15 @@ App Claude (chat), dans `%APPDATA%\Claude\claude_desktop_config.json` :
 }
 ```
 
-Outils (lecture seule) : `get_project`, `list_layers`, `get_selection`, `list_pins`, `probe`,
-`render_region`, `get_view`. Exemple : poser une épingle « elf ici » sous l'antibrouillard, puis
-demander « regarde mon épingle » → Claude répond « pièce 38, x = 460, y = 3128 ».
+Outils de lecture : `get_project`, `list_layers`, `get_selection`, `list_pins`, `probe`,
+`render_region`, `get_view`, `list_livery_layers`. Exemple : poser une épingle « elf ici » sous
+l'antibrouillard, puis demander « regarde mon épingle » → Claude répond « pièce 38, x = 460,
+y = 3128 ».
+
+Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
+`add_layer` (aplat, image, texte), `update_layer`, `remove_layer`, `export`. L'éditeur les
+applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
+image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.
 
 ## Tests
 
