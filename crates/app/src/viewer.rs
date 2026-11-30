@@ -1,24 +1,110 @@
-//! Texture viewer: the composite drawn as 512 px GPU tiles, with the mip level picked from the
-//! zoom. Wheel = zoom around the cursor, drag = move, double-click or F = fit, 1 = 100 %.
+﻿//! Texture viewer: the composite drawn as 512 px GPU tiles, with the mip level picked from the
+//! zoom, plus overlays (wireframe, materials, piece outlines, axis) and the highlight of the
+//! selected piece and its mirror.
+//! Wheel = zoom around the cursor, drag = move, click = select a piece, double-click or F = fit,
+//! 1 = 100 %, W / M / P / A = overlays.
+
+use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureOptions, Vec2};
-use lmueditor_core::compose::{Composite, TILE};
+use lmueditor_core::overlays::Overlay;
+use lmueditor_core::pyramid::{Pyramid, TILE};
 
-use crate::theme;
+use crate::{texts, theme};
 
 const MAX_ZOOM: f32 = 64.0; // screen pixels per texel
+/// Room kept above the texture for the overlay toolbar when fitting.
+const TOOLBAR_ROOM: f32 = 52.0;
 const TEX_OPTIONS: TextureOptions = TextureOptions {
     magnification: egui::TextureFilter::Nearest, // crisp pixels when zoomed in
     minification: egui::TextureFilter::Linear,
     wrap_mode: egui::TextureWrapMode::ClampToEdge,
     mipmap_mode: None,
 };
+pub const MIRROR_COLOR: [u8; 3] = [96, 168, 255];
+
+/// A piece highlight to show: box, width, height, RGBA, label, label colour.
+pub type HighlightItem = ([u32; 4], u32, u32, Vec<u8>, String, [u8; 3]);
+
+/// GPU tiles of one pyramid: `tiles[level][ty * n + tx]`.
+struct TileSet {
+    tiles: Vec<Vec<Option<egui::TextureHandle>>>,
+    name: &'static str,
+}
+
+impl TileSet {
+    fn new(ctx: &egui::Context, p: &Pyramid, name: &'static str) -> Self {
+        let mut s = TileSet {
+            tiles: (0..p.levels.len())
+                .map(|k| {
+                    let n = (p.level_size(k) / TILE.min(p.level_size(k))) as usize;
+                    vec![None; n * n]
+                })
+                .collect(),
+            name,
+        };
+        s.upload(ctx, p, &p.all_tiles());
+        s
+    }
+
+    fn upload(&mut self, ctx: &egui::Context, p: &Pyramid, tiles: &[(usize, u32, u32)]) {
+        for &(level, tx, ty) in tiles {
+            let (t, bytes) = p.tile(level, tx, ty);
+            let image = egui::ColorImage::from_rgba_unmultiplied([t as usize, t as usize], &bytes);
+            let n = (p.level_size(level) / t) as usize;
+            let slot = &mut self.tiles[level][ty as usize * n + tx as usize];
+            match slot {
+                Some(h) => h.set(image, TEX_OPTIONS),
+                None => {
+                    *slot = Some(ctx.load_texture(
+                        format!("{}-{level}-{tx}-{ty}", self.name),
+                        image,
+                        TEX_OPTIONS,
+                    ))
+                }
+            }
+        }
+    }
+}
+
+/// A piece highlight: RGBA over the piece's box.
+struct Highlight {
+    bbox: [u32; 4],
+    texture: egui::TextureHandle,
+    label: String,
+    color: Color32,
+}
+
+/// Which overlays are on.
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub struct Shown {
+    pub wire: bool,
+    pub materials: bool,
+    pub pieces: bool,
+    pub axis: bool,
+}
+
+impl Shown {
+    pub fn get(&self, o: Overlay) -> bool {
+        match o {
+            Overlay::Wire => self.wire,
+            Overlay::Materials => self.materials,
+            Overlay::Pieces => self.pieces,
+        }
+    }
+}
 
 #[derive(Default)]
 pub struct Viewer {
     size: u32,
-    /// `tiles[level][ty * n + tx]`
-    tiles: Vec<Vec<Option<egui::TextureHandle>>>,
+    base: Option<TileSet>,
+    overlays: HashMap<Overlay, TileSet>,
+    pub shown: Shown,
+    /// Overlays that exist for this template (no wireframe layer: no "Lignes" button).
+    pub available: Vec<Overlay>,
+    highlights: Vec<Highlight>,
+    /// y of the symmetry axis on the texture.
+    pub axis_y: Option<f32>,
     /// Texture coordinate at the centre of the view.
     center: Vec2,
     /// Points per texel (0 = not placed yet: fit on next frame).
@@ -28,57 +114,82 @@ pub struct Viewer {
     /// Size of the view when it was last fitted, while the user has not zoomed or moved:
     /// the view re-fits when the window is resized.
     fitted_to: Option<Vec2>,
+    /// Box to frame on the next frame.
+    frame_request: Option<[u32; 4]>,
 }
 
-/// What the view shows, for the status bar.
+/// What happened in the view this frame.
 pub struct ViewInfo {
     /// Physical screen pixels per texel.
     pub pixel_zoom: f32,
+    /// Texel clicked (a click, not the end of a drag).
+    pub clicked: Option<(u32, u32)>,
 }
 
 impl Viewer {
     pub fn is_empty(&self) -> bool {
-        self.tiles.is_empty()
+        self.base.is_none()
     }
 
-    /// Uploads every tile of a new composite and resets the view.
-    pub fn load(&mut self, ctx: &egui::Context, c: &Composite) {
-        self.size = c.size;
-        self.tiles = (0..c.levels.len())
-            .map(|k| {
-                let n = (c.level_size(k) / TILE.min(c.level_size(k))) as usize;
-                vec![None; n * n]
-            })
-            .collect();
-        self.update(ctx, c, &c.tiles_in([0, 0, c.size, c.size]));
+    /// New template: uploads the composite, drops overlays and highlights, resets the view.
+    pub fn load(&mut self, ctx: &egui::Context, image: &Pyramid) {
+        self.size = image.size;
+        self.base = Some(TileSet::new(ctx, image, "base"));
+        self.overlays.clear();
+        self.highlights.clear();
         self.zoom = 0.0;
     }
 
-    /// Re-uploads the given tiles (after a visibility change).
-    pub fn update(&mut self, ctx: &egui::Context, c: &Composite, tiles: &[(usize, u32, u32)]) {
-        for &(level, tx, ty) in tiles {
-            let (t, bytes) = c.tile(level, tx, ty);
-            let image = egui::ColorImage::from_rgba_unmultiplied([t as usize, t as usize], &bytes);
-            let n = (c.level_size(level) / t) as usize;
-            let slot = &mut self.tiles[level][ty as usize * n + tx as usize];
-            match slot {
-                Some(h) => h.set(image, TEX_OPTIONS),
-                None => {
-                    *slot = Some(ctx.load_texture(
-                        format!("tile-{level}-{tx}-{ty}"),
-                        image,
-                        TEX_OPTIONS,
-                    ))
-                }
-            }
+    /// Re-uploads tiles of the composite (after a visibility change).
+    pub fn update(&mut self, ctx: &egui::Context, image: &Pyramid, tiles: &[(usize, u32, u32)]) {
+        if let Some(b) = &mut self.base {
+            b.upload(ctx, image, tiles);
         }
+    }
+
+    pub fn has_overlay(&self, o: Overlay) -> bool {
+        self.overlays.contains_key(&o)
+    }
+
+    pub fn set_overlay(&mut self, ctx: &egui::Context, o: Overlay, p: &Pyramid) {
+        let name = match o {
+            Overlay::Wire => "wire",
+            Overlay::Materials => "materials",
+            Overlay::Pieces => "pieces",
+        };
+        self.overlays.insert(o, TileSet::new(ctx, p, name));
+    }
+
+    /// Replaces the highlights: (box, width, height, RGBA, label, label colour).
+    pub fn set_highlights(&mut self, ctx: &egui::Context, items: Vec<HighlightItem>) {
+        self.highlights = items
+            .into_iter()
+            .enumerate()
+            .map(|(i, (bbox, w, h, rgba, label, c))| Highlight {
+                bbox,
+                texture: ctx.load_texture(
+                    format!("highlight-{i}"),
+                    egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba),
+                    TEX_OPTIONS,
+                ),
+                label,
+                color: Color32::from_rgb(c[0], c[1], c[2]),
+            })
+            .collect();
+    }
+
+    /// Frames a texture box on the next frame.
+    pub fn frame(&mut self, bbox: [u32; 4]) {
+        self.frame_request = Some(bbox);
     }
 
     fn fit(&mut self, rect: Rect) {
         self.fitted_to = Some(rect.size());
         let s = self.size as f32;
-        self.zoom = (rect.width().min(rect.height()) / s) * 0.96;
-        self.center = Vec2::splat(s / 2.0);
+        let free = rect.height() - TOOLBAR_ROOM;
+        self.zoom = (rect.width().min(free) / s) * 0.96;
+        // Centre the texture in the area under the toolbar.
+        self.center = Vec2::new(s / 2.0, s / 2.0 - TOOLBAR_ROOM / 2.0 / self.zoom);
     }
 
     fn to_screen(&self, rect: Rect, tex: Vec2) -> Pos2 {
@@ -89,20 +200,67 @@ impl Viewer {
         self.center + (screen - rect.center()) / self.zoom
     }
 
+    fn draw_tiles(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        set: &TileSet,
+        level: usize,
+        tint: Color32,
+    ) {
+        let level = level.min(set.tiles.len() - 1);
+        let level_size = (self.size >> level).max(1);
+        let t = TILE.min(level_size);
+        let n = level_size / t;
+        let texels_per_tile = (t << level) as f32;
+        for ty in 0..n {
+            for tx in 0..n {
+                let min = Vec2::new(tx as f32, ty as f32) * texels_per_tile;
+                let r = Rect::from_min_max(
+                    self.to_screen(rect, min),
+                    self.to_screen(rect, min + Vec2::splat(texels_per_tile)),
+                );
+                if !r.intersects(rect) {
+                    continue;
+                }
+                if let Some(h) = &set.tiles[level][(ty * n + tx) as usize] {
+                    painter.image(
+                        h.id(),
+                        r,
+                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                        tint,
+                    );
+                }
+            }
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui) -> ViewInfo {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::BG);
         let ppp = ui.ctx().pixels_per_point();
-        if self.tiles.is_empty() {
-            return ViewInfo { pixel_zoom: 0.0 };
+        let mut info = ViewInfo {
+            pixel_zoom: 0.0,
+            clicked: None,
+        };
+        if self.base.is_none() {
+            return info;
         }
         if self.zoom == 0.0 || self.fitted_to.is_some_and(|s| s != rect.size()) {
             self.fit(rect);
         }
         let fit_zoom = (rect.width().min(rect.height()) / self.size as f32) * 0.96;
+        if let Some([x0, y0, x1, y1]) = self.frame_request.take() {
+            let (w, h) = ((x1 - x0).max(16) as f32, (y1 - y0).max(16) as f32);
+            self.zoom = (rect.width() / w).min(rect.height() / h) * 0.7;
+            self.zoom = self.zoom.clamp(fit_zoom * 0.5, MAX_ZOOM / ppp);
+            self.center = Vec2::new((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0);
+            self.fitted_to = None;
+        }
 
         // Zoom around the cursor; drag to move; double-click / F to fit; 1 for 100 %.
+        let typing = ui.ctx().egui_wants_keyboard_input();
         if resp.hovered() {
             let (scroll, cursor) = ui.input(|i| (i.smooth_scroll_delta.y, i.pointer.hover_pos()));
             if scroll != 0.0
@@ -114,17 +272,35 @@ impl Viewer {
                 self.center = before - (cursor - rect.center()) / z;
                 self.fitted_to = None;
             }
-            if ui.input(|i| i.key_pressed(egui::Key::F)) {
-                self.fit(rect);
+            if !typing {
+                if ui.input(|i| i.key_pressed(egui::Key::F)) {
+                    self.fit(rect);
+                }
+                if ui.input(|i| i.key_pressed(egui::Key::Num1))
+                    && let Some(cursor) = cursor
+                {
+                    let before = self.to_texture(rect, cursor);
+                    self.zoom = 1.0 / ppp;
+                    self.center = before - (cursor - rect.center()) / self.zoom;
+                    self.fitted_to = None;
+                }
             }
-            if ui.input(|i| i.key_pressed(egui::Key::Num1))
-                && let Some(cursor) = cursor
-            {
-                let before = self.to_texture(rect, cursor);
-                self.zoom = 1.0 / ppp;
-                self.center = before - (cursor - rect.center()) / self.zoom;
-                self.fitted_to = None;
-            }
+        }
+        if !typing {
+            ui.input(|i| {
+                if i.key_pressed(egui::Key::W) && self.available.contains(&Overlay::Wire) {
+                    self.shown.wire ^= true;
+                }
+                if i.key_pressed(egui::Key::M) && self.available.contains(&Overlay::Materials) {
+                    self.shown.materials ^= true;
+                }
+                if i.key_pressed(egui::Key::P) && self.available.contains(&Overlay::Pieces) {
+                    self.shown.pieces ^= true;
+                }
+                if i.key_pressed(egui::Key::A) && self.axis_y.is_some() {
+                    self.shown.axis ^= true;
+                }
+            });
         }
         if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
             self.center -= resp.drag_delta() / self.zoom;
@@ -139,15 +315,22 @@ impl Viewer {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
 
+        let (center, zoom, size) = (self.center, self.zoom, self.size as f32);
+        let to_tex = |p: Pos2| {
+            let t = center + (p - rect.center()) / zoom;
+            (t.x >= 0.0 && t.y >= 0.0 && t.x < size && t.y < size)
+                .then_some((t.x as u32, t.y as u32))
+        };
+        self.hover = resp.hover_pos().and_then(to_tex);
+        if resp.clicked() && !resp.double_clicked() {
+            info.clicked = resp.interact_pointer_pos().and_then(to_tex);
+        }
+
         // Mip level: about one texel per physical pixel.
         let pixel_zoom = self.zoom * ppp;
-        let level = ((1.0 / pixel_zoom).log2().floor().max(0.0) as usize).min(self.tiles.len() - 1);
-        let level_size = (self.size >> level).max(1);
-        let t = TILE.min(level_size);
-        let n = level_size / t;
-        let texels_per_tile = (t << level) as f32;
+        info.pixel_zoom = pixel_zoom;
+        let level = (1.0 / pixel_zoom).log2().floor().max(0.0) as usize;
 
-        // Texture frame and shadow-like border.
         let tex_rect = Rect::from_min_max(
             self.to_screen(rect, Vec2::ZERO),
             self.to_screen(rect, Vec2::splat(self.size as f32)),
@@ -158,25 +341,66 @@ impl Viewer {
             Stroke::new(1.0, theme::BORDER),
             egui::StrokeKind::Outside,
         );
-        for ty in 0..n {
-            for tx in 0..n {
-                let min = Vec2::new(tx as f32, ty as f32) * texels_per_tile;
-                let r = Rect::from_min_max(
-                    self.to_screen(rect, min),
-                    self.to_screen(rect, min + Vec2::splat(texels_per_tile)),
-                );
-                if !r.intersects(rect) {
-                    continue;
-                }
-                if let Some(h) = &self.tiles[level][(ty * n + tx) as usize] {
-                    painter.image(
-                        h.id(),
-                        r,
-                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                        Color32::WHITE,
-                    );
-                }
+        if let Some(base) = &self.base {
+            self.draw_tiles(&painter, rect, base, level, Color32::WHITE);
+        }
+        for o in [Overlay::Materials, Overlay::Wire, Overlay::Pieces] {
+            if self.shown.get(o)
+                && let Some(set) = self.overlays.get(&o)
+            {
+                self.draw_tiles(&painter, rect, set, level, Color32::WHITE);
             }
+        }
+
+        // Symmetry axis.
+        if self.shown.axis
+            && let Some(ay) = self.axis_y
+        {
+            let y = self.to_screen(rect, Vec2::new(0.0, ay)).y;
+            let (x0, x1) = (
+                tex_rect.left().max(rect.left()),
+                tex_rect.right().min(rect.right()),
+            );
+            let dash = Stroke::new(1.5, theme::ACCENT);
+            let mut x = x0;
+            while x < x1 {
+                painter.line_segment([Pos2::new(x, y), Pos2::new((x + 10.0).min(x1), y)], dash);
+                x += 16.0;
+            }
+            let galley =
+                painter.layout_no_wrap(texts::axis_label(ay), theme::mono(11.0), theme::BG);
+            let pill = Rect::from_min_size(
+                Pos2::new(x0 + 8.0, y - galley.size().y - 10.0),
+                galley.size() + Vec2::new(10.0, 4.0),
+            );
+            painter.rect_filled(pill, 4.0, theme::ACCENT);
+            painter.galley(pill.min + Vec2::new(5.0, 2.0), galley, theme::BG);
+        }
+
+        // Selected piece and its mirror, with their numbers.
+        for h in &self.highlights {
+            let [x0, y0, x1, y1] = h.bbox;
+            let r = Rect::from_min_max(
+                self.to_screen(rect, Vec2::new(x0 as f32, y0 as f32)),
+                self.to_screen(rect, Vec2::new(x1 as f32, y1 as f32)),
+            );
+            painter.image(
+                h.texture.id(),
+                r,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        for h in &self.highlights {
+            let [x0, y0, x1, y1] = h.bbox;
+            let c = self.to_screen(
+                rect,
+                Vec2::new((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0),
+            );
+            let galley = painter.layout_no_wrap(h.label.clone(), theme::semibold(13.0), theme::BG);
+            let pill = Rect::from_center_size(c, galley.size() + Vec2::new(14.0, 6.0));
+            painter.rect_filled(pill, 10.0, h.color);
+            painter.galley(pill.center() - galley.size() / 2.0, galley, theme::BG);
         }
 
         // Pixel grid when a texel is big enough to aim at.
@@ -193,12 +417,6 @@ impl Viewer {
                 painter.hline(rect.x_range(), sy, stroke);
             }
         }
-
-        self.hover = resp.hover_pos().and_then(|p| {
-            let t = self.to_texture(rect, p);
-            (t.x >= 0.0 && t.y >= 0.0 && t.x < self.size as f32 && t.y < self.size as f32)
-                .then_some((t.x as u32, t.y as u32))
-        });
         // Outline of the texel under the cursor when zoomed in.
         if let Some((x, y)) = self.hover
             && pixel_zoom >= 6.0
@@ -214,6 +432,76 @@ impl Viewer {
                 egui::StrokeKind::Middle,
             );
         }
-        ViewInfo { pixel_zoom }
+
+        self.toolbar(ui, rect);
+        info
+    }
+
+    /// Overlay switches floating in the top-left corner of the view.
+    fn toolbar(&mut self, ui: &mut egui::Ui, rect: Rect) {
+        let area = egui::Area::new(ui.scope_id().with("overlay-toolbar"))
+            .fixed_pos(rect.min + Vec2::new(12.0, 12.0))
+            .order(egui::Order::Foreground);
+        area.show(ui.ctx(), |ui| {
+            egui::Frame::new()
+                .fill(theme::PANEL.gamma_multiply(0.94))
+                .stroke(Stroke::new(1.0, theme::BORDER))
+                .corner_radius(8)
+                .inner_margin(egui::Margin::same(4))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let chip = |ui: &mut egui::Ui,
+                                    on: &mut bool,
+                                    label: &str,
+                                    key: &str,
+                                    enabled: bool| {
+                            let text = egui::RichText::new(label).size(12.5).color(if *on {
+                                theme::TEXT
+                            } else {
+                                theme::TEXT_WEAK
+                            });
+                            let b = egui::Button::new(text)
+                                .fill(if *on {
+                                    theme::ACCENT_BG
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .stroke(if *on {
+                                    Stroke::new(1.0, theme::ACCENT)
+                                } else {
+                                    Stroke::NONE
+                                });
+                            if ui
+                                .add_enabled(enabled, b)
+                                .on_hover_text(texts::shortcut(key))
+                                .clicked()
+                            {
+                                *on ^= true;
+                            }
+                        };
+                        let wire = self.available.contains(&Overlay::Wire);
+                        let mats = self.available.contains(&Overlay::Materials);
+                        let pieces = self.available.contains(&Overlay::Pieces);
+                        let axis = self.axis_y.is_some();
+                        chip(ui, &mut self.shown.wire, texts::OVERLAY_WIRE, "W", wire);
+                        chip(
+                            ui,
+                            &mut self.shown.materials,
+                            texts::OVERLAY_MATERIALS,
+                            "M",
+                            mats,
+                        );
+                        chip(
+                            ui,
+                            &mut self.shown.pieces,
+                            texts::OVERLAY_PIECES,
+                            "P",
+                            pieces,
+                        );
+                        chip(ui, &mut self.shown.axis, texts::OVERLAY_AXIS, "A", axis);
+                    });
+                });
+        });
     }
 }

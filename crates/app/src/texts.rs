@@ -13,7 +13,105 @@ pub const LOADING: &str = "Ouverture du template…";
 pub const LOADING_FIRST: &str =
     "La première ouverture décode les calques (environ une seconde), ensuite c'est immédiat.";
 pub const VIEW_HELP: &str =
-    "Molette : zoom · Glisser : déplacer · Double-clic ou F : ajuster · 1 : 100 %";
+    "Clic : pièce · Molette : zoom · Glisser : déplacer · Double-clic ou F : ajuster · 1 : 100 %";
+
+// --- Overlays and pieces
+pub const OVERLAY_WIRE: &str = "Lignes";
+pub const OVERLAY_MATERIALS: &str = "Matières";
+pub const OVERLAY_PIECES: &str = "Pièces";
+pub const OVERLAY_AXIS: &str = "Axe";
+pub const UNDER_CURSOR: &str = "SOUS LE CURSEUR";
+pub const SELECTED_PIECE: &str = "PIÈCE SÉLECTIONNÉE";
+pub const TEMPLATE: &str = "TEMPLATE";
+pub const MOVE_OVER_TEXTURE: &str = "Passe la souris sur la texture.";
+pub const CLICK_A_PIECE: &str = "Clique une pièce sur la texture pour la sélectionner.";
+pub const PIECES_LOADING: &str = "Pièces en cours de calcul…";
+pub const FIELD_POSITION: &str = "Position";
+pub const FIELD_COLOR: &str = "Couleur";
+pub const FIELD_PIECE: &str = "Pièce";
+pub const FIELD_MATERIAL: &str = "Matière";
+pub const FIELD_MIRROR_POINT: &str = "Point miroir";
+pub const FIELD_AREA: &str = "Surface";
+pub const FIELD_MIRROR: &str = "Symétrique";
+pub const FIELD_PIECES: &str = "Pièces";
+pub const FIELD_AXIS: &str = "Axe";
+pub const FIELD_PIECES_FROM: &str = "Pièces lues dans";
+pub const OUTSIDE_PIECES: &str = "hors pièce";
+pub const MATERIALS: &str = "Matières";
+pub const MIRROR_CENTERED: &str = "centrée (sur l'axe)";
+pub const MIRROR_NONE: &str = "pas de symétrique";
+pub const FRAME_PIECE: &str = "Cadrer";
+
+pub fn shortcut(key: &str) -> String {
+    format!("Raccourci : {key}")
+}
+
+pub fn axis_label(y: f32) -> String {
+    format!("axe y = {y:.0}")
+}
+
+pub fn axis_value(axis2: u32, score: f64) -> String {
+    format!(
+        "y = {} ({:.0} % symétrique)",
+        axis2 as f32 / 2.0,
+        score * 100.0
+    )
+}
+
+pub fn piece_title(id: u16) -> String {
+    format!("Pièce {id}")
+}
+
+pub fn piece_short(id: u16) -> String {
+    format!("pièce {id}")
+}
+
+pub fn pixels(n: u64) -> String {
+    // 1833186 -> "1 833 186 px" (narrow no-break spaces)
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push('\u{202F}');
+        }
+        out.push(c);
+    }
+    format!("{out} px")
+}
+
+pub fn mirror_pair(m: u16, share: f32) -> String {
+    format!("{m}  ({:.0} % en miroir)", share * 100.0)
+}
+
+pub fn mirror_part_of(m: u16, share: f32) -> String {
+    format!("{m}, une partie ({:.0} %)", share * 100.0)
+}
+
+pub fn go_to_mirror(m: u16) -> String {
+    format!("Aller à {m}")
+}
+
+pub fn material(m: lmueditor_core::pieces::Material) -> &'static str {
+    use lmueditor_core::pieces::Material;
+    match m {
+        Material::Paint => "peinture",
+        Material::Carbon => "carbone",
+        Material::Other => "autre matière",
+        Material::Sticker => "sticker",
+    }
+}
+
+pub fn mask_source(s: &lmueditor_core::pieces::MaskSource) -> String {
+    use lmueditor_core::pieces::MaskSource;
+    match s {
+        MaskSource::MaskLayer(i) => format!("calque masque #{i}"),
+        MaskSource::Wire(i) => format!("lignes (wire) #{i}"),
+    }
+}
+
+pub fn pieces_error(e: &str) -> String {
+    format!("Pièces introuvables : {e}")
+}
 
 // --- Layers
 pub const LAYERS: &str = "Calques";

@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod info_panel;
 mod layers_panel;
 mod settings_window;
 mod templates_panel;
@@ -16,6 +17,8 @@ use eframe::{egui_wgpu, wgpu};
 use layers_panel::LayerAction;
 use lmueditor_core::compose::{Composite, default_visibility};
 use lmueditor_core::game::TemplateEntry;
+use lmueditor_core::overlays::{self, Overlay};
+use lmueditor_core::pieces::{Mirror, Pieces};
 use lmueditor_core::{Project, PsdError, Settings};
 use settings_window::SettingsChange;
 
@@ -56,6 +59,8 @@ fn main() -> eframe::Result {
 struct Opened {
     project: Project,
     composite: Composite,
+    /// Pieces, or why they could not be found.
+    pieces: Result<Pieces, String>,
     secs: f32,
 }
 
@@ -76,6 +81,9 @@ struct EditorApp {
     tab: SideTab,
     project: Option<Project>,
     composite: Option<Composite>,
+    pieces: Option<Pieces>,
+    pieces_error: Option<String>,
+    selected: Option<u16>,
     viewer: viewer::Viewer,
     /// Template being opened in the background.
     loading: Option<Receiver<OpenResult>>,
@@ -139,9 +147,11 @@ impl EditorApp {
                 let size = project.header.width.min(project.header.height);
                 let visible = default_visibility(project.layers());
                 let composite = Composite::new(&project.cache, size, visible)?;
+                let pieces = Pieces::load(&project.cache, size).map_err(|e| e.to_string());
                 Ok(Opened {
                     project,
                     composite,
+                    pieces,
                     secs: t0.elapsed().as_secs_f32(),
                 })
             });
@@ -161,8 +171,31 @@ impl EditorApp {
             Ok(o) => {
                 tracing::info!(path = %shown, secs = o.secs, from_cache = o.project.cache.reused, "template opened");
                 self.info = texts::opened(o.project.layers().len(), o.project.cache.reused, o.secs);
-                self.viewer.load(ctx, &o.composite);
+                self.viewer.load(ctx, &o.composite.image);
                 self.layers = Default::default();
+                self.selected = None;
+                let (pieces, error) = match o.pieces {
+                    Ok(p) => (Some(p), None),
+                    Err(e) => (None, Some(texts::pieces_error(&e))),
+                };
+                self.viewer.available = Vec::new();
+                if o.project
+                    .layers()
+                    .iter()
+                    .any(|l| l.has_pixels && lmueditor_core::compose::is_wire(l))
+                {
+                    self.viewer.available.push(Overlay::Wire);
+                }
+                if let Some(p) = &pieces {
+                    self.viewer.available.push(Overlay::Pieces);
+                    if !p.region_layers.is_empty() {
+                        self.viewer.available.push(Overlay::Materials);
+                    }
+                }
+                self.viewer.axis_y = pieces.as_ref().map(|p| p.axis2 as f32 / 2.0);
+                self.viewer.shown = Default::default();
+                self.pieces = pieces;
+                self.pieces_error = error;
                 self.project = Some(o.project);
                 self.composite = Some(o.composite);
                 self.tab = SideTab::Layers;
@@ -195,11 +228,63 @@ impl EditorApp {
         };
         match c.set_all_visible(&p.cache, visible) {
             Ok(Some(rect)) => {
-                let tiles = c.tiles_in(rect);
-                self.viewer.update(ctx, c, &tiles);
+                let tiles = c.image.tiles_in(rect);
+                self.viewer.update(ctx, &c.image, &tiles);
             }
             Ok(None) => {}
             Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    /// Selects a piece (or nothing) and highlights it with its mirror.
+    fn select(&mut self, ctx: &egui::Context, id: Option<u16>) {
+        self.selected = id;
+        let mut items = Vec::new();
+        if let (Some(p), Some(id)) = (&self.pieces, id) {
+            if let Some((bbox, w, h, rgba)) = overlays::highlight(p, id, [242, 169, 59]) {
+                items.push((bbox, w, h, rgba, id.to_string(), [242, 169, 59]));
+            }
+            if let Some(Mirror::Pair(m)) = p.piece(id).map(|pc| pc.mirror)
+                && let Some((bbox, w, h, rgba)) = overlays::highlight(p, m, viewer::MIRROR_COLOR)
+            {
+                items.push((bbox, w, h, rgba, m.to_string(), viewer::MIRROR_COLOR));
+            }
+        }
+        self.viewer.set_highlights(ctx, items);
+    }
+
+    /// Builds the overlays that were switched on and are not uploaded yet.
+    fn build_overlays(&mut self, ctx: &egui::Context) {
+        for o in [Overlay::Wire, Overlay::Materials, Overlay::Pieces] {
+            if !self.viewer.shown.get(o) || self.viewer.has_overlay(o) {
+                continue;
+            }
+            let t0 = Instant::now();
+            let pyramid = match (o, &self.project, &self.pieces) {
+                (Overlay::Wire, Some(project), _) => {
+                    match overlays::wire(&project.cache, project.header.width) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            self.error = Some(e.to_string());
+                            None
+                        }
+                    }
+                }
+                (Overlay::Materials, _, Some(p)) => Some(overlays::materials(p)),
+                (Overlay::Pieces, _, Some(p)) => Some(overlays::piece_outlines(p)),
+                _ => None,
+            };
+            match pyramid {
+                Some(p) => {
+                    self.viewer.set_overlay(ctx, o, &p);
+                    tracing::debug!(overlay = ?o, elapsed = ?t0.elapsed(), "overlay built");
+                }
+                None => match o {
+                    Overlay::Wire => self.viewer.shown.wire = false,
+                    Overlay::Materials => self.viewer.shown.materials = false,
+                    Overlay::Pieces => self.viewer.shown.pieces = false,
+                },
+            }
         }
     }
 
@@ -253,7 +338,10 @@ impl EditorApp {
             }
             if let (Some((x, y)), Some(c)) = (self.viewer.hover, &self.composite) {
                 ui.label(RichText::new(format!("x {x:>4}   y {y:>4}")).font(theme::mono(12.0)));
-                if let Some([r, g, b, a]) = c.pixel(x, y) {
+                if let Some(id) = self.pieces.as_ref().and_then(|p| p.piece_at(x, y)) {
+                    ui.label(RichText::new(texts::piece_short(id)).font(theme::semibold(12.5)));
+                }
+                if let Some([r, g, b, a]) = c.image.pixel(x, y) {
                     let (sw, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
                     ui.painter()
                         .rect_filled(sw, 3.0, egui::Color32::from_rgb(r, g, b));
@@ -398,6 +486,42 @@ impl eframe::App for EditorApp {
             self.open(path);
         }
 
+        let mut info_action = info_panel::InfoAction::None;
+        if self.loading.is_none()
+            && let Some(c) = &self.composite
+        {
+            egui::Panel::right("info")
+                .frame(
+                    egui::Frame::new()
+                        .fill(theme::PANEL)
+                        .inner_margin(Margin::same(10)),
+                )
+                .resizable(true)
+                .default_size(280.0)
+                .size_range(240.0..=420.0)
+                .show(ui, |ui| {
+                    info_action = info_panel::ui(
+                        ui,
+                        self.pieces.as_ref(),
+                        self.pieces_error.as_deref(),
+                        c,
+                        self.viewer.hover,
+                        self.selected,
+                    );
+                });
+        }
+        match info_action {
+            info_panel::InfoAction::None => {}
+            info_panel::InfoAction::Frame(bbox) => self.viewer.frame(bbox),
+            info_panel::InfoAction::Select(id) => {
+                self.select(&ctx, Some(id));
+                if let Some(pc) = self.pieces.as_ref().and_then(|p| p.piece(id)) {
+                    self.viewer.frame(pc.bbox);
+                }
+            }
+        }
+
+        let mut clicked = None;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG))
             .show(ui, |ui| {
@@ -406,9 +530,17 @@ impl eframe::App for EditorApp {
                 } else if self.viewer.is_empty() {
                     empty_state(ui, false);
                 } else {
-                    self.pixel_zoom = self.viewer.ui(ui).pixel_zoom;
+                    let info = self.viewer.ui(ui);
+                    self.pixel_zoom = info.pixel_zoom;
+                    clicked = info.clicked;
                 }
             });
+        if let Some((x, y)) = clicked {
+            let id = self.pieces.as_ref().and_then(|p| p.piece_at(x, y));
+            tracing::debug!(x, y, piece = ?id, "click");
+            self.select(&ctx, id);
+        }
+        self.build_overlays(&ctx);
     }
 }
 
