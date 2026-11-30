@@ -318,6 +318,7 @@ pub const VISIBLE: &str = "visible";
 pub const HIDDEN_BY_GROUP: &str = "masqué par son groupe";
 pub const FIELD_ROLE: &str = "Rôle";
 pub const FIELD_GROUP: &str = "Groupe";
+pub const FIELD_PSD_NAME: &str = "Nom d'origine";
 pub const FIELD_BOX: &str = "Boîte";
 pub const FIELD_SIZE: &str = "Taille";
 pub const FIELD_BLEND: &str = "Fusion";

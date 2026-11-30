@@ -5,6 +5,7 @@ mod editing;
 mod home;
 mod info_panel;
 mod layer_editor;
+mod layer_names;
 mod layers_panel;
 mod livery_panel;
 mod pins_panel;

@@ -129,7 +129,7 @@ fn under_cursor(ui: &mut egui::Ui, cx: &InfoContext) {
             cx.composite
                 .layers_at(cx.layers, x, y)
                 .into_iter()
-                .map(|(i, _)| cx.layers[i].name.clone()),
+                .map(|(i, _)| crate::layer_names::label(&cx.layers[i].name)),
         )
         .collect();
     widgets::prop(

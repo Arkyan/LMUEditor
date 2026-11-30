@@ -7,7 +7,7 @@ use eframe::egui::{self, Align2, Rect, RichText, Sense, Vec2};
 use lmueditor_core::LayerInfo;
 use lmueditor_core::profile::Profile;
 
-use crate::{texts, theme, widgets};
+use crate::{layer_names, texts, theme, widgets};
 
 const ROW_H: f32 = 28.0;
 
@@ -54,7 +54,11 @@ impl LayersPanel {
                     layers
                         .iter()
                         .rev()
-                        .filter(|l| !l.is_divider() && l.name.to_lowercase().contains(&needle))
+                        .filter(|l| {
+                            !l.is_divider()
+                                && (l.name.to_lowercase().contains(&needle)
+                                    || layer_names::label(&l.name).to_lowercase().contains(&needle))
+                        })
                         .map(|l| (l.index, 0))
                         .collect()
                 };
@@ -231,9 +235,9 @@ impl LayersPanel {
         } else {
             theme::body(13.0)
         };
-        let mut name = l.name.clone();
+        let mut name = layer_names::label(&l.name);
         if with_path && let Some(g) = l.group {
-            name = format!("{name}  ·  {}", layers[g].name);
+            name = format!("{name}  ·  {}", layer_names::label(&layers[g].name));
         }
         let name_rect =
             Rect::from_min_max(egui::pos2(x, rect.min.y), egui::pos2(right, rect.max.y));
@@ -319,8 +323,16 @@ fn details(
     profile: Option<&Profile>,
 ) {
     ui.spacing_mut().item_spacing.y = 3.0;
-    ui.add(egui::Label::new(RichText::new(&l.name).font(theme::semibold(13.5))).truncate());
+    ui.add(
+        egui::Label::new(RichText::new(layer_names::label(&l.name)).font(theme::semibold(13.5)))
+            .truncate(),
+    );
     ui.add_space(4.0);
+    widgets::prop(
+        ui,
+        texts::FIELD_PSD_NAME,
+        RichText::new(&l.name).color(theme::TEXT_WEAK),
+    );
     let prop = |ui: &mut egui::Ui, k: &str, v: String| widgets::prop(ui, k, RichText::new(v));
     if let Some(p) = profile {
         let roles: Vec<String> = p
@@ -339,8 +351,9 @@ fn details(
     prop(
         ui,
         texts::FIELD_GROUP,
-        l.group
-            .map_or(texts::NONE.to_owned(), |g| layers[g].name.clone()),
+        l.group.map_or(texts::NONE.to_owned(), |g| {
+            layer_names::label(&layers[g].name)
+        }),
     );
     let in_psd = match (l.hidden_flag, l.hidden) {
         (true, _) => texts::HIDDEN,
