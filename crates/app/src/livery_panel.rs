@@ -1,5 +1,5 @@
-//! "Livrée" tab: the base image and the livery's layers (top first), with the buttons that
-//! add a fill, an image or a text.
+//! "Livrée" tab: the base image and the livery's layers (top first, dragged to reorder),
+//! with the menu that adds a fill, a zone, a band, an image or a text.
 
 use std::collections::HashMap;
 
@@ -10,13 +10,25 @@ use crate::{texts, theme, widgets};
 
 const ROW_H: f32 = 34.0;
 
+/// Kinds of zone the menu adds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ZoneKind {
+    Rectangle,
+    Ellipse,
+    /// A long rectangle with pinstripes, along the car.
+    Band,
+}
+
 pub enum LiveryAction {
     None,
     Select(u32),
     ToggleVisible(u32),
     AddFill,
+    AddZone(ZoneKind),
     AddImage,
     AddText,
+    /// Layer dragged to this place (index in the bottom-to-top list).
+    Move(u32, usize),
     ImportBase,
     RemoveBase,
 }
@@ -25,9 +37,38 @@ pub enum LiveryAction {
 pub fn kind_icon(kind: &Kind) -> char {
     match kind {
         Kind::Fill { .. } => theme::icon::FILL,
+        Kind::Zone { .. } => theme::icon::ZONE,
         Kind::Image { .. } => theme::icon::IMAGE,
         Kind::Text { .. } => theme::icon::FONT,
     }
+}
+
+/// A layer being dragged in the list.
+#[derive(Clone, Copy)]
+struct Dragged(u32);
+
+fn menu_item(ui: &mut egui::Ui, icon: char, label: &str, hint: &str) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(236.0, 30.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    if resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS, theme::SURFACE);
+    }
+    ui.painter().text(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        icon,
+        theme::icons(14.0),
+        theme::TEXT_WEAK,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 38.0, rect.center().y - 0.5),
+        Align2::LEFT_CENTER,
+        label,
+        theme::body(13.0),
+        theme::TEXT,
+    );
+    resp.on_hover_text(hint).clicked()
 }
 
 pub fn ui(
@@ -91,25 +132,52 @@ pub fn ui(
     widgets::separator(ui);
     ui.add_space(10.0);
     widgets::section(ui, texts::LIVERY_LAYERS);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
-        if widgets::button(ui, Some(theme::icon::FILL), texts::ADD_FILL, false)
-            .on_hover_text(texts::ADD_FILL_HINT)
-            .clicked()
-        {
-            action = LiveryAction::AddFill;
-        }
-        if widgets::button(ui, Some(theme::icon::IMAGE), texts::ADD_IMAGE, false)
-            .on_hover_text(texts::ADD_IMAGE_HINT)
-            .clicked()
-        {
-            action = LiveryAction::AddImage;
-        }
-        if widgets::button(ui, Some(theme::icon::FONT), texts::ADD_TEXT, false)
-            .on_hover_text(texts::ADD_TEXT_HINT)
-            .clicked()
-        {
-            action = LiveryAction::AddText;
+    let add = widgets::button(ui, Some(theme::icon::PLUS), texts::ADD_LAYER, true);
+    egui::Popup::menu(&add).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 1.0;
+        let items: [(char, &str, &str, LiveryAction); 6] = [
+            (
+                theme::icon::FILL,
+                texts::ADD_FILL,
+                texts::ADD_FILL_HINT,
+                LiveryAction::AddFill,
+            ),
+            (
+                theme::icon::ZONE,
+                texts::ADD_ZONE,
+                texts::ADD_ZONE_HINT,
+                LiveryAction::AddZone(ZoneKind::Rectangle),
+            ),
+            (
+                theme::icon::ELLIPSE,
+                texts::ADD_ELLIPSE,
+                texts::ADD_ELLIPSE_HINT,
+                LiveryAction::AddZone(ZoneKind::Ellipse),
+            ),
+            (
+                theme::icon::BAND,
+                texts::ADD_BAND,
+                texts::ADD_BAND_HINT,
+                LiveryAction::AddZone(ZoneKind::Band),
+            ),
+            (
+                theme::icon::IMAGE,
+                texts::ADD_IMAGE,
+                texts::ADD_IMAGE_HINT,
+                LiveryAction::AddImage,
+            ),
+            (
+                theme::icon::FONT,
+                texts::ADD_TEXT,
+                texts::ADD_TEXT_HINT,
+                LiveryAction::AddText,
+            ),
+        ];
+        for (icon, label, hint, a) in items {
+            if menu_item(ui, icon, label, hint) {
+                action = a;
+                ui.close();
+            }
         }
     });
     ui.add_space(8.0);
@@ -129,8 +197,8 @@ pub fn ui(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
-            for l in layers.iter().rev() {
-                if let Some(a) = row(ui, l, selected == Some(l.id), errors.get(&l.id)) {
+            for (i, l) in layers.iter().enumerate().rev() {
+                if let Some(a) = row(ui, l, i, selected == Some(l.id), errors.get(&l.id)) {
                     action = a;
                 }
             }
@@ -141,11 +209,40 @@ pub fn ui(
 fn row(
     ui: &mut egui::Ui,
     l: &EditLayer,
+    index: usize,
     selected: bool,
     error: Option<&String>,
 ) -> Option<LiveryAction> {
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), ROW_H),
+        Sense::click_and_drag(),
+    );
+    // Drag to reorder: the row is dropped above or below this one (the list is top first).
+    if resp.drag_started() {
+        resp.dnd_set_drag_payload(Dragged(l.id));
+    }
+    let drop_above = resp.hover_pos().is_some_and(|p| p.y < rect.center().y);
+    let mut dropped = None;
+    if let Some(d) = resp.dnd_hover_payload::<Dragged>()
+        && d.0 != l.id
+    {
+        let y = if drop_above {
+            rect.top()
+        } else {
+            rect.bottom()
+        };
+        ui.painter()
+            .hline(rect.x_range(), y, egui::Stroke::new(2.0, theme::ACCENT));
+    }
+    if let Some(d) = resp.dnd_release_payload::<Dragged>()
+        && d.0 != l.id
+    {
+        // Above this row = higher in the stack.
+        dropped = Some(LiveryAction::Move(
+            d.0,
+            if drop_above { index + 1 } else { index },
+        ));
+    }
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &l.name));
     let painter = ui.painter_at(rect);
     widgets::row_background(&painter, rect, selected, resp.hovered());
@@ -189,16 +286,25 @@ fn row(
     // Kind, with the fill's colour as a swatch.
     let icon_c = egui::pos2(rect.left() + 44.0, rect.center().y);
     match &l.kind {
-        Kind::Fill { color, .. } => {
+        Kind::Fill { color, .. } | Kind::Zone { color, .. } => {
             let sw = Rect::from_center_size(icon_c, Vec2::splat(14.0));
+            // A zone's swatch takes its shape; a fill's is a rounded square.
+            let radius = match &l.kind {
+                Kind::Zone {
+                    shape: lmueditor_core::edit::ZoneShape::Ellipse,
+                    ..
+                } => 7.0,
+                Kind::Zone { .. } => 1.0,
+                _ => 3.0,
+            };
             painter.rect_filled(
                 sw,
-                3.0,
+                radius,
                 egui::Color32::from_rgb(color[0], color[1], color[2]),
             );
             painter.rect_stroke(
                 sw,
-                3.0,
+                radius,
                 egui::Stroke::new(1.0, theme::BORDER),
                 egui::StrokeKind::Outside,
             );
@@ -238,7 +344,9 @@ fn row(
         ui.interact(r, resp.id.with("error"), Sense::hover())
             .on_hover_text(texts::layer_error(e));
     }
-    if eye.clicked() {
+    if dropped.is_some() {
+        dropped
+    } else if eye.clicked() {
         Some(LiveryAction::ToggleVisible(l.id))
     } else if resp.clicked() {
         Some(LiveryAction::Select(l.id))

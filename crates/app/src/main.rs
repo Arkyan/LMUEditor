@@ -949,10 +949,12 @@ impl EditorApp {
                 .find(|l| Some(l.id) == doc.edit.selected)?;
             match &l.kind {
                 Kind::Fill { piece, .. } => *piece,
-                Kind::Image { place, .. } | Kind::Text { place, .. } => match place.clip {
-                    edit::Clip::Piece(id) => Some(id),
-                    edit::Clip::Pieces => None,
-                },
+                Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
+                    match place.clip {
+                        edit::Clip::Piece(id) => Some(id),
+                        edit::Clip::Pieces => None,
+                    }
+                }
             }
         })
     }
@@ -976,10 +978,76 @@ impl EditorApp {
             kind: Kind::Fill {
                 color: [200, 32, 44],
                 piece,
+                area: None,
             },
+            material: None,
         };
         // The base colour goes under everything else.
         self.add_layer(layer, piece.is_none());
+    }
+
+    /// A rectangle, an ellipse, or a band along the car (on its axis, with pinstripes, as
+    /// the skill's centre stripe).
+    fn add_zone(&mut self, kind: livery_panel::ZoneKind) {
+        use livery_panel::ZoneKind as Z;
+        let target = self.target_piece();
+        let Some(pieces) = &self.pieces else { return };
+        let (mut place, room) = editing::spot(pieces, target, self.viewer.visible_texture_rect());
+        place.sticker = false;
+        let (name, width, height, shape, edge) = match kind {
+            Z::Rectangle => (
+                texts::ZONE_NAME,
+                (room * 0.8).round(),
+                (room * 0.3).round(),
+                edit::ZoneShape::Rectangle,
+                None,
+            ),
+            Z::Ellipse => (
+                texts::ELLIPSE_NAME,
+                (room * 0.5).round(),
+                (room * 0.5).round(),
+                edit::ZoneShape::Ellipse,
+                None,
+            ),
+            Z::Band => {
+                // On the mirror axis: the car's centre line.
+                place.y = pieces.axis2 as f32 / 2.0;
+                (
+                    texts::BAND_NAME,
+                    pieces.size as f32,
+                    330.0,
+                    edit::ZoneShape::Rectangle,
+                    Some(edit::Edge {
+                        width: 42.0,
+                        gap: 18.0,
+                        color: [200, 24, 38],
+                    }),
+                )
+            }
+        };
+        let color = if kind == Z::Band {
+            [242, 242, 240]
+        } else {
+            [20, 20, 22]
+        };
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name: name.to_owned(),
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Zone {
+                    color,
+                    width,
+                    height,
+                    shape,
+                    edge,
+                    place,
+                },
+                material: None,
+            },
+            false,
+        );
     }
 
     fn add_image(&mut self) {
@@ -1022,7 +1090,16 @@ impl EditorApp {
                 name,
                 visible: true,
                 opacity: 1.0,
-                kind: Kind::Image { file, width, place },
+                kind: Kind::Image {
+                    file,
+                    width,
+                    place,
+                    remove_background: false,
+                    recolor: None,
+                    outline: None,
+                    shadow: None,
+                },
+                material: None,
             },
             false,
         );
@@ -1045,7 +1122,10 @@ impl EditorApp {
                     size: (room / 4.0).clamp(24.0, 160.0).round(),
                     color: [245, 245, 245],
                     place,
+                    outline: None,
+                    shadow: None,
                 },
+                material: None,
             },
             false,
         );
@@ -1072,6 +1152,19 @@ impl EditorApp {
                 }
             }
             A::AddFill => self.add_fill(),
+            A::AddZone(k) => self.add_zone(k),
+            A::Move(id, to) => {
+                if let Some(doc) = &mut self.doc
+                    && let Some(from) = doc.project.layers.iter().position(|l| l.id == id)
+                {
+                    let l = doc.project.layers.remove(from);
+                    let to = if from < to { to - 1 } else { to };
+                    doc.project
+                        .layers
+                        .insert(to.min(doc.project.layers.len()), l);
+                    doc.edit.selected = Some(id);
+                }
+            }
             A::AddImage => self.add_image(),
             A::AddText => self.add_text(),
             A::ImportBase => self.pick_livery(),
@@ -1135,7 +1228,12 @@ impl EditorApp {
             {
                 match (&mut l.kind, pick) {
                     (Kind::Fill { piece: p, .. }, editing::Pick::Fill(_)) => *p = Some(piece),
-                    (Kind::Image { place, .. } | Kind::Text { place, .. }, _) => {
+                    (
+                        Kind::Zone { place, .. }
+                        | Kind::Image { place, .. }
+                        | Kind::Text { place, .. },
+                        _,
+                    ) => {
                         place.clip = edit::Clip::Piece(piece);
                     }
                     _ => {}
@@ -1158,8 +1256,80 @@ impl EditorApp {
         }
     }
 
+    /// Ctrl+C / Ctrl+V of a layer, through the clipboard: between liveries, even of
+    /// another car (its image is copied into the other livery's sources).
+    fn copy_paste(&mut self, ctx: &egui::Context) {
+        let Some(doc) = &mut self.doc else { return };
+        if ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        let (copy, paste) = ctx.input(|i| {
+            let mut paste = None;
+            let mut copy = false;
+            for e in &i.events {
+                match e {
+                    egui::Event::Copy => copy = true,
+                    egui::Event::Paste(t) => paste = Some(t.clone()),
+                    _ => {}
+                }
+            }
+            (copy, paste)
+        });
+        if copy
+            && let Some(l) = doc
+                .edit
+                .selected
+                .and_then(|id| doc.project.layers.iter().find(|l| l.id == id))
+        {
+            let clip = serde_json::json!({ "lmueditor_layer": l, "dir": doc.dir });
+            ctx.copy_text(clip.to_string());
+        }
+        let Some(text) = paste else { return };
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) else {
+            return;
+        };
+        let Some(Ok(mut layer)) = v
+            .get("lmueditor_layer")
+            .map(|l| serde_json::from_value::<EditLayer>(l.clone()))
+        else {
+            return;
+        };
+        let from_dir = v.get("dir").and_then(|d| d.as_str()).map(PathBuf::from);
+        if let (Kind::Image { file, .. }, Some(from)) = (&mut layer.kind, &from_dir)
+            && *from != doc.dir
+        {
+            match library::import_source(&doc.dir, &from.join(&*file)) {
+                Ok(f) => *file = f,
+                Err(e) => {
+                    self.error = Some(texts::library_error(&e.to_string()));
+                    return;
+                }
+            }
+        }
+        // A piece number means something only on the same car.
+        if from_dir.as_ref().and_then(|d| d.parent()) != doc.dir.parent() {
+            match &mut layer.kind {
+                Kind::Fill { piece, area, .. } => {
+                    *piece = None;
+                    *area = None;
+                }
+                Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
+                    place.clip = edit::Clip::Pieces;
+                }
+            }
+        } else if from_dir.as_ref() == Some(&doc.dir)
+            && let Some(p) = layer.placement_mut()
+        {
+            // Pasted in the same livery: offset, so the copy is seen.
+            p.x += 24.0;
+            p.y += 24.0;
+        }
+        self.add_layer(layer, false);
+    }
+
     /// Keys of the livery editor: undo, redo, delete, duplicate, nudge.
     fn livery_keys(&mut self, ctx: &egui::Context) {
+        self.copy_paste(ctx);
         let Some(doc) = &mut self.doc else { return };
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -1243,7 +1413,7 @@ impl EditorApp {
         else {
             return;
         };
-        let (rasters, sticker) = doc.edit.rasters(&doc.project.layers);
+        let (rasters, uses) = doc.edit.rasters(&doc.project.layers);
         let Ok(c) = composite.read() else { return };
         let frozen = c.freeze().with_livery(rasters);
         drop(c);
@@ -1262,7 +1432,7 @@ impl EditorApp {
                 &pieces,
                 base.as_deref().map(|m| m.as_slice()),
                 &default,
-                &sticker,
+                &uses,
             )
             .map_err(|e| e.to_string())
             .and_then(|_| {
@@ -1391,6 +1561,7 @@ impl EditorApp {
             pieces,
             assets: &mut doc.edit.assets,
             fonts: &self.fonts,
+            profile: self.profile.as_ref().map(|p| &p.profile),
         };
         let layers = &mut doc.project.layers;
         let reply = |l: &EditLayer| serde_json::json!({ "id": l.id, "layer": l });
@@ -2451,14 +2622,18 @@ impl eframe::App for EditorApp {
                         && let Some(i) = doc.project.layers.iter().position(|l| l.id == id)
                     {
                         let n = doc.project.layers.len();
+                        let palette = layer_editor::palette(&doc.project.layers);
                         widgets::section(ui, texts::LAYER_SECTION);
                         editor_action = layer_editor::ui(
                             ui,
                             &mut doc.project.layers[i],
-                            profile,
-                            fonts,
-                            doc.edit.picking,
-                            (i + 1 < n, i > 0),
+                            &layer_editor::EditorContext {
+                                profile,
+                                fonts,
+                                picking: doc.edit.picking,
+                                can_move: (i + 1 < n, i > 0),
+                                palette: &palette,
+                            },
                         );
                         ui.add_space(12.0);
                         widgets::separator(ui);
@@ -2622,6 +2797,12 @@ mod tests {
         }
     }
 
+    /// "Ajouter un calque", then an item of its menu.
+    fn add(h: &mut Harness<'static, EditorApp>, label: &str) {
+        click(h, texts::ADD_LAYER);
+        click(h, label);
+    }
+
     fn click(h: &mut Harness<'static, EditorApp>, label: &str) {
         h.get_by_role_and_label(egui::Role::Button, label).click();
         h.run_steps(2);
@@ -2732,8 +2913,8 @@ mod tests {
         h.state_mut().select(&ctx, Some(84));
         h.state_mut().tab = SideTab::Livery;
         h.run_steps(2);
-        click(&mut h, texts::ADD_FILL);
-        click(&mut h, texts::ADD_TEXT);
+        add(&mut h, texts::ADD_FILL);
+        add(&mut h, texts::ADD_TEXT);
         let layers = h.state().doc.as_ref().unwrap().project.layers.clone();
         assert_eq!(layers.len(), 2);
         assert!(matches!(
@@ -2829,7 +3010,7 @@ mod tests {
         assert_eq!(moved(&h), text_at.0 as f32 + 1.0);
 
         // Export: the two TGAs in the livery's folder, the fill in the design.
-        click(&mut h, texts::ADD_FILL);
+        add(&mut h, texts::ADD_FILL);
         shot(&mut h, "edit_fill");
         click(&mut h, texts::DELETE);
         click(&mut h, texts::EXPORT);
@@ -2963,6 +3144,46 @@ mod tests {
         .unwrap();
         assert_eq!(moved["layer"]["place"]["x"], 2500.0);
         assert_eq!(h.state().doc.as_ref().unwrap().project.layers.len(), 4);
+
+        // The new settings through MCP: a band, the roof part, a material, a cleaned logo.
+        let band = command(
+            &mut h,
+            "add_layer",
+            serde_json::json!({"type": "band", "color": "#ffffff", "edge_width": 30, "edge_color": "#0055a4"}),
+        )
+        .unwrap();
+        assert_eq!(band["layer"]["edge"]["width"], 30.0);
+        assert_eq!(band["layer"]["place"]["y"], 2659.0);
+        let roof = command(
+            &mut h,
+            "add_layer",
+            serde_json::json!({"type": "fill", "piece": 84, "part": "Toit", "color": "#111111", "material": "paint"}),
+        )
+        .unwrap();
+        assert_eq!(
+            roof["layer"]["area"],
+            serde_json::json!([1846, 2272, 2834, 3060])
+        );
+        assert_eq!(roof["layer"]["material"], "Paint");
+        assert!(
+            command(
+                &mut h,
+                "update_layer",
+                serde_json::json!({"id": roof["id"], "part": "Aileron"}),
+            )
+            .is_err()
+        );
+        let cleaned = command(
+            &mut h,
+            "update_layer",
+            serde_json::json!({"id": id, "remove_background": true, "outline_width": 8, "recolor": "#ffffff"}),
+        )
+        .unwrap();
+        assert_eq!(cleaned["layer"]["outline"]["width"], 8.0);
+        assert_eq!(cleaned["layer"]["remove_background"], true);
+        for l in [&band, &roof] {
+            command(&mut h, "remove_layer", serde_json::json!({"id": l["id"]})).unwrap();
+        }
         // Sending to the game without its folder: refused, the folders dialog opens.
         assert!(command(&mut h, "export", serde_json::json!({"to_game": true})).is_err());
         assert!(h.state().settings_window.open);
@@ -3015,6 +3236,252 @@ mod tests {
         assert_eq!(doc.layers.len(), 4);
         drop(shared);
         assert!(h.state().error.is_none(), "{:?}", h.state().error);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The app on a BMW livery of a fresh library, for the tests below.
+    fn editor_on_bmw(tag: &str) -> Option<(Harness<'static, EditorApp>, PathBuf, PathBuf)> {
+        let templates =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/LiveryTemplates");
+        let psd = templates.join("Template_GT3_BMWM4LMGT3_2025.psd");
+        if !psd.is_file() {
+            eprintln!("skipped: {} not found", psd.display());
+            return None;
+        }
+        let root = std::env::temp_dir().join(format!("lmueditor-app-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lib = root.join("lib");
+        let dir = library::create(&lib, "Essai", &psd).unwrap().dir;
+        let settings = Settings {
+            game: GameFolders {
+                templates: Some(templates.clone()),
+                liveries: None,
+            },
+            library: Some(lib.clone()),
+            sent: None,
+        };
+        let settings_file = root.join("settings.json");
+        let mut builder = Harness::builder();
+        if std::env::var_os("LMUEDITOR_UI_SHOTS").is_some() {
+            let mut setup = egui_wgpu::WgpuSetupCreateNew::without_display_handle();
+            setup.instance_descriptor.backends = wgpu::Backends::DX12;
+            setup.power_preference = wgpu::PowerPreference::HighPerformance;
+            builder = builder.wgpu_setup(egui_wgpu::WgpuSetup::CreateNew(setup));
+        }
+        let mut h = builder
+            .with_size(egui::vec2(1400.0, 1000.0))
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_context_setup(theme::apply)
+            .build_eframe(|_| {
+                let mut app = EditorApp {
+                    settings,
+                    settings_path: Some(settings_file),
+                    fonts: edit::common_fonts(),
+                    ..Default::default()
+                };
+                app.templates.reload(Some(&templates));
+                app.home.reload(&lib);
+                app
+            });
+        h.run_steps(2);
+        click(&mut h, "Essai");
+        wait_until_open(&mut h);
+        Some((h, root, dir))
+    }
+
+    fn layers(h: &Harness<'static, EditorApp>) -> Vec<EditLayer> {
+        h.state().doc.as_ref().unwrap().project.layers.clone()
+    }
+
+    fn pixel(h: &Harness<'static, EditorApp>, x: u32, y: u32) -> [u8; 4] {
+        let c = h.state().composite.as_ref().unwrap().read().unwrap();
+        c.image.pixel(x, y).unwrap()
+    }
+
+    #[test]
+    fn zones_parts_materials_logos_and_copy_paste() {
+        let Some((mut h, root, dir)) = editor_on_bmw("zones") else {
+            return;
+        };
+        // The roof alone: a fill of the roof-and-left-side piece, limited to its "Toit" part.
+        let ctx = h.ctx.clone();
+        h.state_mut().select(&ctx, Some(84));
+        h.state_mut().tab = SideTab::Livery;
+        h.run_steps(2);
+        add(&mut h, texts::ADD_FILL);
+        let roof = h
+            .state()
+            .profile
+            .as_ref()
+            .unwrap()
+            .profile
+            .parts_of(84)
+            .next()
+            .unwrap()
+            .area;
+        if let Kind::Fill { area, color, .. } =
+            &mut h.state_mut().doc.as_mut().unwrap().project.layers[0].kind
+        {
+            *area = Some(roof);
+            *color = [10, 10, 10];
+        }
+        h.run_steps(3);
+        assert_eq!(pixel(&h, 2300, 2500), [10, 10, 10, 255]); // the roof
+        let side = (0..4096u32 * 4096)
+            .map(|i| (i % 4096, i / 4096))
+            .find(|&(x, y)| {
+                y > 3200 && h.state().pieces.as_ref().unwrap().piece_at(x, y) == Some(84)
+            })
+            .unwrap();
+        assert_ne!(pixel(&h, side.0, side.1), [10, 10, 10, 255]); // the side keeps its colour
+
+        // A band along the car, on its axis, with pinstripes; then stretched by its handles.
+        add(&mut h, texts::ADD_BAND);
+        let band = layers(&h).last().cloned().unwrap();
+        let Kind::Zone {
+            height,
+            edge,
+            place,
+            ..
+        } = &band.kind
+        else {
+            panic!("a zone")
+        };
+        assert_eq!((*height, place.y), (330.0, 2659.0));
+        assert!(edge.is_some());
+        assert_eq!(pixel(&h, 2300, 2659), [242, 242, 240, 255]); // white centre on the roof
+        // Pinstripe: 165 + 18 + 21 off the axis.
+        assert_eq!(pixel(&h, 2300, 2659 - 165 - 18 - 21), [200, 24, 38, 255]);
+        let g = h.state().viewer.gizmo.expect("handles");
+        assert!(g.stretch);
+        let doc = h.state_mut().doc.as_mut().unwrap();
+        doc.edit
+            .drag(&mut doc.project.layers, viewer::GizmoEvent::Begin);
+        doc.edit.drag(
+            &mut doc.project.layers,
+            viewer::GizmoEvent::Stretch(1.0, 0.5),
+        );
+        doc.edit
+            .drag(&mut doc.project.layers, viewer::GizmoEvent::End);
+        let all = layers(&h);
+        let Kind::Zone { height, .. } = &all.last().unwrap().kind else {
+            unreachable!()
+        };
+        assert_eq!(*height, 165.0);
+        shot(&mut h, "zones_band");
+
+        // An ellipse and a rectangle; the rectangle given the carbon material.
+        add(&mut h, texts::ADD_ELLIPSE);
+        add(&mut h, texts::ADD_ZONE);
+        let n = layers(&h).len();
+        assert_eq!(n, 4);
+        h.state_mut().doc.as_mut().unwrap().project.layers[n - 1]
+            .set_region_material(Some(lmueditor_core::pieces::Material::Carbon));
+        h.run_steps(2);
+
+        // A logo on a white background: background removed, recoloured, outlined.
+        let logo = root.join("logo.png");
+        let mut img = image::RgbaImage::from_pixel(80, 40, image::Rgba([255, 255, 255, 255]));
+        for y in 10..30 {
+            for x in 10..70 {
+                img.put_pixel(x, y, image::Rgba([0, 0, 200, 255]));
+            }
+        }
+        img.save(&logo).unwrap();
+        let file = library::import_source(&dir, &logo).unwrap();
+        h.state_mut().add_layer(
+            EditLayer {
+                id: 0,
+                name: "Logo".into(),
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Image {
+                    file,
+                    width: 400.0,
+                    place: edit::Placement {
+                        x: 2300.0,
+                        y: 2500.0,
+                        rotation: 0.0,
+                        clip: edit::Clip::Piece(84),
+                        sticker: true,
+                    },
+                    remove_background: true,
+                    recolor: Some([250, 200, 0]),
+                    outline: Some(edit::Outline {
+                        width: 10.0,
+                        color: [255, 255, 255],
+                    }),
+                    shadow: None,
+                },
+                material: None,
+            },
+            false,
+        );
+        h.run_steps(3);
+        assert_eq!(pixel(&h, 2300, 2500), [250, 200, 0, 255]); // recoloured
+        assert_eq!(pixel(&h, 2300, 2500 - 50 - 5), [255, 255, 255, 255]); // the contour
+        // The white background is gone: the band shows beside the logo.
+        assert_ne!(pixel(&h, 2300 - 190, 2500 - 90), [255, 255, 255, 255]);
+        shot(&mut h, "zones_logo");
+
+        // Dragged to the bottom of the stack: the logo goes under the band.
+        let logo_id = layers(&h).last().unwrap().id;
+        h.state_mut()
+            .handle_livery_action(&ctx, livery_panel::LiveryAction::Move(logo_id, 0));
+        h.run_steps(2);
+        assert_eq!(layers(&h)[0].id, logo_id);
+
+        // Copy, then paste: a copy, offset, in the same livery.
+        h.state_mut().doc.as_mut().unwrap().edit.selected = Some(logo_id);
+        h.event(egui::Event::Copy);
+        h.step();
+        let copied = h
+            .output()
+            .platform_output
+            .commands
+            .iter()
+            .find_map(|c| match c {
+                egui::OutputCommand::CopyText(t) => Some(t.clone()),
+                _ => None,
+            });
+        let copied = copied.expect("the layer in the clipboard");
+        assert!(copied.contains("lmueditor_layer"));
+        h.event(egui::Event::Paste(copied));
+        h.run_steps(2);
+        let all = layers(&h);
+        assert_eq!(all.len(), 6);
+        let pasted = all
+            .iter()
+            .find(|l| l.id != logo_id && l.name == "Logo")
+            .unwrap();
+        assert_eq!(pasted.placement().unwrap().x, 2324.0);
+
+        // Its palette: the colours already used.
+        let palette = layer_editor::palette(&all);
+        assert!(palette.contains(&[10, 10, 10]) && palette.contains(&[200, 24, 38]));
+
+        // Export: the carbon zone is carbon in the region map, the logo a sticker, the roof
+        // fill leaves the map alone.
+        click(&mut h, texts::EXPORT);
+        for _ in 0..600 {
+            h.step();
+            if h.state().export_job.is_none() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(h.state().error.is_none(), "{:?}", h.state().error);
+        let region = image::open(dir.join("customskin_region.tga"))
+            .unwrap()
+            .into_rgb8();
+        let zone = layers(&h)
+            .into_iter()
+            .find(|l| l.material.is_some())
+            .unwrap();
+        let p = zone.placement().unwrap();
+        assert_eq!(region.get_pixel(p.x as u32, p.y as u32).0, [255, 0, 0]);
+        assert_eq!(region.get_pixel(2300, 2500).0, [0, 0, 255]);
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

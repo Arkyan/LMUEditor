@@ -2,9 +2,10 @@
 //! layers. They are checked before they are applied: a layer that cannot be drawn is refused
 //! with the reason, so Claude can fix its call.
 
-use lmueditor_core::edit::{self, Assets, Clip, EditLayer, Kind};
+use lmueditor_core::edit::{self, Assets, Clip, Edge, EditLayer, Kind, Outline, Shadow, ZoneShape};
 use lmueditor_core::library;
-use lmueditor_core::pieces::Pieces;
+use lmueditor_core::pieces::{Material, Pieces};
+use lmueditor_core::profile::Profile;
 use lmueditor_mcp::LayerArgs;
 
 use crate::editing;
@@ -28,12 +29,27 @@ pub fn font_file(name: &str, fonts: &[(&str, &str)]) -> String {
         .map_or_else(|| name.to_owned(), |(_, f)| (*f).to_owned())
 }
 
+/// "paint", "carbon", "other", "sticker", "unchanged".
+fn parse_material(s: &str) -> Result<Option<Material>, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "paint" => Ok(Some(Material::Paint)),
+        "carbon" => Ok(Some(Material::Carbon)),
+        "other" | "chrome" => Ok(Some(Material::Other)),
+        "sticker" => Ok(Some(Material::Sticker)),
+        "unchanged" | "" => Ok(None),
+        other => Err(format!(
+            "material {other:?}: expected paint, carbon, other, sticker or unchanged"
+        )),
+    }
+}
+
 /// What a command needs from the open livery.
 pub struct Target<'a> {
     pub dir: &'a std::path::Path,
     pub pieces: &'a Pieces,
     pub assets: &'a mut Assets,
     pub fonts: &'a [(&'static str, &'static str)],
+    pub profile: Option<&'a Profile>,
 }
 
 fn check_piece(pieces: &Pieces, piece: u16) -> Result<Option<u16>, String> {
@@ -42,6 +58,58 @@ fn check_piece(pieces: &Pieces, piece: u16) -> Result<Option<u16>, String> {
         id if pieces.piece(id).is_some() => Ok(Some(id)),
         id => Err(format!("no piece {id} (1 to {})", pieces.pieces.len())),
     }
+}
+
+/// An optional colour field: "" turns it off.
+fn optional_color(s: &Option<String>) -> Result<Option<Option<[u8; 3]>>, String> {
+    match s.as_deref().map(str::trim) {
+        None => Ok(None),
+        Some("") => Ok(Some(None)),
+        Some(c) => Ok(Some(Some(parse_color(c)?))),
+    }
+}
+
+fn apply_outline(o: &mut Option<Outline>, a: &LayerArgs) -> Result<(), String> {
+    if let Some(w) = a.outline_width {
+        *o = (w > 0.0).then(|| Outline {
+            width: w.min(200.0),
+            color: o.map_or([255, 255, 255], |o| o.color),
+        });
+    }
+    if let (Some(c), Some(o)) = (&a.outline_color, o.as_mut()) {
+        o.color = parse_color(c)?;
+    }
+    Ok(())
+}
+
+fn apply_shadow(s: &mut Option<Shadow>, a: &LayerArgs) -> Result<(), String> {
+    let asked = a.shadow_dx.is_some() || a.shadow_dy.is_some() || a.shadow_opacity.is_some();
+    if asked && s.is_none() {
+        *s = Some(Shadow {
+            dx: 6.0,
+            dy: 6.0,
+            color: [0, 0, 0],
+            opacity: 0.6,
+        });
+    }
+    if let Some(sh) = s.as_mut() {
+        if let Some(v) = a.shadow_dx {
+            sh.dx = v;
+        }
+        if let Some(v) = a.shadow_dy {
+            sh.dy = v;
+        }
+        if let Some(v) = a.shadow_opacity {
+            sh.opacity = v.clamp(0.0, 1.0);
+        }
+        if let Some(c) = &a.shadow_color {
+            sh.color = parse_color(c)?;
+        }
+    }
+    if s.is_some_and(|sh| sh.opacity <= 0.0) {
+        *s = None;
+    }
+    Ok(())
 }
 
 /// Applies the fields given to a layer (an update, or the details of a new layer).
@@ -57,16 +125,87 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
     }
     let color = a.color.as_deref().map(parse_color).transpose()?;
     let piece = a.piece.map(|p| check_piece(t.pieces, p)).transpose()?;
+    let clip_of = |v: Option<u16>| v.map_or(Clip::Pieces, Clip::Piece);
     match &mut layer.kind {
-        Kind::Fill { color: c, piece: p } => {
+        Kind::Fill {
+            color: c,
+            piece: p,
+            area,
+        } => {
             if let Some(v) = color {
                 *c = v;
             }
             if let Some(v) = piece {
                 *p = v;
+                *area = None;
+            }
+            if let Some(name) = &a.part {
+                *area = if name.trim().is_empty() {
+                    None
+                } else {
+                    let part = p
+                        .and_then(|pc| {
+                            t.profile?
+                                .parts_of(pc)
+                                .find(|x| x.name.eq_ignore_ascii_case(name.trim()))
+                        })
+                        .ok_or_else(|| format!("no part {name:?} on this piece"))?;
+                    Some(part.area)
+                };
             }
         }
-        Kind::Image { file, width, place } => {
+        Kind::Zone {
+            color: c,
+            width,
+            height,
+            shape,
+            edge,
+            place,
+        } => {
+            if let Some(v) = color {
+                *c = v;
+            }
+            if let Some(w) = a.width {
+                *width = w.clamp(1.0, 8192.0);
+            }
+            if let Some(h) = a.height {
+                *height = h.clamp(1.0, 8192.0);
+            }
+            if let Some(sh) = &a.shape {
+                *shape = match sh.trim().to_ascii_lowercase().as_str() {
+                    "rectangle" | "rect" => ZoneShape::Rectangle,
+                    "ellipse" | "circle" => ZoneShape::Ellipse,
+                    other => return Err(format!("shape {other:?}: rectangle or ellipse")),
+                };
+            }
+            if let Some(w) = a.edge_width {
+                *edge = (w > 0.0).then(|| Edge {
+                    width: w,
+                    gap: edge.map_or(18.0, |e| e.gap),
+                    color: edge.map_or([200, 24, 38], |e| e.color),
+                });
+            }
+            if let Some(e) = edge.as_mut() {
+                if let Some(g) = a.edge_gap {
+                    e.gap = g.max(0.0);
+                }
+                if let Some(c) = &a.edge_color {
+                    e.color = parse_color(c)?;
+                }
+            }
+            if let Some(v) = piece {
+                place.clip = clip_of(v);
+            }
+        }
+        Kind::Image {
+            file,
+            width,
+            place,
+            remove_background,
+            recolor,
+            outline,
+            shadow,
+        } => {
             if let Some(f) = &a.file {
                 *file = library::import_source(t.dir, std::path::Path::new(f))
                     .map_err(|e| format!("image {f}: {e}"))?;
@@ -74,8 +213,16 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
             if let Some(w) = a.width {
                 *width = w.clamp(4.0, 8192.0);
             }
+            if let Some(v) = a.remove_background {
+                *remove_background = v;
+            }
+            if let Some(v) = optional_color(&a.recolor)? {
+                *recolor = v;
+            }
+            apply_outline(outline, a)?;
+            apply_shadow(shadow, a)?;
             if let Some(v) = piece {
-                place.clip = v.map_or(Clip::Pieces, Clip::Piece);
+                place.clip = clip_of(v);
             }
         }
         Kind::Text {
@@ -83,7 +230,9 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
             font,
             size,
             color: c,
-            ..
+            place,
+            outline,
+            shadow,
         } => {
             if let Some(v) = &a.text {
                 *text = v.clone();
@@ -97,12 +246,12 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
             if let Some(v) = color {
                 *c = v;
             }
+            apply_outline(outline, a)?;
+            apply_shadow(shadow, a)?;
+            if let Some(v) = piece {
+                place.clip = clip_of(v);
+            }
         }
-    }
-    if let Kind::Text { place, .. } = &mut layer.kind
-        && let Some(v) = piece
-    {
-        place.clip = v.map_or(Clip::Pieces, Clip::Piece);
     }
     if let Some(p) = layer.placement_mut() {
         if let Some(x) = a.x {
@@ -117,6 +266,9 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
         if let Some(s) = a.sticker {
             p.sticker = s;
         }
+    }
+    if let Some(m) = &a.material {
+        layer.set_region_material(parse_material(m)?);
     }
     // Refused here rather than shown broken in the editor.
     edit::rasterize(layer, t.pieces, t.assets).map_err(|e| e.to_string())?;
@@ -135,15 +287,42 @@ pub fn new_layer(
         .map(|p| check_piece(t.pieces, p))
         .transpose()?
         .flatten();
-    let (place, room) = editing::spot(t.pieces, piece, view);
+    let (mut place, room) = editing::spot(t.pieces, piece, view);
     let (name, kind) = match kind.as_str() {
         "fill" => (
             "Aplat".to_owned(),
             Kind::Fill {
                 color: [200, 32, 44],
                 piece,
+                area: None,
             },
         ),
+        "zone" | "band" => {
+            place.sticker = false;
+            let band = kind == "band";
+            if band {
+                place.y = t.pieces.axis2 as f32 / 2.0;
+            }
+            (
+                if band { "Bande" } else { "Zone" }.to_owned(),
+                Kind::Zone {
+                    color: if band { [242, 242, 240] } else { [20, 20, 22] },
+                    width: if band {
+                        t.pieces.size as f32
+                    } else {
+                        (room * 0.8).round()
+                    },
+                    height: if band { 330.0 } else { (room * 0.3).round() },
+                    shape: ZoneShape::Rectangle,
+                    edge: band.then_some(Edge {
+                        width: 42.0,
+                        gap: 18.0,
+                        color: [200, 24, 38],
+                    }),
+                    place,
+                },
+            )
+        }
         "image" => {
             let f = a.file.as_deref().ok_or("an image layer needs `file`")?;
             let file = library::import_source(t.dir, std::path::Path::new(f))
@@ -153,7 +332,18 @@ pub fn new_layer(
                 .file_stem()
                 .map_or_else(|| "Image".to_owned(), |s| s.to_string_lossy().into_owned());
             let width = (img.width() as f32).min(room).round();
-            (name, Kind::Image { file, width, place })
+            (
+                name,
+                Kind::Image {
+                    file,
+                    width,
+                    place,
+                    remove_background: false,
+                    recolor: None,
+                    outline: None,
+                    shadow: None,
+                },
+            )
         }
         "text" => {
             let text = a.text.clone().ok_or("a text layer needs `text`")?;
@@ -166,12 +356,14 @@ pub fn new_layer(
                     size: (room / 4.0).clamp(24.0, 160.0).round(),
                     color: [245, 245, 245],
                     place,
+                    outline: None,
+                    shadow: None,
                 },
             )
         }
         other => {
             return Err(format!(
-                "type {other:?}: expected \"fill\", \"image\" or \"text\""
+                "type {other:?}: expected \"fill\", \"zone\", \"band\", \"image\" or \"text\""
             ));
         }
     };
@@ -181,6 +373,7 @@ pub fn new_layer(
         visible: true,
         opacity: 1.0,
         kind,
+        material: None,
     };
     // The piece is already applied; the rest of the fields are details.
     let details = LayerArgs {
@@ -197,12 +390,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn colours_and_fonts() {
+    fn colours_fonts_and_materials() {
         assert_eq!(parse_color("#C8202C"), Ok([200, 32, 44]));
         assert_eq!(parse_color("ffffff"), Ok([255, 255, 255]));
         assert!(parse_color("red").is_err() && parse_color("#12345").is_err());
         let fonts = [("Arial Black", "ariblk.ttf")];
         assert_eq!(font_file("arial black", &fonts), "ariblk.ttf");
         assert_eq!(font_file("impact.ttf", &fonts), "impact.ttf");
+        assert_eq!(parse_material("Paint"), Ok(Some(Material::Paint)));
+        assert_eq!(parse_material("unchanged"), Ok(None));
+        assert!(parse_material("gold").is_err());
+        assert_eq!(optional_color(&Some(String::new())), Ok(Some(None)));
+        assert_eq!(optional_color(&None), Ok(None));
     }
 }

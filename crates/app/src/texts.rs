@@ -175,6 +175,18 @@ pub const IMPORT_BASE: &str = "Importer une image…";
 pub const REPLACE_BASE: &str = "Remplacer l'image de base";
 pub const REMOVE_BASE: &str = "Retirer l'image de base (le fichier reste dans sources)";
 pub const LIVERY_LAYERS: &str = "Calques de la livrée";
+pub const ADD_LAYER: &str = "Ajouter un calque";
+pub const ADD_ZONE: &str = "Zone rectangulaire";
+pub const ZONE_NAME: &str = "Zone";
+pub const ADD_ZONE_HINT: &str =
+    "Un rectangle de couleur, à placer et étirer : une partie de pièce, un fond de logo";
+pub const ADD_ELLIPSE: &str = "Zone ronde";
+pub const ELLIPSE_NAME: &str = "Ellipse";
+pub const ADD_ELLIPSE_HINT: &str = "Un rond ou une ellipse de couleur (un fond de numéro)";
+pub const ADD_BAND: &str = "Bande";
+pub const BAND_NAME: &str = "Bande";
+pub const ADD_BAND_HINT: &str =
+    "Une bande le long de la voiture, sur son axe, avec un liseré de chaque côté";
 pub const ADD_FILL: &str = "Aplat";
 pub const ADD_FILL_HINT: &str =
     "Peindre d'une couleur la pièce sélectionnée, ou toutes les pièces si aucune ne l'est";
@@ -193,6 +205,28 @@ pub const ALL_PIECES: &str = "Toutes les pièces";
 pub const PICK_PIECE: &str = "Choisir la pièce en cliquant sur la texture";
 pub const PICKING: &str = "Clique une pièce sur la texture (Échap pour annuler)";
 pub const FIELD_ROTATION: &str = "Rotation";
+pub const FIELD_OUTLINE: &str = "Contour";
+pub const FIELD_SHADOW: &str = "Ombre";
+pub const FIELD_PART: &str = "Partie";
+pub const WHOLE_PIECE: &str = "Pièce entière";
+pub const CUSTOM_PART: &str = "Partie personnalisée";
+pub const FIELD_SHAPE: &str = "Forme";
+pub const SHAPE_RECTANGLE: &str = "Rectangle";
+pub const SHAPE_ELLIPSE: &str = "Ellipse";
+pub const FIELD_ZONE_SIZE: &str = "Taille";
+pub const FIELD_EDGE: &str = "Liseré";
+pub const FIELD_BACKGROUND: &str = "Fond";
+pub const REMOVE_BACKGROUND: &str = "Retirer le fond";
+pub const REMOVE_BACKGROUND_HINT: &str =
+    "Rend transparent le fond uni autour du logo (la couleur de ses bords)";
+pub const FIELD_RECOLOR: &str = "Recolorer";
+pub const REUSE_COLOR: &str = "Reprendre cette couleur de la livrée";
+pub const MATERIAL_UNCHANGED: &str = "Inchangée";
+pub const MATERIAL_PAINT: &str = "Peinture";
+pub const MATERIAL_CARBON: &str = "Carbone";
+pub const MATERIAL_OTHER: &str = "Autre (chrome, mat…)";
+pub const MATERIAL_STICKER: &str = "Sticker";
+pub const MATERIAL_HINT: &str = "Matière écrite dans customskin_region.tga là où ce calque dessine. Peinture repasse une pièce carbone du template en peinture (masque aussi son carbone dans l'onglet Calques).";
 pub const QUARTER_TURN: &str = "Tourner d'un quart de tour";
 pub const FIELD_CLIP: &str = "Limité à";
 pub const FIELD_FILE: &str = "Fichier";
@@ -200,9 +234,6 @@ pub const FIELD_WIDTH: &str = "Largeur";
 pub const FIELD_TEXT: &str = "Texte";
 pub const FIELD_FONT: &str = "Police";
 pub const FIELD_FONT_SIZE: &str = "Taille";
-pub const STICKER: &str = "Sticker";
-pub const STICKER_HINT: &str =
-    "Compte comme sticker dans customskin_region.tga, comme les logos du skill";
 pub const LAYER_UP: &str = "Monter";
 pub const LAYER_DOWN: &str = "Descendre";
 pub const DUPLICATE_LAYER: &str = "Dupliquer (Ctrl+D)";

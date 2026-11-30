@@ -96,6 +96,9 @@ pub mod icon {
     pub const REDO: char = '\u{E7A6}';
     pub const EXPORT: char = '\u{EDE1}';
     pub const GAME: char = '\u{E7FC}';
+    pub const ZONE: char = '\u{E739}';
+    pub const ELLIPSE: char = '\u{EA3A}';
+    pub const BAND: char = '\u{F16E}';
 }
 
 /// Installs fonts and style. Missing Windows fonts fall back to egui's own.

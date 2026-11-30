@@ -1,7 +1,8 @@
 //! Properties of the selected livery layer, in the inspector.
 
 use eframe::egui::{self, Align2, RichText, Sense, Vec2};
-use lmueditor_core::edit::{Clip, EditLayer, Kind, Placement};
+use lmueditor_core::edit::{Clip, Edge, EditLayer, Kind, Outline, Placement, Shadow, ZoneShape};
+use lmueditor_core::pieces::Material;
 use lmueditor_core::profile::Profile;
 
 use crate::editing::{Pick, normalize_angle};
@@ -15,6 +16,17 @@ pub enum EditorAction {
     Down,
     /// Choose a piece on the texture.
     Pick(Pick),
+}
+
+/// What the editor needs besides the layer.
+pub struct EditorContext<'a> {
+    pub profile: Option<&'a Profile>,
+    pub fonts: &'a [(&'a str, &'a str)],
+    pub picking: Option<Pick>,
+    /// The layer can go up, down.
+    pub can_move: (bool, bool),
+    /// Colours already used in the livery, to reuse them in one click.
+    pub palette: &'a [[u8; 3]],
 }
 
 /// "Label    control" row, with the inspector's label column.
@@ -43,9 +55,42 @@ fn number(ui: &mut egui::Ui, v: &mut f32, speed: f64, suffix: &str, range: (f32,
     );
 }
 
-fn color(ui: &mut egui::Ui, c: &mut [u8; 3]) {
+/// A colour button, then the livery's colours as swatches to reuse.
+fn color(ui: &mut egui::Ui, c: &mut [u8; 3], palette: &[[u8; 3]]) {
     ui.color_edit_button_srgb(c)
         .on_hover_text(texts::PICK_COLOR);
+    ui.add_space(4.0);
+    // As many swatches as the row has room for.
+    let room = ((ui.available_width() - 4.0) / 20.0).floor().max(0.0) as usize;
+    let others: Vec<[u8; 3]> = palette
+        .iter()
+        .copied()
+        .filter(|p| p != c)
+        .take(room.min(7))
+        .collect();
+    for p in &others {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
+        ui.painter()
+            .rect_filled(rect, 3.0, egui::Color32::from_rgb(p[0], p[1], p[2]));
+        ui.painter().rect_stroke(
+            rect,
+            3.0,
+            egui::Stroke::new(
+                1.0,
+                if resp.hovered() {
+                    theme::TEXT
+                } else {
+                    theme::BORDER
+                },
+            ),
+            egui::StrokeKind::Outside,
+        );
+        let label = format!("#{:02X}{:02X}{:02X}", p[0], p[1], p[2]);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+        if resp.on_hover_text(texts::REUSE_COLOR).clicked() {
+            *c = *p;
+        }
+    }
 }
 
 fn piece_label(profile: Option<&Profile>, piece: Option<u16>) -> RichText {
@@ -86,12 +131,63 @@ fn target(
     (pick, all)
 }
 
+/// A checkbox that switches an optional setting on (with its default) or off.
+fn optional<T>(ui: &mut egui::Ui, label: &str, value: &mut Option<T>, default: T) -> bool {
+    let mut on = value.is_some();
+    let changed = ui
+        .checkbox(&mut on, RichText::new(label).size(12.5))
+        .changed();
+    if changed {
+        *value = on.then_some(default);
+    }
+    value.is_some()
+}
+
+fn outline_field(ui: &mut egui::Ui, outline: &mut Option<Outline>, palette: &[[u8; 3]]) {
+    field(ui, texts::FIELD_OUTLINE, |ui| {
+        optional(
+            ui,
+            "",
+            outline,
+            Outline {
+                width: 6.0,
+                color: [255, 255, 255],
+            },
+        );
+        if let Some(o) = outline {
+            number(ui, &mut o.width, 0.2, " px", (1.0, 200.0));
+            color(ui, &mut o.color, palette);
+        }
+    });
+}
+
+fn shadow_field(ui: &mut egui::Ui, shadow: &mut Option<Shadow>) {
+    field(ui, texts::FIELD_SHADOW, |ui| {
+        optional(
+            ui,
+            "",
+            shadow,
+            Shadow {
+                dx: 6.0,
+                dy: 6.0,
+                color: [0, 0, 0],
+                opacity: 0.6,
+            },
+        );
+        if let Some(s) = shadow {
+            number(ui, &mut s.dx, 0.5, "", (-400.0, 400.0));
+            number(ui, &mut s.dy, 0.5, "", (-400.0, 400.0));
+            ui.color_edit_button_srgb(&mut s.color)
+                .on_hover_text(texts::PICK_COLOR);
+        }
+    });
+}
+
 fn placement(
     ui: &mut egui::Ui,
     p: &mut Placement,
     id: u32,
-    profile: Option<&Profile>,
-    picking: Option<Pick>,
+    cx: &EditorContext,
     action: &mut EditorAction,
 ) {
     field(ui, texts::FIELD_POSITION, |ui| {
@@ -123,8 +219,8 @@ fn placement(
         ui,
         texts::FIELD_CLIP,
         piece,
-        profile,
-        picking == Some(Pick::Clip(id)),
+        cx.profile,
+        cx.picking == Some(Pick::Clip(id)),
     );
     if pick {
         *action = EditorAction::Pick(Pick::Clip(id));
@@ -132,22 +228,46 @@ fn placement(
     if all {
         p.clip = Clip::Pieces;
     }
+}
+
+/// Material written into the region map.
+fn material_field(ui: &mut egui::Ui, layer: &mut EditLayer) {
+    let current = layer.region_material();
+    let name = |m: Option<Material>| match m {
+        None => texts::MATERIAL_UNCHANGED,
+        Some(Material::Paint) => texts::MATERIAL_PAINT,
+        Some(Material::Carbon) => texts::MATERIAL_CARBON,
+        Some(Material::Other) => texts::MATERIAL_OTHER,
+        Some(Material::Sticker) => texts::MATERIAL_STICKER,
+    };
     field(ui, texts::FIELD_MATERIAL, |ui| {
-        ui.checkbox(&mut p.sticker, RichText::new(texts::STICKER).size(12.5))
-            .on_hover_text(texts::STICKER_HINT);
+        let mut chosen = current;
+        egui::ComboBox::from_id_salt(("material", layer.id))
+            .selected_text(RichText::new(name(current)).size(12.5))
+            .width(ui.available_width() - 4.0)
+            .show_ui(ui, |ui| {
+                for m in [
+                    None,
+                    Some(Material::Paint),
+                    Some(Material::Carbon),
+                    Some(Material::Other),
+                    Some(Material::Sticker),
+                ] {
+                    ui.selectable_value(&mut chosen, m, name(m));
+                }
+            })
+            .response
+            .on_hover_text(texts::MATERIAL_HINT);
+        if chosen != current {
+            layer.set_region_material(chosen);
+        }
     });
 }
 
-pub fn ui(
-    ui: &mut egui::Ui,
-    layer: &mut EditLayer,
-    profile: Option<&Profile>,
-    fonts: &[(&str, &str)],
-    picking: Option<Pick>,
-    can_move: (bool, bool),
-) -> EditorAction {
+pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> EditorAction {
     let mut action = EditorAction::None;
     let id = layer.id;
+    let palette = cx.palette;
     ui.spacing_mut().item_spacing.y = 4.0;
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
@@ -166,23 +286,102 @@ pub fn ui(
     ui.add_space(4.0);
 
     match &mut layer.kind {
-        Kind::Fill { color: c, piece } => {
-            field(ui, texts::FIELD_COLOR, |ui| color(ui, c));
+        Kind::Fill {
+            color: c,
+            piece,
+            area,
+        } => {
+            field(ui, texts::FIELD_COLOR, |ui| color(ui, c, palette));
             let (pick, all) = target(
                 ui,
                 texts::FIELD_PIECE,
                 *piece,
-                profile,
-                picking == Some(Pick::Fill(id)),
+                cx.profile,
+                cx.picking == Some(Pick::Fill(id)),
             );
             if pick {
                 action = EditorAction::Pick(Pick::Fill(id));
             }
             if all {
                 *piece = None;
+                *area = None;
+            }
+            // Named parts of the piece (the roof of a piece that also holds a side).
+            let parts: Vec<_> = match (cx.profile, *piece) {
+                (Some(p), Some(pc)) => p.parts_of(pc).collect(),
+                _ => Vec::new(),
+            };
+            if !parts.is_empty() {
+                let shown = parts
+                    .iter()
+                    .find(|p| Some(p.area) == *area)
+                    .map_or(texts::WHOLE_PIECE, |p| p.name.as_str());
+                field(ui, texts::FIELD_PART, |ui| {
+                    egui::ComboBox::from_id_salt(("part", id))
+                        .selected_text(RichText::new(shown).size(12.5))
+                        .width(ui.available_width() - 4.0)
+                        .show_ui(ui, |ui| {
+                            ui.selectable_value(area, None, texts::WHOLE_PIECE);
+                            for p in &parts {
+                                ui.selectable_value(area, Some(p.area), &p.name);
+                            }
+                        });
+                });
+            } else if area.is_some() {
+                field(ui, texts::FIELD_PART, |ui| {
+                    ui.label(RichText::new(texts::CUSTOM_PART).size(12.5));
+                    if widgets::icon_button(ui, theme::icon::CLOSE, texts::WHOLE_PIECE).clicked() {
+                        *area = None;
+                    }
+                });
             }
         }
-        Kind::Image { file, width, place } => {
+        Kind::Zone {
+            color: c,
+            width,
+            height,
+            shape,
+            edge,
+            place,
+        } => {
+            field(ui, texts::FIELD_COLOR, |ui| color(ui, c, palette));
+            field(ui, texts::FIELD_SHAPE, |ui| {
+                ui.selectable_value(shape, ZoneShape::Rectangle, texts::SHAPE_RECTANGLE);
+                ui.selectable_value(shape, ZoneShape::Ellipse, texts::SHAPE_ELLIPSE);
+            });
+            field(ui, texts::FIELD_ZONE_SIZE, |ui| {
+                number(ui, width, 1.0, "", (1.0, 8192.0));
+                ui.label(RichText::new("×").color(theme::TEXT_WEAK));
+                number(ui, height, 1.0, "", (1.0, 8192.0));
+            });
+            field(ui, texts::FIELD_EDGE, |ui| {
+                optional(
+                    ui,
+                    "",
+                    edge,
+                    Edge {
+                        width: 42.0,
+                        gap: 18.0,
+                        color: [200, 24, 38],
+                    },
+                );
+                if let Some(e) = edge {
+                    number(ui, &mut e.width, 0.5, "", (1.0, 1000.0));
+                    number(ui, &mut e.gap, 0.5, "", (0.0, 1000.0));
+                    color(ui, &mut e.color, palette);
+                }
+            });
+            placement(ui, place, id, cx, &mut action);
+        }
+        Kind::Image {
+            file,
+            width,
+            place,
+            remove_background,
+            recolor,
+            outline,
+            shadow,
+        } => {
             field(ui, texts::FIELD_FILE, |ui| {
                 let name = std::path::Path::new(file.as_str())
                     .file_name()
@@ -194,7 +393,22 @@ pub fn ui(
             field(ui, texts::FIELD_WIDTH, |ui| {
                 number(ui, width, 1.0, " px", (4.0, 8192.0));
             });
-            placement(ui, place, id, profile, picking, &mut action);
+            field(ui, texts::FIELD_BACKGROUND, |ui| {
+                ui.checkbox(
+                    remove_background,
+                    RichText::new(texts::REMOVE_BACKGROUND).size(12.5),
+                )
+                .on_hover_text(texts::REMOVE_BACKGROUND_HINT);
+            });
+            field(ui, texts::FIELD_RECOLOR, |ui| {
+                optional(ui, "", recolor, [255, 255, 255]);
+                if let Some(c) = recolor {
+                    color(ui, c, palette);
+                }
+            });
+            outline_field(ui, outline, palette);
+            shadow_field(ui, shadow);
+            placement(ui, place, id, cx, &mut action);
         }
         Kind::Text {
             text,
@@ -202,6 +416,8 @@ pub fn ui(
             size,
             color: c,
             place,
+            outline,
+            shadow,
         } => {
             field(ui, texts::FIELD_TEXT, |ui| {
                 ui.add(
@@ -212,7 +428,8 @@ pub fn ui(
                 );
             });
             field(ui, texts::FIELD_FONT, |ui| {
-                let shown = fonts
+                let shown = cx
+                    .fonts
                     .iter()
                     .find(|(_, f)| f.eq_ignore_ascii_case(font))
                     .map(|(n, _)| n.to_string())
@@ -221,7 +438,7 @@ pub fn ui(
                     .selected_text(RichText::new(shown).size(12.5))
                     .width(ui.available_width() - 4.0)
                     .show_ui(ui, |ui| {
-                        for (name, file) in fonts {
+                        for (name, file) in cx.fonts {
                             ui.selectable_value(font, file.to_string(), *name);
                         }
                     });
@@ -229,10 +446,13 @@ pub fn ui(
             field(ui, texts::FIELD_FONT_SIZE, |ui| {
                 number(ui, size, 1.0, " px", (4.0, 2048.0));
             });
-            field(ui, texts::FIELD_COLOR, |ui| color(ui, c));
-            placement(ui, place, id, profile, picking, &mut action);
+            field(ui, texts::FIELD_COLOR, |ui| color(ui, c, palette));
+            outline_field(ui, outline, palette);
+            shadow_field(ui, shadow);
+            placement(ui, place, id, cx, &mut action);
         }
     }
+    material_field(ui, layer);
     field(ui, texts::FIELD_OPACITY, |ui| {
         let mut pct = (layer.opacity * 100.0).round();
         ui.add(
@@ -246,12 +466,12 @@ pub fn ui(
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
-        ui.add_enabled_ui(can_move.0, |ui| {
+        ui.add_enabled_ui(cx.can_move.0, |ui| {
             if widgets::icon_button(ui, theme::icon::UP, texts::LAYER_UP).clicked() {
                 action = EditorAction::Up;
             }
         });
-        ui.add_enabled_ui(can_move.1, |ui| {
+        ui.add_enabled_ui(cx.can_move.1, |ui| {
             if widgets::icon_button(ui, theme::icon::CHEVRON_DOWN, texts::LAYER_DOWN).clicked() {
                 action = EditorAction::Down;
             }
@@ -266,4 +486,42 @@ pub fn ui(
         });
     });
     action
+}
+
+/// Colours used by the livery's layers, most used first.
+pub fn palette(layers: &[EditLayer]) -> Vec<[u8; 3]> {
+    let mut count: Vec<([u8; 3], usize)> = Vec::new();
+    let mut add = |c: [u8; 3]| match count.iter_mut().find(|(k, _)| *k == c) {
+        Some(e) => e.1 += 1,
+        None => count.push((c, 1)),
+    };
+    for l in layers {
+        match &l.kind {
+            Kind::Fill { color, .. } => add(*color),
+            Kind::Zone { color, edge, .. } => {
+                add(*color);
+                if let Some(e) = edge {
+                    add(e.color);
+                }
+            }
+            Kind::Text { color, outline, .. } => {
+                add(*color);
+                if let Some(o) = outline {
+                    add(o.color);
+                }
+            }
+            Kind::Image {
+                recolor, outline, ..
+            } => {
+                if let Some(c) = recolor {
+                    add(*c);
+                }
+                if let Some(o) = outline {
+                    add(o.color);
+                }
+            }
+        }
+    }
+    count.sort_by_key(|c| std::cmp::Reverse(c.1));
+    count.into_iter().map(|(c, _)| c).collect()
 }

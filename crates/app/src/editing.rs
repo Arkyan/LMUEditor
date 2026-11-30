@@ -114,13 +114,19 @@ impl Editing {
         Ok(dirty)
     }
 
-    /// Rasters of the visible layers, bottom to top, and which of them are stickers.
-    pub fn rasters(&self, layers: &[EditLayer]) -> (Vec<Arc<Raster>>, Vec<bool>) {
+    /// Rasters of the visible layers, bottom to top, and what each writes in the region map.
+    pub fn rasters(
+        &self,
+        layers: &[EditLayer],
+    ) -> (
+        Vec<Arc<Raster>>,
+        Vec<Option<lmueditor_core::export::RegionUse>>,
+    ) {
         layers
             .iter()
             .filter_map(|l| {
                 let r = self.cache.get(&l.id)?.raster.clone()?;
-                Some((r, l.is_sticker()))
+                Some((r, l.region_use()))
             })
             .unzip()
     }
@@ -143,6 +149,7 @@ impl Editing {
             center: Vec2::new(p.x, p.y),
             size: Vec2::new(w, h),
             rotation: p.rotation,
+            stretch: matches!(l.kind, Kind::Zone { .. }),
         })
     }
 
@@ -171,6 +178,20 @@ impl Editing {
                     p.rotation = normalize_angle(o.rotation + a);
                 }
             }
+            GizmoEvent::Stretch(fx, fy) => {
+                if let (
+                    Some(Kind::Zone {
+                        width: w0,
+                        height: h0,
+                        ..
+                    }),
+                    Kind::Zone { width, height, .. },
+                ) = (self.drag_origin.as_ref().map(|o| &o.kind), &mut layer.kind)
+                {
+                    *width = (w0 * fx).round().clamp(1.0, 8192.0);
+                    *height = (h0 * fy).round().clamp(1.0, 8192.0);
+                }
+            }
             GizmoEvent::Scale(f) => {
                 let Some(origin) = &self.drag_origin else {
                     return;
@@ -178,6 +199,17 @@ impl Editing {
                 match (&origin.kind, &mut layer.kind) {
                     (Kind::Image { width: w0, .. }, Kind::Image { width, .. }) => {
                         *width = (w0 * f).round().clamp(4.0, 8192.0);
+                    }
+                    (
+                        Kind::Zone {
+                            width: w0,
+                            height: h0,
+                            ..
+                        },
+                        Kind::Zone { width, height, .. },
+                    ) => {
+                        *width = (w0 * f).round().clamp(1.0, 8192.0);
+                        *height = (h0 * f).round().clamp(1.0, 8192.0);
                     }
                     (Kind::Text { size: s0, .. }, Kind::Text { size, .. }) => {
                         *size = (s0 * f).round().clamp(4.0, 2048.0);
@@ -345,7 +377,10 @@ mod tests {
                     clip: Clip::Pieces,
                     sticker: true,
                 },
+                outline: None,
+                shadow: None,
             },
+            material: None,
         }
     }
 
