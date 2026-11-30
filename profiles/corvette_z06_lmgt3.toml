@@ -141,6 +141,24 @@ notes = ["Vu d'en dessous et tourné : jamais de logo ici"]
 name = "Dessous / diffuseur"
 notes = ["Vu d'en dessous et tourné : jamais de logo ici"]
 
+# --- Parties de pièces (un aplat peut se limiter à l'une d'elles) -------------
+# Pièce 71 = pare-soleil + centre du capot + toit (fiche du skill, par x).
+
+[[parts]]
+name = "Pare-soleil"
+piece = 71
+area = [826, 0, 1036, 4096]
+
+[[parts]]
+name = "Centre du capot"
+piece = 71
+area = [1060, 0, 1591, 4096]
+
+[[parts]]
+name = "Toit"
+piece = 71
+area = [1600, 0, 2417, 4096]
+
 # --- Calques notables du template --------------------------------------------
 
 [layers]

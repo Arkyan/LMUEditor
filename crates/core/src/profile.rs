@@ -21,6 +21,10 @@ const BUILTIN: &[(&str, &str)] = &[
         "corvette_z06_lmgt3.toml",
         include_str!("../../../profiles/corvette_z06_lmgt3.toml"),
     ),
+    (
+        "peugeot_9x8_2026.toml",
+        include_str!("../../../profiles/peugeot_9x8_2026.toml"),
+    ),
 ];
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -28,6 +32,16 @@ pub struct PieceEntry {
     pub name: Option<String>,
     #[serde(default)]
     pub notes: Vec<String>,
+}
+
+/// A named part of a piece (the roof of an island that also holds a side): a fill can be
+/// limited to it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct Part {
+    pub name: String,
+    pub piece: u16,
+    /// (x0, y0, x1, y1), x1 and y1 excluded.
+    pub area: [u32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -53,6 +67,9 @@ pub struct Profile {
     /// Notable template layers: role -> layer indices.
     #[serde(default)]
     pub layers: BTreeMap<String, Vec<usize>>,
+    /// Named parts of pieces.
+    #[serde(default)]
+    pub parts: Vec<Part>,
 }
 
 /// A profile and where it came from.
@@ -78,6 +95,11 @@ impl Profile {
 
     pub fn piece(&self, id: u16) -> Option<&PieceEntry> {
         self.pieces.get(&id)
+    }
+
+    /// The named parts of a piece.
+    pub fn parts_of(&self, piece: u16) -> impl Iterator<Item = &Part> {
+        self.parts.iter().filter(move |p| p.piece == piece)
     }
 
     /// Hand-declared mirror of a piece.

@@ -1,0 +1,17 @@
+# Peugeot 9X8 (2026) — profil de départ, écrit depuis la texture seule (sans vérification
+# en jeu) : seules les pièces reconnaissables à coup sûr sont nommées.
+# Comme sur la BMW et la Corvette du skill, la moitié basse de la texture (y > axe) est le côté
+# GAUCHE de la voiture (textes lisibles), la moitié haute le côté droit (textes à l'envers).
+
+car = "Peugeot 9X8"
+template = "Template_HYPER_Peugeot9x8_2026.psd"
+axis2 = 5892              # vérification : doit égaler la valeur calculée
+
+[pieces.130]
+name = "Nez (plaque de numéro avant)"
+
+[pieces.204]
+name = "Flanc gauche (plaque de numéro)"
+
+[pieces.94]
+name = "Flanc droit (plaque de numéro)"

@@ -195,6 +195,19 @@ name = "Montant d'aileron"
 left = 51
 right = 31
 
+# --- Parties de pièces (un aplat peut se limiter à l'une d'elles) -------------
+# Le toit est dans la même pièce que le flanc gauche (84) : boîtes de la fiche du skill.
+
+[[parts]]
+name = "Toit"
+piece = 84
+area = [1846, 2272, 2834, 3060]
+
+[[parts]]
+name = "Flanc gauche"
+piece = 84
+area = [1320, 3060, 3478, 3908]
+
 # --- Calques notables du template --------------------------------------------
 
 [layers]
