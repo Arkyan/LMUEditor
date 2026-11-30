@@ -109,6 +109,38 @@ pub enum PinEvent {
     Dropped(String),
 }
 
+/// Handles around the selected image or text: its centre and size in texels (before
+/// rotation), its clockwise rotation in degrees.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Gizmo {
+    pub center: Vec2,
+    pub size: Vec2,
+    pub rotation: f32,
+}
+
+/// A drag of the handles. Values are relative to where the drag began.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum GizmoEvent {
+    Begin,
+    /// Moved by this many texels.
+    Move(Vec2),
+    /// Scaled by this factor.
+    Scale(f32),
+    /// Turned by this many degrees, clockwise.
+    Rotate(f32),
+    End,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grip {
+    Body,
+    Corner,
+    Rotate,
+}
+
+/// Distance of the rotation handle above the box, in points.
+const ROTATE_HANDLE: f32 = 26.0;
+
 /// Pin head: a disc this far above the tip.
 const PIN_STEM: f32 = 16.0;
 const PIN_HEAD: f32 = 8.0;
@@ -147,6 +179,10 @@ pub struct Viewer {
     dragging_pin: Option<(String, Vec2)>,
     /// Screen rectangle of the view in the last frame (to place popups over pins).
     last_rect: Option<Rect>,
+    /// Handles to show this frame (the selected image or text).
+    pub gizmo: Option<Gizmo>,
+    /// Handle being dragged, where the drag began, and the handles then.
+    gizmo_drag: Option<(Grip, Pos2, Gizmo)>,
 }
 
 /// What happened in the view this frame.
@@ -158,6 +194,7 @@ pub struct ViewInfo {
     pub pin_events: Vec<PinEvent>,
     /// Pin under the pointer.
     pub hovered_pin: Option<String>,
+    pub gizmo_events: Vec<GizmoEvent>,
 }
 
 impl Viewer {
@@ -275,6 +312,33 @@ impl Viewer {
         self.center + (screen - rect.center()) / self.zoom
     }
 
+    /// Screen corners of the handles' box, the rotation handle, and the box's top middle.
+    fn gizmo_points(&self, rect: Rect, g: &Gizmo) -> ([Pos2; 4], Pos2, Pos2) {
+        let (s, c) = g.rotation.to_radians().sin_cos();
+        let rot = |v: Vec2| Vec2::new(v.x * c - v.y * s, v.x * s + v.y * c);
+        let center = self.to_screen(rect, g.center);
+        let half = g.size * 0.5 * self.zoom;
+        let corners = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+            .map(|(a, b)| center + rot(Vec2::new(a * half.x, b * half.y)));
+        let top = center + rot(Vec2::new(0.0, -half.y));
+        (corners, top + rot(Vec2::new(0.0, -ROTATE_HANDLE)), top)
+    }
+
+    fn grip_at(&self, rect: Rect, g: &Gizmo, p: Pos2) -> Option<Grip> {
+        let (corners, handle, _) = self.gizmo_points(rect, g);
+        if handle.distance(p) <= 9.0 {
+            return Some(Grip::Rotate);
+        }
+        if corners.iter().any(|c| c.distance(p) <= 8.0) {
+            return Some(Grip::Corner);
+        }
+        let (s, c) = g.rotation.to_radians().sin_cos();
+        let d = p - self.to_screen(rect, g.center);
+        let local = Vec2::new(d.x * c + d.y * s, -d.x * s + d.y * c);
+        let half = g.size * 0.5 * self.zoom;
+        (local.x.abs() <= half.x.max(6.0) && local.y.abs() <= half.y.max(6.0)).then_some(Grip::Body)
+    }
+
     fn draw_tiles(
         &self,
         painter: &egui::Painter,
@@ -321,6 +385,7 @@ impl Viewer {
             clicked: None,
             pin_events: Vec::new(),
             hovered_pin: None,
+            gizmo_events: Vec::new(),
         };
         if self.base.is_none() {
             return info;
@@ -397,7 +462,43 @@ impl Viewer {
         } else {
             None
         };
+        // Handles of the selected image or text (under the pins).
+        let press = ui.input(|i| i.pointer.press_origin());
         if resp.drag_started()
+            && pin_under.is_none()
+            && let (Some(g), Some(start)) = (self.gizmo, press)
+            && let Some(grip) = self.grip_at(rect, &g, start)
+        {
+            self.gizmo_drag = Some((grip, start, g));
+            info.gizmo_events.push(GizmoEvent::Begin);
+        }
+        let gizmo_dragging = self.gizmo_drag.is_some();
+        if let Some((grip, start, g0)) = self.gizmo_drag {
+            if let Some(ptr) = pointer {
+                let c0 = self.to_screen(rect, g0.center);
+                info.gizmo_events.push(match grip {
+                    Grip::Body => GizmoEvent::Move((ptr - start) / self.zoom),
+                    Grip::Corner => {
+                        GizmoEvent::Scale((ptr - c0).length() / (start - c0).length().max(1.0))
+                    }
+                    Grip::Rotate => {
+                        let angle = |v: Vec2| v.y.atan2(v.x).to_degrees();
+                        let mut a = angle(ptr - c0) - angle(start - c0);
+                        // Shift: by steps of 15 degrees.
+                        if ui.input(|i| i.modifiers.shift) {
+                            a = ((g0.rotation + a) / 15.0).round() * 15.0 - g0.rotation;
+                        }
+                        GizmoEvent::Rotate(a)
+                    }
+                });
+            }
+            if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                info.gizmo_events.push(GizmoEvent::End);
+                self.gizmo_drag = None;
+            }
+        }
+        if resp.drag_started()
+            && !gizmo_dragging
             && let (Some(id), Some(ptr)) = (&pin_under, pointer)
             && let Some(p) = pins.iter().find(|p| &p.id == id)
         {
@@ -420,16 +521,28 @@ impl Viewer {
                 self.dragging_pin = None;
             }
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if gizmo_dragging {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
             self.center -= resp.drag_delta() / self.zoom;
             self.fitted_to = None;
         }
+        let grip_under = match (self.gizmo, pointer, &pin_under) {
+            (Some(g), Some(p), None) if resp.hovered() => self.grip_at(rect, &g, p),
+            _ => None,
+        };
         info.hovered_pin = pin_under.clone();
         if resp.double_clicked() {
             self.fit(rect);
         }
-        if dragging_pin {
+        if dragging_pin || gizmo_dragging {
             // cursor set above
+        } else if let Some(grip) = grip_under {
+            ui.ctx().set_cursor_icon(match grip {
+                Grip::Body => egui::CursorIcon::Move,
+                Grip::Corner => egui::CursorIcon::ResizeNwSe,
+                Grip::Rotate => egui::CursorIcon::Grab,
+            });
         } else if resp.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if pin_under.is_some() {
@@ -523,6 +636,19 @@ impl Viewer {
                 Stroke::new(1.5, theme::ACCENT),
                 egui::StrokeKind::Middle,
             );
+        }
+
+        if let Some(g) = self.gizmo {
+            let (corners, handle, top) = self.gizmo_points(rect, &g);
+            let outline =
+                |w: f32, c: Color32| egui::Shape::closed_line(corners.to_vec(), Stroke::new(w, c));
+            painter.add(outline(3.0, Color32::from_black_alpha(120)));
+            painter.add(outline(1.5, theme::ACCENT));
+            painter.line_segment([top, handle], Stroke::new(1.5, theme::ACCENT));
+            painter.circle(handle, 5.0, theme::TEXT, Stroke::new(1.5, theme::ACCENT));
+            for c in corners {
+                painter.circle(c, 4.5, theme::TEXT, Stroke::new(1.5, theme::ACCENT));
+            }
         }
 
         if self.shown.pins {
