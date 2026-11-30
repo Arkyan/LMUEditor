@@ -1,0 +1,52 @@
+//! What the editor shares with the MCP server: the opened template and what the user is
+//! looking at or pointing to. The app writes it, the MCP tools only read it.
+
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use lmueditor_core::LayerInfo;
+use lmueditor_core::cache::LayerCache;
+use lmueditor_core::compose::Composite;
+use lmueditor_core::pieces::Pieces;
+use lmueditor_core::pins::Pin;
+use lmueditor_core::profile::LoadedProfile;
+
+/// Visible area of the texture on screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
+    /// Screen pixels per texture pixel.
+    pub zoom: f32,
+}
+
+pub struct ProjectState {
+    pub psd_path: PathBuf,
+    pub size: u32,
+    pub cache: LayerCache,
+    pub composite: Arc<RwLock<Composite>>,
+    pub pieces: Option<Arc<Pieces>>,
+    pub profile: Option<LoadedProfile>,
+    pub pins: Vec<Pin>,
+    pub selection: Option<u16>,
+    pub view: Option<View>,
+}
+
+impl ProjectState {
+    pub fn layers(&self) -> &[LayerInfo] {
+        &self.cache.layers
+    }
+}
+
+#[derive(Default)]
+pub struct EditorState {
+    pub project: Option<ProjectState>,
+}
+
+pub type Shared = Arc<RwLock<EditorState>>;
+
+pub fn shared() -> Shared {
+    Arc::new(RwLock::new(EditorState::default()))
+}

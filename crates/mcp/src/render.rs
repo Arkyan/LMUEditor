@@ -1,0 +1,192 @@
+//! `render_region`: a PNG of part of the texture, with the overlays asked for.
+
+use image::{ImageBuffer, Rgba, RgbaImage as Img, imageops};
+use lmueditor_core::cache::LayerCache;
+use lmueditor_core::compose::{Composite, is_wire};
+use lmueditor_core::overlays::{OUTLINE, material_color};
+use lmueditor_core::pieces::{Material, Pieces};
+use lmueditor_core::pins::Pin;
+
+/// Overlays the caller can ask for.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Overlays {
+    pub wire: bool,
+    pub materials: bool,
+    pub pieces: bool,
+    pub pins: bool,
+    pub axis: bool,
+}
+
+impl Overlays {
+    pub fn parse(names: &[String]) -> Result<Self, String> {
+        let mut o = Overlays::default();
+        for n in names {
+            match n.as_str() {
+                "wire" => o.wire = true,
+                "materials" => o.materials = true,
+                "pieces" => o.pieces = true,
+                "pins" => o.pins = true,
+                "axis" => o.axis = true,
+                other => {
+                    return Err(format!(
+                        "unknown overlay {other:?} (wire, materials, pieces, pins, axis)"
+                    ));
+                }
+            }
+        }
+        Ok(o)
+    }
+}
+
+fn blend(dst: &mut Rgba<u8>, src: [u8; 4]) {
+    let a = src[3] as u32;
+    for c in 0..3 {
+        dst[c] = ((src[c] as u32 * a + dst[c] as u32 * (255 - a) + 127) / 255) as u8;
+    }
+    dst[3] = 255;
+}
+
+pub struct RenderInput<'a> {
+    pub composite: &'a Composite,
+    pub cache: &'a LayerCache,
+    pub pieces: Option<&'a Pieces>,
+    pub pins: &'a [Pin],
+    pub rect: [u32; 4],
+    pub overlays: Overlays,
+    pub max_size: u32,
+}
+
+/// Renders the region and returns PNG bytes, plus the scale applied (output px per texture px).
+pub fn render_region(inp: &RenderInput) -> Result<(Vec<u8>, f32), String> {
+    let size = inp.composite.size;
+    let [x0, y0, x1, y1] = inp.rect;
+    if x0 >= x1 || y0 >= y1 || x1 > size || y1 > size {
+        return Err(format!(
+            "invalid region ({x0}, {y0}, {x1}, {y1}) on a {size} px texture"
+        ));
+    }
+    let (w, h) = (x1 - x0, y1 - y0);
+    let src = &inp.composite.image.levels[0];
+    let mut img: Img = ImageBuffer::from_fn(w, h, |x, y| {
+        let p = (((y0 + y) * size + x0 + x) * 4) as usize;
+        let a = src[p + 3] as u32;
+        // Transparent areas on a dark grey background, like the viewer.
+        let bg = 15u32;
+        Rgba([
+            ((src[p] as u32 * a + bg * (255 - a)) / 255) as u8,
+            ((src[p + 1] as u32 * a + bg * (255 - a)) / 255) as u8,
+            ((src[p + 2] as u32 * a + bg * (255 - a)) / 255) as u8,
+            255,
+        ])
+    });
+
+    if inp.overlays.materials
+        && let Some(p) = inp.pieces
+    {
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let m = p.materials[((y0 + y) * size + x0 + x) as usize];
+            let m = match m {
+                1 => Material::Carbon,
+                2 => Material::Other,
+                3 => Material::Sticker,
+                _ => Material::Paint,
+            };
+            blend(px, material_color(m));
+        }
+    }
+    if inp.overlays.wire
+        && let Some(l) = inp.cache.layers.iter().find(|l| l.has_pixels && is_wire(l))
+        && let Ok(Some(wire)) = inp.cache.layer_image(l.index)
+    {
+        let [lx, ly, ..] = l.bbox;
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let (sx, sy) = ((x0 + x) as i32 - lx, (y0 + y) as i32 - ly);
+            if sx < 0 || sy < 0 || sx >= wire.width as i32 || sy >= wire.height as i32 {
+                continue;
+            }
+            let s = &wire.pixels[((sy as u32 * wire.width + sx as u32) * 4) as usize..][..4];
+            let a = s[0].max(s[1]).max(s[2]) as u32 * s[3] as u32 / 255;
+            if a > 0 {
+                blend(px, [s[0], s[1], s[2], a as u8]);
+            }
+        }
+    }
+    if inp.overlays.pieces
+        && let Some(p) = inp.pieces
+    {
+        let l = &p.labels;
+        let n = size as usize;
+        for (x, y, px) in img.enumerate_pixels_mut() {
+            let (gx, gy) = ((x0 + x) as usize, (y0 + y) as usize);
+            let v = l[gy * n + gx];
+            if v == 0 {
+                continue;
+            }
+            let edge = gx == 0
+                || gy == 0
+                || gx + 1 == n
+                || gy + 1 == n
+                || l[gy * n + gx - 1] != v
+                || l[gy * n + gx + 1] != v
+                || l[(gy - 1) * n + gx] != v
+                || l[(gy + 1) * n + gx] != v;
+            if edge {
+                blend(px, OUTLINE);
+            }
+        }
+    }
+
+    // Scale down to fit max_size (never up), then draw the thin marks at output resolution.
+    let scale = (inp.max_size as f32 / w.max(h) as f32).min(1.0);
+    if scale < 1.0 {
+        let (ow, oh) = (
+            ((w as f32 * scale).round() as u32).max(1),
+            ((h as f32 * scale).round() as u32).max(1),
+        );
+        img = imageops::resize(&img, ow, oh, imageops::FilterType::Triangle);
+    }
+    let to_out = |tx: f32, ty: f32| ((tx - x0 as f32) * scale, (ty - y0 as f32) * scale);
+    let (ow, oh) = img.dimensions();
+    let put = |img: &mut Img, x: i32, y: i32, c: [u8; 4]| {
+        if x >= 0 && y >= 0 && (x as u32) < ow && (y as u32) < oh {
+            blend(img.get_pixel_mut(x as u32, y as u32), c);
+        }
+    };
+
+    if inp.overlays.axis
+        && let Some(p) = inp.pieces
+    {
+        let ay = p.axis2 as f32 / 2.0;
+        let (_, oy) = to_out(0.0, ay);
+        let oy = oy.round() as i32;
+        for x in 0..ow as i32 {
+            if (x / 6) % 2 == 0 {
+                put(&mut img, x, oy, [242, 169, 59, 255]);
+            }
+        }
+    }
+    if inp.overlays.pins {
+        for pin in inp.pins {
+            let (ox, oy) = to_out(pin.x as f32 + 0.5, pin.y as f32 + 0.5);
+            let (cx, cy) = (ox.round() as i32, oy.round() as i32);
+            // Ring with a dark outline and a centre dot: the exact point stays visible.
+            for dy in -9i32..=9 {
+                for dx in -9i32..=9 {
+                    let d = ((dx * dx + dy * dy) as f32).sqrt();
+                    if (6.0..=8.0).contains(&d) {
+                        put(&mut img, cx + dx, cy + dy, [242, 169, 59, 255]);
+                    } else if (8.0..=9.2).contains(&d) || (5.0..6.0).contains(&d) {
+                        put(&mut img, cx + dx, cy + dy, [15, 16, 18, 255]);
+                    }
+                }
+            }
+            put(&mut img, cx, cy, [242, 169, 59, 255]);
+        }
+    }
+
+    let mut png = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok((png, scale))
+}

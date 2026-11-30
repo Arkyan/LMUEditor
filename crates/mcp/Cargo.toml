@@ -4,5 +4,25 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[lib]
+path = "src/lib.rs"
+
+[[bin]]
+name = "lmueditor-mcp"
+path = "src/main.rs"
+
 [dependencies]
 lmueditor-core.workspace = true
+rmcp = { version = "3.12", features = ["server", "macros", "transport-io", "transport-streamable-http-server", "client", "transport-streamable-http-client-reqwest"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-std", "sync", "time"] }
+axum = "0.8"
+serde.workspace = true
+serde_json.workspace = true
+schemars = "1"
+tracing.workspace = true
+tracing-subscriber.workspace = true
+base64 = "0.23"
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[dev-dependencies]
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }

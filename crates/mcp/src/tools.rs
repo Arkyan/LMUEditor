@@ -1,0 +1,438 @@
+//! The seven read-only MCP tools. One tool set, two backends:
+//! * `Local`: inside the editor, reads the shared state directly (served over HTTP);
+//! * `Remote`: in the `lmueditor-mcp` stdio bridge, forwards each call to the editor and
+//!   answers `editor_not_running` when it is closed.
+
+use std::sync::Arc;
+
+use base64::Engine;
+use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::wrapper::Parameters;
+use rmcp::model::{
+    CallToolRequestParams, CallToolResult, ClientConfig, ContentBlock, Implementation,
+    ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RunningService;
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use rmcp::{
+    ErrorData as McpError, RoleClient, ServerHandler, ServiceExt, schemars, tool, tool_handler,
+    tool_router,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use lmueditor_core::pieces::{Material, Mirror};
+use lmueditor_core::profile;
+
+use crate::render::{Overlays, RenderInput, render_region};
+use crate::state::{ProjectState, Shared};
+
+pub const INSTRUCTIONS: &str = "LMUEditor: read-only view of the Le Mans Ultimate livery template \
+open in the user's editor. Coordinates are texture pixels (0-4095), origin top-left; boxes are \
+(x0, y0, x1, y1) with x1, y1 excluded. Pieces are UV islands numbered like the livery skill; the \
+mirror of (x, y) is (x, axis2 - y). When the user says 'look at my pin' or points at something, \
+call list_pins / get_selection / get_view first, then probe or render_region for details.";
+
+// ---------------------------------------------------------------- arguments
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ListLayersArgs {
+    /// Only layers shown in the editor right now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub only_visible: Option<bool>,
+    /// Case-insensitive substring of the layer name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_filter: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ProbeArgs {
+    /// Texture x (0 = left).
+    pub x: u32,
+    /// Texture y (0 = top).
+    pub y: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RenderRegionArgs {
+    pub x0: u32,
+    pub y0: u32,
+    /// Excluded.
+    pub x1: u32,
+    /// Excluded.
+    pub y1: u32,
+    /// Any of "wire", "materials", "pieces", "pins", "axis".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overlays: Option<Vec<String>>,
+    /// Longest side of the PNG in pixels (default 1024). The image is never enlarged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_size: Option<u32>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct NoArgs {}
+
+// ---------------------------------------------------------------- backend
+
+pub struct Remote {
+    url: String,
+    client: tokio::sync::Mutex<Option<RunningService<RoleClient, ClientConfig>>>,
+}
+
+impl Remote {
+    pub fn new(url: String) -> Self {
+        Remote {
+            url,
+            client: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    async fn connect(&self) -> Option<RunningService<RoleClient, ClientConfig>> {
+        let transport = StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(self.url.clone()),
+        );
+        ClientConfig::default().serve(transport).await.ok()
+    }
+
+    /// Forwards a call; reconnects once (the editor may have been restarted).
+    pub async fn call(&self, name: &str, args: Value) -> CallToolResult {
+        let arguments = match args {
+            Value::Object(m) => Some(m),
+            _ => None,
+        };
+        let mut guard = self.client.lock().await;
+        for _ in 0..2 {
+            if guard.is_none() {
+                *guard = self.connect().await;
+            }
+            let Some(client) = guard.as_ref() else {
+                break;
+            };
+            let mut params = CallToolRequestParams::new(name.to_owned());
+            if let Some(a) = arguments.clone() {
+                params = params.with_arguments(a);
+            }
+            match client.call_tool(params).await {
+                Ok(r) => return r,
+                Err(e) => {
+                    tracing::warn!(error = %e, "editor call failed, reconnecting");
+                    *guard = None;
+                }
+            }
+        }
+        tool_error(
+            "editor_not_running",
+            &format!(
+                "LMUEditor is not running (nothing answers on {}). Ask the user to open the editor and a template.",
+                self.url
+            ),
+        )
+    }
+}
+
+#[derive(Clone)]
+pub enum Backend {
+    Local(Shared),
+    Remote(Arc<Remote>),
+}
+
+fn tool_error(code: &str, message: &str) -> CallToolResult {
+    CallToolResult::error(vec![ContentBlock::text(
+        json!({ "error": code, "message": message }).to_string(),
+    )])
+}
+
+fn ok_json(v: Value) -> CallToolResult {
+    CallToolResult::success(vec![ContentBlock::text(
+        serde_json::to_string_pretty(&v).unwrap_or_default(),
+    )])
+}
+
+fn material_name(m: Material) -> &'static str {
+    match m {
+        Material::Paint => "paint",
+        Material::Carbon => "carbon",
+        Material::Other => "other",
+        Material::Sticker => "sticker",
+    }
+}
+
+// ---------------------------------------------------------------- server
+
+#[derive(Clone)]
+pub struct LmuTools {
+    backend: Backend,
+    tool_router: ToolRouter<Self>,
+}
+
+impl LmuTools {
+    pub fn new(backend: Backend) -> Self {
+        LmuTools {
+            backend,
+            tool_router: Self::tool_router(),
+        }
+    }
+
+    /// Runs a tool: on the shared state, or on the editor through the bridge.
+    async fn run(
+        &self,
+        name: &str,
+        args: Value,
+        local: impl FnOnce(&ProjectState) -> CallToolResult,
+    ) -> Result<CallToolResult, McpError> {
+        match &self.backend {
+            Backend::Remote(r) => Ok(r.call(name, args).await),
+            Backend::Local(shared) => {
+                let state = shared
+                    .read()
+                    .map_err(|_| McpError::internal_error("state lock poisoned", None))?;
+                Ok(match &state.project {
+                    None => tool_error(
+                        "no_project",
+                        "No template is open in LMUEditor. Ask the user to open one.",
+                    ),
+                    Some(p) => local(p),
+                })
+            }
+        }
+    }
+}
+
+#[tool_router]
+impl LmuTools {
+    #[tool(
+        description = "Template open in the editor: PSD path, car profile, texture size, mirror axis (axis2 = 2*AX), layer and piece counts."
+    )]
+    async fn get_project(&self) -> Result<CallToolResult, McpError> {
+        self.run("get_project", json!({}), |p| {
+            ok_json(json!({
+                "psd_path": p.psd_path.display().to_string(),
+                "car_profile": p.profile.as_ref().map(|lp| lp.profile.car.clone()),
+                "size": p.size,
+                "axis2": p.pieces.as_ref().map(|pc| pc.axis2),
+                "layer_count": p.layers().len(),
+                "piece_count": p.pieces.as_ref().map(|pc| pc.pieces.len()),
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Layer tree of the template, bottom layer = index 0: index, name, group, hidden (in the editor's view), opacity, blend, bbox, has_pixels, role (from the car profile)."
+    )]
+    async fn list_layers(
+        &self,
+        Parameters(args): Parameters<ListLayersArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run("list_layers", forward, |p| {
+            let composite = match p.composite.read() {
+                Ok(c) => c,
+                Err(_) => return tool_error("internal", "composite lock poisoned"),
+            };
+            let needle = args.name_filter.as_deref().map(str::to_lowercase);
+            let layers = p.layers();
+            let prof = p.profile.as_ref().map(|lp| &lp.profile);
+            let out: Vec<Value> = layers
+                .iter()
+                .filter(|l| !l.is_divider())
+                .filter(|l| !args.only_visible.unwrap_or(false) || composite.visible[l.index])
+                .filter(|l| {
+                    needle
+                        .as_ref()
+                        .is_none_or(|n| l.name.to_lowercase().contains(n))
+                })
+                .map(|l| {
+                    let shown = if l.has_pixels {
+                        composite.visible[l.index]
+                    } else {
+                        !l.hidden
+                    };
+                    json!({
+                        "index": l.index,
+                        "name": l.name,
+                        "group": l.group.map(|g| layers[g].name.clone()),
+                        "hidden": !shown,
+                        "hidden_in_psd": l.hidden,
+                        "opacity": l.opacity,
+                        "blend": l.blend,
+                        "bbox": l.bbox,
+                        "has_pixels": l.has_pixels,
+                        "role": prof.map(|pr| pr.layer_roles(l.index)).filter(|r| !r.is_empty()),
+                    })
+                })
+                .collect();
+            ok_json(Value::Array(out))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Piece selected by the user in the editor (null if none): number, bbox, area, mirror piece and how much of the reflection it covers, material shares, name and known traps from the car profile."
+    )]
+    async fn get_selection(&self) -> Result<CallToolResult, McpError> {
+        self.run("get_selection", json!({}), |p| {
+            let (Some(pieces), Some(id)) = (&p.pieces, p.selection) else {
+                return ok_json(Value::Null);
+            };
+            let Some(piece) = pieces.piece(id) else {
+                return ok_json(Value::Null);
+            };
+            let prof = p.profile.as_ref().map(|lp| &lp.profile);
+            let (mirror, declared) =
+                profile::mirror_of(pieces, prof, id).unwrap_or((Mirror::None, false));
+            let (mirror_value, kind) = match mirror {
+                Mirror::Centered => (json!("centered"), "centered"),
+                Mirror::Pair(m) => (json!(m), if declared { "declared_pair" } else { "pair" }),
+                Mirror::PartOf(m) => (json!(m), "part_of"),
+                Mirror::None => (Value::Null, "none"),
+            };
+            let entry = prof.and_then(|pr| pr.piece(id));
+            let m = piece.materials;
+            ok_json(json!({
+                "piece": id,
+                "bbox": piece.bbox,
+                "area": piece.area,
+                "mirror": mirror_value,
+                "mirror_kind": kind,
+                "mirror_share": (piece.mirror_share * 1000.0).round() / 1000.0,
+                "material_shares": {
+                    "paint": m[0], "carbon": m[1], "other": m[2], "sticker": m[3],
+                },
+                "profile_name": entry.and_then(|e| e.name.clone()),
+                "profile_notes": entry.map(|e| e.notes.clone()).filter(|n| !n.is_empty()),
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Pins placed by the user on the texture: id, x, y, piece under the pin, comment, creation time."
+    )]
+    async fn list_pins(&self) -> Result<CallToolResult, McpError> {
+        self.run("list_pins", json!({}), |p| {
+            let prof = p.profile.as_ref().map(|lp| &lp.profile);
+            let pins: Vec<Value> = p
+                .pins
+                .iter()
+                .map(|pin| {
+                    json!({
+                        "id": pin.id,
+                        "x": pin.x,
+                        "y": pin.y,
+                        "piece": pin.piece,
+                        "piece_name": pin.piece.and_then(|id| prof?.piece(id)?.name.clone()),
+                        "comment": pin.comment,
+                        "created": pin.created,
+                    })
+                })
+                .collect();
+            ok_json(Value::Array(pins))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "What is at one texture point: piece, its mirror point (x, axis2 - y), material, composite colour, and the visible layers drawing there (top to bottom, with their alpha)."
+    )]
+    async fn probe(
+        &self,
+        Parameters(args): Parameters<ProbeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run("probe", forward, |p| {
+            let (x, y) = (args.x, args.y);
+            if x >= p.size || y >= p.size {
+                return tool_error("out_of_range", &format!("({x}, {y}) is outside the {} px texture", p.size));
+            }
+            let composite = match p.composite.read() {
+                Ok(c) => c,
+                Err(_) => return tool_error("internal", "composite lock poisoned"),
+            };
+            let layers = p.layers();
+            let prof = p.profile.as_ref().map(|lp| &lp.profile);
+            let piece = p.pieces.as_ref().and_then(|pc| pc.piece_at(x, y));
+            let drawing: Vec<Value> = composite
+                .layers_at(layers, x, y)
+                .into_iter()
+                .map(|(i, a)| json!({ "index": i, "name": layers[i].name, "alpha": a }))
+                .collect();
+            ok_json(json!({
+                "piece": piece,
+                "piece_name": piece.and_then(|id| prof?.piece(id)?.name.clone()),
+                "mirror_point": p.pieces.as_ref().and_then(|pc| pc.mirror_point(x, y)).map(|(mx, my)| [mx, my]),
+                "material": p.pieces.as_ref().filter(|_| piece.is_some()).and_then(|pc| pc.material_at(x, y)).map(material_name),
+                "rgba": composite.image.pixel(x, y),
+                "layers": drawing,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "PNG image of a region of the texture as the editor shows it, with optional overlays: wire (mesh lines), materials (red carbon, green other, blue sticker), pieces (outlines), pins, axis. Longest side <= max_size (default 1024)."
+    )]
+    async fn render_region(
+        &self,
+        Parameters(args): Parameters<RenderRegionArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run("render_region", forward, |p| {
+            let overlays = match Overlays::parse(args.overlays.as_deref().unwrap_or(&[])) {
+                Ok(o) => o,
+                Err(e) => return tool_error("bad_overlay", &e),
+            };
+            let composite = match p.composite.read() {
+                Ok(c) => c,
+                Err(_) => return tool_error("internal", "composite lock poisoned"),
+            };
+            let input = RenderInput {
+                composite: &composite,
+                cache: &p.cache,
+                pieces: p.pieces.as_deref(),
+                pins: &p.pins,
+                rect: [args.x0, args.y0, args.x1, args.y1],
+                overlays,
+                max_size: args.max_size.unwrap_or(1024).clamp(16, 4096),
+            };
+            match render_region(&input) {
+                Ok((png, scale)) => CallToolResult::success(vec![
+                    ContentBlock::image(
+                        base64::engine::general_purpose::STANDARD.encode(png),
+                        "image/png",
+                    ),
+                    ContentBlock::text(format!(
+                        "Region ({}, {}, {}, {}) at {:.3} image px per texture px.",
+                        args.x0, args.y0, args.x1, args.y1, scale
+                    )),
+                ]),
+                Err(e) => tool_error("bad_region", &e),
+            }
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Area of the texture visible on the user's screen (x0, y0, x1, y1) and the zoom (screen pixels per texture pixel): what the user is looking at."
+    )]
+    async fn get_view(&self) -> Result<CallToolResult, McpError> {
+        self.run("get_view", json!({}), |p| match p.view {
+            None => ok_json(Value::Null),
+            Some(v) => ok_json(json!({
+                "x0": v.x0, "y0": v.y0, "x1": v.x1, "y1": v.y1,
+                "zoom": (v.zoom * 1000.0).round() / 1000.0,
+            })),
+        })
+        .await
+    }
+}
+
+#[tool_handler(router = self.tool_router)]
+impl ServerHandler for LmuTools {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+            .with_server_info(Implementation::new("lmueditor", env!("CARGO_PKG_VERSION")))
+            .with_instructions(INSTRUCTIONS)
+    }
+}

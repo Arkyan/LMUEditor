@@ -1,0 +1,191 @@
+//! The MCP tools seen by a real MCP client over HTTP, on the BMW template (skipped without it),
+//! and the bridge's answer when the editor is closed.
+
+use std::path::PathBuf;
+use std::sync::{Arc, RwLock};
+
+use lmueditor_core::Project;
+use lmueditor_core::compose::{Composite, default_visibility};
+use lmueditor_core::pieces::Pieces;
+use lmueditor_core::pins::Pin;
+use lmueditor_core::profile;
+use lmueditor_mcp::tools::Remote;
+use lmueditor_mcp::{ProjectState, View};
+use rmcp::ServiceExt;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ClientConfig};
+use rmcp::transport::StreamableHttpClientTransport;
+use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
+use serde_json::{Value, json};
+
+fn bmw() -> Option<PathBuf> {
+    let p = std::env::var_os("LMU_BMW_PSD")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../reference/LiveryTemplates/Template_GT3_BMWM4LMGT3_2025.psd")
+        });
+    p.is_file().then_some(p)
+}
+
+fn text(r: &CallToolResult) -> String {
+    r.content
+        .iter()
+        .find_map(|c| c.as_text().map(|t| t.text.clone()))
+        .unwrap_or_default()
+}
+
+fn json_of(r: &CallToolResult) -> Value {
+    serde_json::from_str(&text(r)).unwrap_or(Value::Null)
+}
+
+#[tokio::test]
+async fn bridge_reports_closed_editor() {
+    // Nothing listens on this port.
+    let remote = Remote::new(lmueditor_mcp::url(1));
+    let r = remote.call("list_pins", json!({})).await;
+    assert_eq!(r.is_error, Some(true));
+    assert_eq!(json_of(&r)["error"], "editor_not_running");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tools_over_http_on_the_bmw() {
+    let Some(path) = bmw() else {
+        eprintln!("skipped: BMW template not found");
+        return;
+    };
+    let shared = lmueditor_mcp::shared();
+    // Port 0: any free port.
+    let server = lmueditor_mcp::serve_http(shared.clone(), 0).unwrap();
+    let url = format!("http://{}/mcp", server.addr);
+    let client = ClientConfig::default()
+        .serve(StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(url),
+        ))
+        .await
+        .unwrap();
+    let call = |name: &'static str, args: Value| {
+        let mut params = CallToolRequestParams::new(name);
+        if let Value::Object(m) = args {
+            params = params.with_arguments(m);
+        }
+        client.call_tool(params)
+    };
+
+    // Seven tools, and no project yet.
+    let tools = client.list_all_tools().await.unwrap();
+    let mut names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "get_project",
+            "get_selection",
+            "get_view",
+            "list_layers",
+            "list_pins",
+            "probe",
+            "render_region"
+        ]
+    );
+    let r = call("get_project", json!({})).await.unwrap();
+    assert_eq!(json_of(&r)["error"], "no_project");
+
+    // Open the BMW as the editor does, with a pin and a selection.
+    let project = Project::open(&path).unwrap();
+    let composite =
+        Composite::new(&project.cache, 4096, default_visibility(project.layers())).unwrap();
+    let pieces = Pieces::load(&project.cache, 4096).unwrap();
+    let prof = profile::find(&path, std::path::Path::new("none")).unwrap();
+    shared.write().unwrap().project = Some(ProjectState {
+        psd_path: path.clone(),
+        size: 4096,
+        cache: project.cache.clone(),
+        composite: Arc::new(RwLock::new(composite)),
+        pieces: Some(Arc::new(pieces)),
+        profile: prof,
+        pins: vec![Pin {
+            id: "p1".into(),
+            x: 446,
+            y: 3135,
+            piece: Some(38),
+            comment: "emblème elf ici, sous l'antibrouillard".into(),
+            created: "2026-11-30T11:05:00+01:00".into(),
+        }],
+        selection: Some(84),
+        view: Some(View {
+            x0: 0,
+            y0: 0,
+            x1: 4096,
+            y1: 4096,
+            zoom: 0.2,
+        }),
+    });
+
+    let p = json_of(&call("get_project", json!({})).await.unwrap());
+    assert_eq!(p["axis2"], 5318);
+    assert_eq!(p["piece_count"], 125);
+    assert_eq!(p["layer_count"], 125);
+    assert_eq!(p["car_profile"], "BMW M4 LMGT3");
+
+    let pins = json_of(&call("list_pins", json!({})).await.unwrap());
+    assert_eq!(pins[0]["id"], "p1");
+    assert_eq!(pins[0]["piece"], 38);
+    assert_eq!(pins[0]["x"], 446);
+
+    let sel = json_of(&call("get_selection", json!({})).await.unwrap());
+    assert_eq!(sel["piece"], 84);
+    assert_eq!(sel["mirror"], 59);
+    assert_eq!(sel["bbox"], json!([1320, 2272, 3478, 3908]));
+    assert_eq!(sel["profile_name"], "Toit + flanc gauche");
+
+    let probe = json_of(&call("probe", json!({"x": 3913, "y": 3040})).await.unwrap());
+    assert_eq!(probe["piece"], 93);
+    assert_eq!(probe["mirror_point"], json!([3913, 2278]));
+    let probe = json_of(&call("probe", json!({"x": 1590, "y": 3588})).await.unwrap());
+    let layers: Vec<u64> = probe["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["index"].as_u64().unwrap())
+        .collect();
+    assert_eq!(layers, [95, 0]);
+
+    let fia = json_of(
+        &call("list_layers", json!({"name_filter": "fia"}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(fia.as_array().unwrap().len(), 3);
+    assert_eq!(fia[0]["role"], json!(["fia_aco"]));
+
+    let view = json_of(&call("get_view", json!({})).await.unwrap());
+    assert_eq!(view["x1"], 4096);
+
+    let img = call(
+        "render_region",
+        json!({"x0": 300, "y0": 3000, "x1": 700, "y1": 3300, "overlays": ["pins", "pieces"], "max_size": 200}),
+    )
+    .await
+    .unwrap();
+    assert_ne!(img.is_error, Some(true), "{}", text(&img));
+    let png = img
+        .content
+        .iter()
+        .find_map(|c| c.as_image().map(|i| i.data.clone()))
+        .expect("an image");
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(png)
+        .unwrap();
+    let decoded = image::load_from_memory(&bytes).unwrap();
+    assert_eq!((decoded.width(), decoded.height()), (200, 150));
+
+    let bad = call(
+        "render_region",
+        json!({"x0": 10, "y0": 10, "x1": 5, "y1": 20}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(json_of(&bad)["error"], "bad_region");
+    client.cancel().await.unwrap();
+}
