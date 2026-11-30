@@ -2422,7 +2422,7 @@ impl EditorApp {
                 (Overlay::Materials, _, Some(p)) => {
                     self.materials_of = self.snapshot();
                     Some(match self.materials_map() {
-                        Some(map) => overlays::materials_from(p.size, &map),
+                        Some(map) => overlays::materials_from(p, &map),
                         None => overlays::materials(p),
                     })
                 }

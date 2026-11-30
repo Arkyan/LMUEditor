@@ -69,14 +69,20 @@ pub fn wire(cache: &LayerCache, size: u32) -> Result<Option<Pyramid>, PsdError> 
 }
 
 pub fn materials(pieces: &Pieces) -> Pyramid {
-    materials_from(pieces.size, &pieces.materials)
+    materials_from(pieces, &pieces.materials)
 }
 
-/// Material overlay from a map of `Material as u8` (the template's, or a livery's region map).
-pub fn materials_from(size: u32, map: &[u8]) -> Pyramid {
+/// Material overlay from a map of `Material as u8` (the template's, or a livery's region map),
+/// on the pieces only: outside them nothing is on the car, and the template's carbon that spills
+/// there would only mislead.
+pub fn materials_from(pieces: &Pieces, map: &[u8]) -> Pyramid {
     let px: Vec<u8> = map
         .par_iter()
-        .flat_map_iter(|&m| {
+        .zip(&pieces.labels)
+        .flat_map_iter(|(&m, &label)| {
+            if label == 0 {
+                return [0u8; 4];
+            }
             let m = match m {
                 1 => Material::Carbon,
                 2 => Material::Other,
@@ -86,7 +92,7 @@ pub fn materials_from(size: u32, map: &[u8]) -> Pyramid {
             material_color(m)
         })
         .collect();
-    Pyramid::from_rgba(size, px)
+    Pyramid::from_rgba(pieces.size, px)
 }
 
 /// One-pixel outline of every piece.
@@ -145,4 +151,35 @@ pub fn highlight(
         }
     });
     Some((piece.bbox, w as u32, h as u32, out))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::pieces::MaskSource;
+
+    #[test]
+    fn materials_show_on_the_pieces_only() {
+        // 2 x 2: the left column is a piece, the right one outside; carbon everywhere.
+        let pieces = Pieces {
+            size: 2,
+            source: MaskSource::MaskLayer(0),
+            axis2: 1,
+            axis_score: 0.0,
+            region_layers: Vec::new(),
+            pieces: Vec::new(),
+            labels: vec![1, 0, 1, 0],
+            materials: vec![Material::Carbon as u8; 4],
+        };
+        let p = materials(&pieces);
+        let px = &p.levels[0];
+        assert_eq!(&px[..4], &material_color(Material::Carbon));
+        assert_eq!(&px[4..8], &[0, 0, 0, 0]);
+        // A livery's own map: paint on the piece shows nothing either.
+        let map = [Material::Paint as u8, 1, 1, 1];
+        let p = materials_from(&pieces, &map);
+        assert_eq!(&p.levels[0][..4], &[0, 0, 0, 0]);
+        assert_eq!(&p.levels[0][8..12], &material_color(Material::Carbon));
+        assert_eq!(&p.levels[0][12..16], &[0, 0, 0, 0]);
+    }
 }

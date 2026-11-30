@@ -87,7 +87,12 @@ pub fn render_region(inp: &RenderInput) -> Result<(Vec<u8>, f32), String> {
     {
         for (x, y, px) in img.enumerate_pixels_mut() {
             let map = inp.materials.unwrap_or(&p.materials);
-            let m = map[((y0 + y) * size + x0 + x) as usize];
+            let i = ((y0 + y) * size + x0 + x) as usize;
+            // On the pieces only, as in the editor: outside them nothing is on the car.
+            if p.labels[i] == 0 {
+                continue;
+            }
+            let m = map[i];
             let m = match m {
                 1 => Material::Carbon,
                 2 => Material::Other,
