@@ -36,7 +36,8 @@ numbered like the livery skill; the mirror of (x, y) is (x, axis2 - y). When the
 at my pin' or points at something, call list_pins / get_selection / get_view first, then probe or \
 render_region for details. A livery is built from layers (list_livery_layers): fill_piece paints \
 a piece, add_layer adds an image (logo) or a text, update_layer / remove_layer change them; fit_layer gives a \
-logo the largest size its piece allows; mirror: true \
+logo the largest size its piece allows; split_base turns an existing livery image (the base \
+image) into such layers, to rework a livery made elsewhere; mirror: true \
 copies a layer on the other side of the car (left door -> right door) and keeps it in step. The \
 template's stickers stay on top, as in the game. Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
@@ -699,6 +700,13 @@ impl LmuTools {
     ) -> Result<CallToolResult, McpError> {
         let forward = serde_json::to_value(&args).unwrap_or_default();
         self.command("fill_piece", forward).await
+    }
+
+    #[tool(
+        description = "Cuts the livery's base image (an existing customskin.tga, e.g. imported from the game) into editable layers: the main colour of the car becomes a fill of every piece, each piece of another colour a fill of its own, and every logo, number, lettering or stripe an image layer cut out of the livery at its exact place and size (files in sources/elements). The livery's region map gives the layers their materials. The base image is then removed: the layers alone give the same texture. Returns the number of fills and elements, the share of the livery given back exactly (fidelity) and the new layers' ids and names. Takes a few seconds."
+    )]
+    async fn split_base(&self) -> Result<CallToolResult, McpError> {
+        self.command("split_base", json!({})).await
     }
 
     #[tool(

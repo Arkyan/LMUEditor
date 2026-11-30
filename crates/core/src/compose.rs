@@ -447,6 +447,12 @@ impl Composite {
     /// Texels the template covers over the livery: its shown stickers and shapes (not
     /// full-size, not guides), where they are nearly opaque. A layer under them is hidden.
     pub fn covered(&self, layers: &[LayerInfo]) -> Vec<bool> {
+        self.template_over(layers, 200)
+    }
+
+    /// Texels where the template's shown stickers and shapes (not full-size, not guides) are
+    /// drawn over the livery with at least `min_alpha`.
+    pub fn template_over(&self, layers: &[LayerInfo], min_alpha: u8) -> Vec<bool> {
         let size = self.size as usize;
         let mut out = vec![false; size * size];
         for (i, l) in layers.iter().enumerate() {
@@ -461,7 +467,7 @@ impl Composite {
             };
             let [x0, y0, ..] = l.bbox;
             for (k, p) in img.pixels.as_chunks::<4>().0.iter().enumerate() {
-                if p[3] < 200 {
+                if p[3] < min_alpha {
                     continue;
                 }
                 let x = x0 + (k as u32 % img.width) as i32;

@@ -8,6 +8,7 @@ use std::time::SystemTime;
 use eframe::egui::{
     self, Align, Align2, Color32, CornerRadius, Layout, Rect, RichText, Sense, Stroke, Vec2,
 };
+use lmueditor_core::game::{self, FoundLivery};
 use lmueditor_core::library::{self, Entry};
 
 use crate::templates_panel::{BrowserAction, TemplatesPanel};
@@ -24,6 +25,12 @@ pub enum HomeAction {
     None,
     /// Open the livery kept in this folder.
     Open(PathBuf),
+    /// Open a livery just made from an image of the game, and cut that image into layers
+    /// if `split`.
+    Import {
+        dir: PathBuf,
+        split: bool,
+    },
     /// Show the template browser (a template alone, without a livery).
     BrowseTemplates,
     /// Open the folders dialog.
@@ -50,6 +57,41 @@ enum Dialog {
         dir: PathBuf,
         name: String,
     },
+    Import(ImportForm),
+}
+
+/// The "import from the game" dialog.
+struct ImportForm {
+    /// The game's Liveries folder (`None`: not set).
+    dir: Option<PathBuf>,
+    found: Vec<FoundLivery>,
+    chosen: Option<usize>,
+    name: String,
+    /// The name given with the chosen file: replaced when another file is chosen.
+    auto_name: String,
+    template: Option<PathBuf>,
+    split: bool,
+    focus: bool,
+}
+
+/// Name offered for a livery found in the game's folder.
+fn suggested_name(f: &FoundLivery) -> String {
+    let stem = f
+        .path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if f.active {
+        return texts::GAME_LIVERY_NAME.to_owned();
+    }
+    let is_skin = stem.eq_ignore_ascii_case(library::SKIN_STEM);
+    match f.folder() {
+        Some(folder) if is_skin && f.relative.starts_with(lmueditor_core::export::BACKUP_DIR) => {
+            texts::old_livery_name(folder)
+        }
+        Some(folder) if is_skin => folder.to_owned(),
+        _ => stem,
+    }
 }
 
 /// What a dialog decided this frame.
@@ -60,6 +102,7 @@ enum Outcome {
     Rename(PathBuf, String),
     Duplicate(PathBuf, String),
     Delete(PathBuf),
+    Import(String, PathBuf, PathBuf, bool),
     Settings,
 }
 
@@ -91,6 +134,8 @@ pub struct Home {
     /// Thumbnails, scaled to the size they are drawn at: (file date, pixels, texture).
     textures: HashMap<PathBuf, (SystemTime, u32, egui::TextureHandle)>,
     dialog: Option<Dialog>,
+    /// The game's `UserData\Liveries` folder, set by the app.
+    pub game_dir: Option<PathBuf>,
     /// A failed operation, for the app to show.
     pub error: Option<String>,
 }
@@ -142,6 +187,26 @@ impl Home {
         });
     }
 
+    /// Opens the dialog that makes a livery from one found in the game's Liveries folder.
+    pub fn import_from_game(&mut self) {
+        let found = self
+            .game_dir
+            .as_deref()
+            .map(game::found_liveries)
+            .unwrap_or_default();
+        let auto_name = found.first().map(suggested_name).unwrap_or_default();
+        self.dialog = Some(Dialog::Import(ImportForm {
+            dir: self.game_dir.clone(),
+            chosen: (!found.is_empty()).then_some(0),
+            found,
+            name: auto_name.clone(),
+            auto_name,
+            template: None,
+            split: true,
+            focus: false,
+        }));
+    }
+
     pub fn dialog_open(&self) -> bool {
         self.dialog.is_some()
     }
@@ -180,6 +245,12 @@ impl Home {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::button(ui, Some(theme::icon::PLUS), texts::NEW_LIVERY, true).clicked() {
                     self.new_livery();
+                }
+                if widgets::button(ui, Some(theme::icon::GAME), texts::IMPORT_FROM_GAME, false)
+                    .on_hover_text(texts::IMPORT_FROM_GAME_HINT)
+                    .clicked()
+                {
+                    self.import_from_game();
                 }
                 if widgets::button(ui, Some(theme::icon::CAR), texts::BROWSE_TEMPLATES, false)
                     .on_hover_text(texts::BROWSE_TEMPLATES_HINT)
@@ -396,6 +467,7 @@ impl Home {
                     Some(false) => Outcome::Close,
                     None => Outcome::Open,
                 },
+                Dialog::Import(form) => import_dialog(ui, form, templates, list_h),
             });
         let outcome = if modal.should_close() {
             Outcome::Close
@@ -423,6 +495,15 @@ impl Home {
             Outcome::Rename(dir, name) => library::rename(&dir, &name).map(|_| ()),
             Outcome::Duplicate(dir, name) => library::duplicate(&dir, &name).map(|_| ()),
             Outcome::Delete(dir) => delete(&root, &dir),
+            Outcome::Import(name, template, image, split) => {
+                library::create_from_image(&root, &name, &template, &image).map(|entry| {
+                    tracing::info!(dir = %entry.dir.display(), image = %image.display(), "livery imported from the game");
+                    action = HomeAction::Import {
+                        dir: entry.dir,
+                        split,
+                    };
+                })
+            }
         };
         if let Err(e) = result {
             tracing::warn!(error = %e, "library operation failed");
@@ -816,6 +897,148 @@ fn new_dialog(
     }
 }
 
+fn import_dialog(
+    ui: &mut egui::Ui,
+    form: &mut ImportForm,
+    templates: &mut TemplatesPanel,
+    list_h: f32,
+) -> Outcome {
+    ui.set_width(600.0);
+    if dialog_title(ui, texts::IMPORT_TITLE) {
+        return Outcome::Close;
+    }
+    let mut outcome = Outcome::Open;
+    let Some(dir) = &form.dir else {
+        ui.label(RichText::new(texts::IMPORT_NO_FOLDER).color(theme::TEXT_WEAK));
+        ui.add_space(12.0);
+        if widgets::button(ui, Some(theme::icon::FOLDER), texts::SETTINGS_TITLE, true).clicked() {
+            outcome = Outcome::Settings;
+        }
+        ui.add_space(12.0);
+        return match footer(ui, texts::IMPORT, false, false) {
+            Some(false) => Outcome::Close,
+            _ => outcome,
+        };
+    };
+    field_label(ui, texts::IMPORT_FILE);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(widgets::icon(theme::icon::FOLDER, 12.0, theme::TEXT_FAINT));
+        ui.add(
+            egui::Label::new(
+                RichText::new(dir.display().to_string())
+                    .size(12.0)
+                    .color(theme::TEXT_FAINT),
+            )
+            .truncate(),
+        );
+    });
+    ui.add_space(4.0);
+    if form.found.is_empty() {
+        ui.label(RichText::new(texts::IMPORT_NONE).color(theme::TEXT_WEAK));
+    } else {
+        egui::ScrollArea::vertical()
+            .id_salt("found-liveries")
+            .max_height(132.0)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (i, f) in form.found.iter().enumerate() {
+                    let mut details = Vec::new();
+                    if let Some((y, m, d)) = f.day() {
+                        details.push(texts::short_date(y, m, d));
+                    }
+                    if f.active {
+                        details.push(texts::ACTIVE_IN_GAME.to_owned());
+                    }
+                    if f.region.is_some() {
+                        details.push(texts::WITH_REGION.to_owned());
+                    }
+                    let (rect, resp) = ui
+                        .allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::click());
+                    resp.widget_info(|| {
+                        egui::WidgetInfo::selected(
+                            egui::Role::Button,
+                            true,
+                            form.chosen == Some(i),
+                            &f.relative,
+                        )
+                    });
+                    widgets::row_background(
+                        ui.painter(),
+                        rect,
+                        form.chosen == Some(i),
+                        resp.hovered(),
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.left() + 10.0, rect.center().y),
+                        Align2::LEFT_CENTER,
+                        &f.relative,
+                        theme::body(13.0),
+                        theme::TEXT,
+                    );
+                    ui.painter().text(
+                        egui::pos2(rect.right() - 10.0, rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        details.join(" · "),
+                        theme::body(11.5),
+                        theme::TEXT_FAINT,
+                    );
+                    if resp.clicked() {
+                        form.chosen = Some(i);
+                        let suggested = suggested_name(f);
+                        if form.name.trim().is_empty() || form.name == form.auto_name {
+                            form.name = suggested.clone();
+                        }
+                        form.auto_name = suggested;
+                    }
+                }
+            });
+    }
+    ui.add_space(12.0);
+    field_label(ui, texts::LIVERY_NAME);
+    let field = name_field(ui, &mut form.name, &mut form.focus);
+    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+    ui.add_space(12.0);
+    field_label(ui, texts::LIVERY_CAR);
+    ui.label(
+        RichText::new(texts::IMPORT_CAR_HELP)
+            .size(12.0)
+            .color(theme::TEXT_FAINT),
+    );
+    ui.add_space(4.0);
+    let cars_h = (list_h - 170.0).max(150.0);
+    ui.allocate_ui(Vec2::new(600.0, cars_h), |ui| {
+        ui.set_height(cars_h);
+        match templates.list(ui, form.template.as_deref(), false) {
+            BrowserAction::Open(path) => form.template = Some(path),
+            BrowserAction::Settings => outcome = Outcome::Settings,
+            BrowserAction::None | BrowserAction::BrowseFile => {}
+        }
+    });
+    ui.add_space(8.0);
+    ui.checkbox(&mut form.split, texts::IMPORT_SPLIT);
+    ui.add_space(8.0);
+    widgets::separator(ui);
+    ui.add_space(12.0);
+    let chosen = form.chosen.and_then(|i| form.found.get(i));
+    let valid = chosen.is_some() && !form.name.trim().is_empty() && form.template.is_some();
+    match footer(ui, texts::IMPORT, valid, false) {
+        Some(true) => {}
+        Some(false) => return Outcome::Close,
+        None if enter && valid => {}
+        None => return outcome,
+    }
+    match (chosen, &form.template) {
+        (Some(f), Some(t)) => Outcome::Import(
+            form.name.trim().to_owned(),
+            t.clone(),
+            f.path.clone(),
+            form.split,
+        ),
+        _ => outcome,
+    }
+}
+
 fn name_dialog(
     ui: &mut egui::Ui,
     title: &str,
@@ -862,6 +1085,8 @@ mod tests {
         lib: PathBuf,
         /// Liveries the screen asked to open.
         opened: Vec<PathBuf>,
+        /// Liveries imported from the game, and whether to split them.
+        imported: Vec<(PathBuf, bool)>,
     }
 
     /// A library with these liveries (all on the BMW) and a templates folder of two cars.
@@ -887,6 +1112,7 @@ mod tests {
             templates,
             lib,
             opened: Vec::new(),
+            imported: Vec::new(),
         }
     }
 
@@ -904,8 +1130,10 @@ mod tests {
                     let on_screen = s.home.ui(ui);
                     let in_dialog = s.home.dialogs(ui.ctx(), &mut s.templates);
                     for action in [on_screen, in_dialog] {
-                        if let HomeAction::Open(dir) = action {
-                            s.opened.push(dir);
+                        match action {
+                            HomeAction::Open(dir) => s.opened.push(dir),
+                            HomeAction::Import { dir, split } => s.imported.push((dir, split)),
+                            _ => {}
                         }
                     }
                 });
@@ -1026,6 +1254,79 @@ mod tests {
         let entry = library::load(&dir).unwrap();
         assert_eq!(entry.project.name, "Ma livrée");
         assert_eq!(entry.project.template.file, BMW);
+        std::fs::remove_dir_all(h.state().lib.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_livery_of_the_game_is_imported() {
+        let mut screen = screen("import", &[]);
+        let game = screen.lib.parent().unwrap().join("Liveries");
+        let old = game.join("ancienne_livree").join("2026-11-01 10-00-00");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(game.join("customskin.tga"), b"skin").unwrap();
+        std::fs::write(game.join("customskin_region.tga"), b"region").unwrap();
+        std::fs::write(old.join("customskin.tga"), b"old skin").unwrap();
+        screen.home.game_dir = Some(game.clone());
+        let mut h = harness(screen);
+        h.run();
+        button(&h, texts::IMPORT_FROM_GAME).click();
+        h.run();
+        shot(&mut h, "home_import");
+        // The active livery is chosen and named; a car is still needed.
+        button(&h, "customskin.tga");
+        button(&h, texts::IMPORT).click();
+        h.run();
+        assert!(h.state().imported.is_empty());
+        // Another file: the name follows it.
+        button(&h, "ancienne_livree/2026-11-01 10-00-00/customskin.tga").click();
+        h.run();
+        button(&h, "BMW M4 LMGT3 2025").click();
+        h.run();
+        button(&h, texts::IMPORT).click();
+        h.run();
+        let name = texts::old_livery_name("2026-11-01 10-00-00");
+        let dir = h.state().lib.join("BMW M4 LMGT3").join(&name);
+        assert_eq!(h.state().imported, [(dir.clone(), true)]);
+        let entry = library::load(&dir).unwrap();
+        assert_eq!(entry.project.name, name);
+        assert_eq!(entry.project.livery.as_deref(), Some("sources/base.tga"));
+        assert_eq!(
+            std::fs::read(dir.join("sources/base.tga")).unwrap(),
+            b"old skin"
+        );
+
+        // The active one, with its region map, without splitting it.
+        button(&h, texts::IMPORT_FROM_GAME).click();
+        h.run();
+        button(&h, "BMW M4 LMGT3 2025").click();
+        h.run();
+        h.get_by_label(texts::IMPORT_SPLIT).click();
+        h.run();
+        button(&h, texts::IMPORT).click();
+        h.run();
+        let dir = h
+            .state()
+            .lib
+            .join("BMW M4 LMGT3")
+            .join(texts::GAME_LIVERY_NAME);
+        assert_eq!(h.state().imported[1], (dir.clone(), false));
+        assert_eq!(
+            std::fs::read(dir.join("sources/base_region.tga")).unwrap(),
+            b"region"
+        );
+        // The game's files are untouched.
+        assert_eq!(std::fs::read(game.join("customskin.tga")).unwrap(), b"skin");
+        std::fs::remove_dir_all(h.state().lib.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn import_without_the_game_folder_points_to_the_settings() {
+        let mut h = harness(screen("import-none", &[]));
+        h.run();
+        button(&h, texts::IMPORT_FROM_GAME).click();
+        h.run();
+        h.get_by_label(texts::IMPORT_NO_FOLDER);
+        button(&h, texts::SETTINGS_TITLE);
         std::fs::remove_dir_all(h.state().lib.parent().unwrap()).unwrap();
     }
 

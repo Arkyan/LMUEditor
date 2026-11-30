@@ -319,6 +319,21 @@ pub fn create(root: &Path, name: &str, template: &Path) -> Result<Entry, Library
     Ok(Entry { dir, project })
 }
 
+/// Creates a livery from an existing image (a `customskin.tga` of the game, with its region
+/// map): a new livery whose base image is a copy of it.
+pub fn create_from_image(
+    root: &Path,
+    name: &str,
+    template: &Path,
+    image: &Path,
+) -> Result<Entry, LibraryError> {
+    let mut entry = create(root, name, template)?;
+    let file = import_livery(&entry.dir, image)?;
+    entry.project.livery = Some(file);
+    save(&entry.dir, &mut entry.project)?;
+    Ok(entry)
+}
+
 /// Renames a livery: its name, and its folder to match.
 pub fn rename(dir: &Path, new_name: &str) -> Result<Entry, LibraryError> {
     let mut project = read(dir)?;
@@ -677,6 +692,32 @@ mod tests {
             load(&root.join("out")),
             Err(LibraryError::NotAProject(_))
         ));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_livery_from_an_image_of_the_game() {
+        let root = temp("fromgame");
+        let game = root.join("Liveries");
+        std::fs::create_dir_all(&game).unwrap();
+        std::fs::write(game.join("customskin.tga"), b"skin").unwrap();
+        std::fs::write(game.join("customskin_region.tga"), b"region").unwrap();
+        let e = create_from_image(
+            &root.join("lib"),
+            "Du jeu",
+            Path::new(BMW),
+            &game.join("customskin.tga"),
+        )
+        .unwrap();
+        assert_eq!(e.project.livery.as_deref(), Some("sources/base.tga"));
+        assert_eq!(e.livery_path(), Some(e.dir.join("sources/base.tga")));
+        assert_eq!(
+            std::fs::read(e.dir.join("sources/base_region.tga")).unwrap(),
+            b"region"
+        );
+        assert_eq!(load(&e.dir).unwrap().project.livery, e.project.livery);
+        // The game's files are left as they are.
+        assert!(game.join("customskin.tga").is_file());
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -31,6 +31,8 @@ pub enum LiveryAction {
     Move(u32, usize),
     ImportBase,
     RemoveBase,
+    /// Cut the base image into fills and image layers.
+    SplitBase,
 }
 
 /// Icon of a layer kind.
@@ -78,6 +80,7 @@ pub fn ui(
     errors: &HashMap<u32, String>,
     base: Option<&str>,
     in_game: Option<&str>,
+    splitting: bool,
 ) -> LiveryAction {
     let mut action = LiveryAction::None;
     if let Some(text) = in_game {
@@ -110,6 +113,20 @@ pub fn ui(
                         action = LiveryAction::ImportBase;
                     }
                 });
+            });
+            ui.add_space(4.0);
+            ui.add_enabled_ui(!splitting, |ui| {
+                let label = if splitting {
+                    texts::SPLITTING
+                } else {
+                    texts::SPLIT_BASE
+                };
+                if widgets::button(ui, Some(theme::icon::ZONE), label, false)
+                    .on_hover_text(texts::SPLIT_BASE_HINT)
+                    .clicked()
+                {
+                    action = LiveryAction::SplitBase;
+                }
             });
         }
         None => {

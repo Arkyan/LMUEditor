@@ -179,6 +179,37 @@ pub const NO_BASE: &str = "Aucune : les calques se posent sur le template.";
 pub const IMPORT_BASE: &str = "Importer une image…";
 pub const REPLACE_BASE: &str = "Remplacer l'image de base";
 pub const REMOVE_BASE: &str = "Retirer l'image de base (le fichier reste dans sources)";
+pub const SPLIT_BASE: &str = "Découper en calques";
+pub const SPLITTING: &str = "Découpage…";
+pub const SPLIT_BASE_HINT: &str = "Refaire l'image de base en calques modifiables : la couleur de chaque pièce devient un aplat, les logos, numéros et motifs deviennent des images découpées à leur place (dans sources\\elements). L'image de base est ensuite retirée ; Ctrl+Z annule les calques ajoutés.";
+
+pub fn split_done(fills: usize, elements: usize, fidelity: f32) -> String {
+    format!(
+        "Image découpée : {fills} aplats et {elements} éléments ajoutés ({:.1} % de la livrée redonnés à l'identique)",
+        fidelity * 100.0
+    )
+}
+
+pub const SPLIT_NEEDS_BASE: &str =
+    "Rien à découper : ouvre une livrée qui a une image de base (onglet Livrée).";
+pub const SPLIT_LIVERY_CLOSED: &str = "la livrée a été fermée avant la fin du découpage";
+
+pub fn split_error(e: &str) -> String {
+    format!("Découpage impossible : {e}")
+}
+
+/// Name of a layer cut out of the base image.
+pub fn element_name(piece: &str, n: usize) -> String {
+    format!("{piece} – élément {n}")
+}
+
+pub fn whole_piece_name(piece: &str) -> String {
+    format!("{piece} – image")
+}
+
+pub fn piece_number(id: u16) -> String {
+    format!("Pièce {id}")
+}
 pub const LIVERY_LAYERS: &str = "Calques de la livrée";
 pub const ADD_LAYER: &str = "Ajouter un calque";
 pub const ADD_ZONE: &str = "Zone rectangulaire";
@@ -349,6 +380,25 @@ pub const SETTINGS_SAVE_FAILED: &str = "Impossible d'enregistrer les réglages";
 
 pub fn templates_found(n: usize) -> String {
     format!("{n} templates trouvés")
+}
+
+// --- Import from the game
+pub const IMPORT_FROM_GAME: &str = "Importer du jeu";
+pub const IMPORT_FROM_GAME_HINT: &str = "Créer une livrée à partir d'une livrée du dossier UserData\\Liveries du jeu (customskin.tga et sa carte des matières)";
+pub const IMPORT_TITLE: &str = "Importer une livrée du jeu";
+pub const IMPORT: &str = "Importer";
+pub const IMPORT_FILE: &str = "Livrée trouvée";
+pub const IMPORT_NONE: &str = "Aucune livrée (TGA, PNG…) dans ce dossier ni ses sous-dossiers.";
+pub const IMPORT_NO_FOLDER: &str = "Le dossier UserData\\Liveries du jeu n'est pas défini.";
+pub const IMPORT_CAR_HELP: &str =
+    "Le fichier ne dit pas pour quelle voiture il est fait : choisis-la.";
+pub const IMPORT_SPLIT: &str = "Découper en calques modifiables (aplats, logos, numéros)";
+pub const ACTIVE_IN_GAME: &str = "active dans le jeu";
+pub const WITH_REGION: &str = "avec carte des matières";
+pub const GAME_LIVERY_NAME: &str = "Livrée du jeu";
+
+pub fn old_livery_name(stamp: &str) -> String {
+    format!("Ancienne livrée {stamp}")
 }
 
 pub fn liveries_found(n: usize) -> String {

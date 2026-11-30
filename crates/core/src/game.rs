@@ -2,8 +2,11 @@
 //! `UserData\Liveries` folder, where the game reads the active custom livery.
 
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
+
+use crate::livery;
 
 /// Game folder inside a Steam library.
 const GAME_DIR: &str = "steamapps/common/Le Mans Ultimate";
@@ -201,6 +204,90 @@ pub fn list_templates(dir: &Path) -> std::io::Result<Vec<TemplateEntry>> {
     Ok(v)
 }
 
+/// A livery image found in the game's Liveries folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundLivery {
+    pub path: PathBuf,
+    /// Its region map, when `<name>_region` sits next to it.
+    pub region: Option<PathBuf>,
+    /// Path inside the Liveries folder, `/` separated: `customskin.tga`,
+    /// `ancienne_livree/2026-11-30 11-05-00/customskin.tga`.
+    pub relative: String,
+    pub modified: Option<SystemTime>,
+    /// `customskin` at the root of the folder: the livery the game uses now.
+    pub active: bool,
+}
+
+impl FoundLivery {
+    /// Local day it was last written: (year, month, day).
+    pub fn day(&self) -> Option<(u32, u32, u32)> {
+        let z = jiff::ZonedDateTime::try_from(self.modified?).ok()?;
+        Some((z.year() as u32, z.month() as u32, z.day() as u32))
+    }
+
+    /// Name of the folder it is in, inside the Liveries folder (`None` at its root).
+    pub fn folder(&self) -> Option<&str> {
+        let (dir, _) = self.relative.rsplit_once('/')?;
+        Some(dir.rsplit('/').next().unwrap_or(dir))
+    }
+}
+
+/// How deep subfolders of the Liveries folder are searched.
+const FOUND_DEPTH: usize = 4;
+
+/// Livery images (TGA, PNG...) of the game's Liveries folder and its subfolders, without the
+/// region maps: the active one first, then the most recent.
+pub fn found_liveries(dir: &Path) -> Vec<FoundLivery> {
+    fn walk(root: &Path, dir: &Path, depth: usize, out: &mut Vec<FoundLivery>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            if kind.is_dir() {
+                if depth < FOUND_DEPTH {
+                    walk(root, &path, depth + 1, out);
+                }
+                continue;
+            }
+            let is_region = path
+                .file_stem()
+                .is_some_and(|s| s.to_string_lossy().to_lowercase().ends_with("_region"));
+            if !livery::is_livery_file(&path) || is_region {
+                continue;
+            }
+            let relative = path
+                .strip_prefix(root)
+                .unwrap_or(&path)
+                .to_string_lossy()
+                .replace('\\', "/");
+            out.push(FoundLivery {
+                region: livery::region_path(&path),
+                modified: entry.metadata().and_then(|m| m.modified()).ok(),
+                active: depth == 0
+                    && path.file_stem().is_some_and(|s| {
+                        s.to_string_lossy()
+                            .eq_ignore_ascii_case(crate::library::SKIN_STEM)
+                    }),
+                relative,
+                path,
+            });
+        }
+    }
+    let mut out = Vec::new();
+    walk(dir, dir, 0, &mut out);
+    out.sort_by(|a, b| {
+        b.active
+            .cmp(&a.active)
+            .then_with(|| b.modified.cmp(&a.modified))
+            .then_with(|| a.relative.cmp(&b.relative))
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -278,6 +365,40 @@ mod tests {
             .map(|e| e.car)
             .collect();
         assert_eq!(cars, ["X", "Alpha", "Zeta"]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn finds_the_liveries_of_the_game_folder() {
+        let dir = std::env::temp_dir().join(format!("lmueditor-found-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let old = dir.join("ancienne_livree").join("2026-11-01 10-00-00");
+        std::fs::create_dir_all(&old).unwrap();
+        for f in [
+            "customskin.tga",
+            "customskin_region.tga",
+            "customskin.tga.tmp",
+            "notes.txt",
+        ] {
+            std::fs::write(dir.join(f), b"x").unwrap();
+        }
+        std::fs::write(old.join("customskin.tga"), b"x").unwrap();
+        std::fs::write(dir.join("Ma livree.png"), b"x").unwrap();
+        let found = found_liveries(&dir);
+        let names: Vec<&str> = found.iter().map(|f| f.relative.as_str()).collect();
+        assert_eq!(names.len(), 3, "{names:?}");
+        assert_eq!(names[0], "customskin.tga");
+        assert!(found[0].active && found[0].region == Some(dir.join("customskin_region.tga")));
+        assert!(names.contains(&"ancienne_livree/2026-11-01 10-00-00/customskin.tga"));
+        let old_one = found
+            .iter()
+            .find(|f| f.relative.starts_with("ancienne"))
+            .unwrap();
+        assert!(!old_one.active && old_one.region.is_none());
+        assert_eq!(old_one.folder(), Some("2026-11-01 10-00-00"));
+        assert_eq!(found[0].folder(), None);
+        assert!(found[0].day().is_some());
+        assert!(found_liveries(&dir.join("nowhere")).is_empty());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
