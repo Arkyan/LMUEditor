@@ -16,7 +16,7 @@ C:\Users\didry\.cargo-target\lmueditor\release\LMUEditor.exe
 ```
 
 Le dossier de compilation est hors de OneDrive (`.cargo/config.toml`). Au premier lancement,
-« Dossiers » (en haut à droite) indique le dossier des templates (`Support\LiveryTemplates`
+« Dossiers du jeu et des livrées » (menu « ⋯ » en haut à droite) indique le dossier des templates (`Support\LiveryTemplates`
 du jeu ou une copie) et celui des livrées (`UserData\Liveries`, seulement mémorisé en v0).
 
 L'accueil liste « Mes livrées ». « Nouvelle livrée » demande un nom et une voiture, puis range
@@ -77,13 +77,20 @@ annule le découpage : les calques ajoutés repartent et l'image de base revient
 
 ### Éditer une livrée
 
-L'onglet « Livrée » (à gauche) tient l'image de base et les calques de la livrée ;
-« Ajouter un calque » propose :
+L'écran d'une livrée : à gauche les onglets « Livrée » (ses calques), « Template » (les calques
+du PSD), « Épingles » et « Claude » ; au centre la texture ; à droite l'inspecteur, qui ne montre
+que la sélection : les réglages du calque sélectionné, ou la pièce cliquée avec « Peindre cette
+pièce » et « Retirer le carbone ». Ce qui est sous le curseur (pièce, matière, couleur, calques
+du template) s'affiche dans la barre du bas. En haut : enregistrer, annuler / rétablir,
+« Affichage » (livrée, matières, contours des pièces, maillage, épingles ; touches L, M, P, W, E),
+le zoom, « ⋯ » (exporter sans envoyer, ouvrir le dossier, dossiers, aide) et « Envoyer au jeu ».
+
+Dans l'onglet « Livrée », « Ajouter » propose :
 
 - **Image de base** (facultative) : un `customskin.tga` existant ou le rendu d'un script, copié
   dans `sources\base.tga` ; un script qui réécrit ce fichier met l'écran à jour tout seul. À
   l'import, les stickers du template absents de l'image (ceux que son script avait retirés ou
-  recolorés) sont masqués, et restent réactivables dans l'onglet « Calques ».
+  recolorés) sont masqués, et restent réactivables dans l'onglet « Template ».
 - **Aplat** : la pièce sélectionnée (ou toutes les pièces : la couleur de base) d'une couleur,
   ou seulement une **partie** de la pièce quand le profil de la voiture la nomme (le toit de la
   BMW, qui partage sa pièce avec le flanc gauche ; pare-soleil, capot, toit de la Corvette).
@@ -112,14 +119,14 @@ force l'un ou l'autre ; « Séparer la copie » en fait un calque à part, à re
 
 **Retirer le carbone du template** : sur la pièce sélectionnée, « Retirer le carbone »
 (inspecteur, sous ses matières) fait de tout son carbone de la peinture ; pour un bout de pièce,
-« Ajouter un calque › Gomme à carbone » pose une zone invisible, à placer, étirer et tourner comme
+« Ajouter › Gomme à carbone » pose une zone invisible, à placer, étirer et tourner comme
 une zone, sous laquelle le carbone devient peinture. Ce sont des calques « matière seule » (case
 de l'inspecteur, pour un aplat ou une zone) : ils ne dessinent rien sur la texture, ils ne
 changent que la carte des matières, à l'export comme dans la vue « Matières » (qui ne montre les
 matières que sur les pièces). Ils s'annulent avec `Ctrl+Z`, et Claude en pose avec
 `material_only`.
 
-**Dossiers** : le bouton à côté de « Ajouter un calque » crée un dossier (le calque sélectionné y
+**Dossiers** : le bouton à côté de « Ajouter » crée un dossier (le calque sélectionné y
 va) et le nomme aussitôt ; un double-clic le renomme. Un calque glissé sur un dossier y entre,
 glissé entre les calques d'un dossier il en fait partie, glissé ailleurs il en sort ; le clic
 droit sur un calque le range dans un dossier. Un dossier se replie (chevron), se masque (son œil
@@ -139,7 +146,7 @@ rétablissent les calques, l'image de base et les calques du template affichés 
 changement fait par Claude est une étape à lui, même pendant qu'on tape dans le chat), `Suppr` supprime le calque, `Ctrl+D` le duplique, les flèches le déplacent,
 `Ctrl+C` / `Ctrl+V` le copient vers une autre livrée (son image suit).
 
-« Exporter » écrit `customskin.tga` et `customskin_region.tga` dans le dossier de la livrée
+« ⋯ › Exporter sans envoyer au jeu » écrit `customskin.tga` et `customskin_region.tga` dans le dossier de la livrée
 (4096 px, 24 bits, non compressés, au même format que le skill), sans les calques guides
 (masque, régions, maillage). La carte des matières part de celle de l'image de base (ou du
 template), marque logos et textes en sticker, garde le carbone du template, puis applique les
@@ -234,7 +241,7 @@ y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
 `add_layer` (aplat, partie de pièce, zone, bande, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Calques » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Template » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.

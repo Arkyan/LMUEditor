@@ -75,13 +75,9 @@ pub mod icon {
     pub const PLUS: char = '\u{E710}';
     pub const MINUS: char = '\u{E738}';
     pub const FIT: char = '\u{E9A6}';
-    pub const HELP: char = '\u{E897}';
     pub const WARNING: char = '\u{E7BA}';
     pub const OPEN_FILE: char = '\u{E8E5}';
     pub const CAR: char = '\u{E804}';
-    pub const WIRE: char = '\u{F0E2}';
-    pub const MATERIALS: char = '\u{E790}';
-    pub const OUTLINES: char = '\u{E799}';
     pub const TARGET: char = '\u{E81D}';
     pub const BRUSH: char = '\u{E771}';
     pub const HOME: char = '\u{E80F}';
@@ -95,7 +91,6 @@ pub mod icon {
     pub const UP: char = '\u{E70E}';
     pub const UNDO: char = '\u{E7A7}';
     pub const REDO: char = '\u{E7A6}';
-    pub const EXPORT: char = '\u{EDE1}';
     pub const GAME: char = '\u{E7FC}';
     pub const CHAT: char = '\u{E8BD}';
     pub const ATTACH: char = '\u{E723}';

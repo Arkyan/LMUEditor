@@ -12,10 +12,10 @@ use crate::{info_panel, livery_panel, texts, theme, widgets};
 
 pub enum EditorAction {
     None,
+    /// Close the inspector: no layer selected.
+    Deselect,
     Delete,
     Duplicate,
-    Up,
-    Down,
     /// Make the copy on the other side a layer of its own.
     DetachMirror,
     /// Grow (or shrink) the layer to the largest size that fits its piece.
@@ -29,8 +29,6 @@ pub struct EditorContext<'a> {
     pub profile: Option<&'a Profile>,
     pub fonts: &'a [(&'a str, &'a str)],
     pub picking: Option<Pick>,
-    /// The layer can go up, down.
-    pub can_move: (bool, bool),
     /// Colours already used in the livery, to reuse them in one click.
     pub palette: &'a [[u8; 3]],
     /// The layer has somewhere to be copied on the other side of the car.
@@ -536,15 +534,6 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
             placement(ui, place, id, cx, &mut action);
         }
     }
-    mirror_field(ui, layer, cx, &mut action);
-    material_field(ui, layer);
-    // A fill or a zone can set its material without drawing (a carbon eraser).
-    if matches!(layer.kind, Kind::Fill { .. } | Kind::Zone { .. }) {
-        field(ui, "", |ui| {
-            ui.checkbox(&mut layer.material_only, texts::MATERIAL_ONLY)
-                .on_hover_text(texts::MATERIAL_ONLY_HINT);
-        });
-    }
     field(ui, texts::FIELD_OPACITY, |ui| {
         let mut pct = (layer.opacity * 100.0).round();
         ui.add(
@@ -555,20 +544,35 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
         layer.opacity = pct / 100.0;
     });
 
+    // Less used: the copy on the other side, the material. Open when one of them is set.
     ui.add_space(6.0);
+    let set = layer.mirror.is_some() || layer.material.is_some() || layer.material_only;
+    egui::CollapsingHeader::new(
+        RichText::new(texts::ADVANCED)
+            .size(12.5)
+            .color(theme::TEXT_WEAK),
+    )
+    .id_salt(("advanced", id))
+    .default_open(set)
+    .show(ui, |ui| {
+        mirror_field(ui, layer, cx, &mut action);
+        material_field(ui, layer);
+        // A fill or a zone can set its material without drawing (a carbon eraser).
+        if matches!(layer.kind, Kind::Fill { .. } | Kind::Zone { .. }) {
+            field(ui, "", |ui| {
+                ui.checkbox(&mut layer.material_only, texts::MATERIAL_ONLY)
+                    .on_hover_text(texts::MATERIAL_ONLY_HINT);
+            });
+        }
+    });
+
+    ui.add_space(10.0);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.add_enabled_ui(cx.can_move.0, |ui| {
-            if widgets::icon_button(ui, theme::icon::UP, texts::LAYER_UP).clicked() {
-                action = EditorAction::Up;
-            }
-        });
-        ui.add_enabled_ui(cx.can_move.1, |ui| {
-            if widgets::icon_button(ui, theme::icon::CHEVRON_DOWN, texts::LAYER_DOWN).clicked() {
-                action = EditorAction::Down;
-            }
-        });
-        if widgets::icon_button(ui, theme::icon::COPY, texts::DUPLICATE_LAYER).clicked() {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if widgets::button(ui, Some(theme::icon::COPY), texts::DUPLICATE, false)
+            .on_hover_text(texts::DUPLICATE_LAYER)
+            .clicked()
+        {
             action = EditorAction::Duplicate;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {

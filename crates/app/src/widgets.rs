@@ -114,12 +114,6 @@ pub fn toggle(ui: &mut egui::Ui, c: char, label: &str, on: &mut bool, tooltip: &
     resp.on_hover_text(tooltip)
 }
 
-/// Width of a [`button`].
-pub fn button_width(painter: &egui::Painter, icon: bool, label: &str) -> f32 {
-    let galley = painter.layout_no_wrap(label.to_owned(), theme::body(13.0), theme::TEXT);
-    12.0 + if icon { 16.0 + 7.0 } else { 0.0 } + galley.size().x + 12.0
-}
-
 /// Button with an optional icon. `primary` fills it with the accent colour.
 pub fn button(ui: &mut egui::Ui, c: Option<char>, label: &str, primary: bool) -> Response {
     let enabled = ui.is_enabled();
@@ -248,10 +242,14 @@ pub fn tab_bar(ui: &mut egui::Ui, tabs: &[Tab], selected: usize) -> Option<usize
             }
     };
     let natural: Vec<f32> = tabs.iter().map(|t| content(t) + 2.0 * TAB_PAD).collect();
-    let all_named = natural.iter().sum::<f32>() <= bar.width();
+    // Names only (no icons) when that is what makes them all fit.
+    let bare: Vec<f32> = natural.iter().map(|w| w - 23.0).collect();
+    let with_icons = natural.iter().sum::<f32>() <= bar.width();
+    let all_named = with_icons || bare.iter().sum::<f32>() <= bar.width();
     let widths: Vec<f32> = if all_named {
-        let slack = (bar.width() - natural.iter().sum::<f32>()) / tabs.len().max(1) as f32;
-        natural.iter().map(|w| w + slack).collect()
+        let base = if with_icons { &natural } else { &bare };
+        let slack = (bar.width() - base.iter().sum::<f32>()) / tabs.len().max(1) as f32;
+        base.iter().map(|w| w + slack).collect()
     } else {
         let icons = TAB_ICON_W * tabs.len().saturating_sub(1) as f32;
         (0..tabs.len())
@@ -294,8 +292,8 @@ pub fn tab_bar(ui: &mut egui::Ui, tabs: &[Tab], selected: usize) -> Option<usize
                 theme::body(13.0)
             };
             let galley = p.layout_no_wrap(t.label.to_owned(), font, fg);
-            let total = 16.0
-                + 7.0
+            let icon_w = if with_icons { 16.0 + 7.0 } else { 0.0 };
+            let total = icon_w
                 + galley.size().x
                 + if t.count.is_some() {
                     6.0 + count_w(t)
@@ -303,14 +301,16 @@ pub fn tab_bar(ui: &mut egui::Ui, tabs: &[Tab], selected: usize) -> Option<usize
                     0.0
                 };
             let mut cx = (rect.center().x - total / 2.0).max(rect.left() + 4.0);
-            p.text(
-                egui::pos2(cx + 8.0, rect.center().y),
-                Align2::CENTER_CENTER,
-                t.icon,
-                theme::icons(15.0),
-                icon_color,
-            );
-            cx += 16.0 + 7.0;
+            if with_icons {
+                p.text(
+                    egui::pos2(cx + 8.0, rect.center().y),
+                    Align2::CENTER_CENTER,
+                    t.icon,
+                    theme::icons(15.0),
+                    icon_color,
+                );
+            }
+            cx += icon_w;
             p.galley(
                 egui::pos2(cx, rect.center().y - galley.size().y / 2.0 - 0.5),
                 galley.clone(),
@@ -399,17 +399,6 @@ pub fn tag_width(painter: &egui::Painter, text: &str) -> f32 {
 pub fn separator(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(rect, 0.0, theme::BORDER);
-}
-
-/// Title of a panel section.
-pub fn section(ui: &mut egui::Ui, title: &str) {
-    ui.add_space(2.0);
-    ui.label(
-        RichText::new(title)
-            .font(theme::semibold(12.5))
-            .color(theme::TEXT),
-    );
-    ui.add_space(4.0);
 }
 
 /// "Label    value" row with a fixed label column; long values are cut, never wrapped.

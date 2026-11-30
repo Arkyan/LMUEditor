@@ -19,13 +19,22 @@ pub const CHOOSE_TEMPLATE_HINT: &str = "Changer de template";
 pub const OVERLAY_WIRE: &str = "Lignes";
 pub const OVERLAY_MATERIALS: &str = "Matières";
 pub const OVERLAY_OUTLINES: &str = "Contours";
-pub const OVERLAY_PINS: &str = "Épingles";
 pub const TIP_WIRE: &str =
     "Lignes du maillage par-dessus tout, pour dessiner en les suivant ; jamais dans la livrée (W)";
 pub const TIP_MATERIALS: &str = "Matières : carbone en rouge, autre en vert, sticker en bleu (M)";
 pub const TIP_OUTLINES: &str = "Contours des pièces (P)";
 pub const TIP_PINS: &str = "Épingles (E)";
-pub const LIVERY: &str = "Livrée";
+pub const VIEW_MENU: &str = "Affichage";
+pub const VIEW_MENU_HINT: &str = "Ce qui s'affiche sur la texture : la livrée, les matières, les contours des pièces, le maillage, les épingles";
+pub const VIEW_LIVERY: &str = "Livrée (L)";
+pub const VIEW_MATERIALS: &str = "Matières (M)";
+pub const VIEW_OUTLINES: &str = "Contours des pièces (P)";
+pub const VIEW_WIRE: &str = "Maillage (W)";
+pub const VIEW_PINS: &str = "Épingles (E)";
+pub const LIVERY_HIDDEN: &str = "livrée masquée";
+pub const MORE_MENU: &str = "Plus d'actions";
+pub const EXPORT_ONLY: &str = "Exporter sans envoyer au jeu";
+pub const MENU_SETTINGS_LONG: &str = "Dossiers du jeu et des livrées…";
 pub const OPEN_LIVERY: &str = "Ouvrir une livrée";
 pub const OPEN_LIVERY_HINT: &str = "Afficher un customskin.tga (ou PNG) sur ce template. On peut aussi glisser le fichier sur la fenêtre.";
 pub const CLOSE_LIVERY: &str = "Fermer la livrée";
@@ -36,12 +45,6 @@ pub const FIELD_LIVERY: &str = "Livrée";
 pub const FIELD_LIVERY_REGION: &str = "Matières";
 pub const LIVERY_REGION_FOUND: &str = "carte des matières lue";
 pub const LIVERY_REGION_MISSING: &str = "celles du template";
-
-pub fn livery_tip(path: &str) -> String {
-    format!(
-        "Afficher / masquer la livrée (L)\n{path}\nElle se recharge toute seule quand le fichier change."
-    )
-}
 
 pub fn livery_error(path: &str, e: &str) -> String {
     format!("Impossible d'ouvrir la livrée {path} : {e}")
@@ -175,11 +178,9 @@ pub fn save_error(e: &str) -> String {
 // --- Livery editing
 pub const TAB_LIVERY: &str = "Livrée";
 pub const BASE_IMAGE: &str = "Image de base";
-pub const NO_BASE: &str = "Aucune : les calques se posent sur le template.";
-pub const IMPORT_BASE: &str = "Importer une image…";
-pub const REPLACE_BASE: &str = "Remplacer l'image de base";
+pub const IMPORT_BASE: &str = "Image de base (livrée existante)…";
+pub const REPLACE_BASE: &str = "Remplacer l'image de base…";
 pub const REMOVE_BASE: &str = "Retirer l'image de base (le fichier reste dans sources)";
-pub const SPLIT_BASE: &str = "Découper en calques";
 pub const SPLITTING: &str = "Découpage…";
 pub const SPLIT_BASE_HINT: &str = "Refaire l'image de base en calques modifiables : la couleur de chaque pièce devient un aplat, les bandes et disques unis des zones, les logos, numéros et motifs des images découpées à leur place (dans sources\\elements) ; un logo présent des deux côtés devient un seul calque avec sa copie en miroir. L'image de base est ensuite retirée ; Ctrl+Z annule tout le découpage.";
 
@@ -220,7 +221,7 @@ pub fn whole_piece_name(piece: &str) -> String {
 pub fn piece_number(id: u16) -> String {
     format!("Pièce {id}")
 }
-pub const LIVERY_LAYERS: &str = "Calques de la livrée";
+pub const LIVERY_LAYERS: &str = "Calques";
 pub const ADD_LAYER: &str = "Ajouter un calque";
 pub const ADD_ZONE: &str = "Zone rectangulaire";
 pub const ZONE_NAME: &str = "Zone";
@@ -243,6 +244,15 @@ pub const ADD_TEXT: &str = "Texte";
 pub const ADD_TEXT_HINT: &str = "Ajouter du texte";
 pub const NEW_TEXT: &str = "TEXTE";
 pub const BASE_COLOR: &str = "Couleur de base";
+pub const PAINT_PIECE: &str = "Peindre cette pièce";
+pub const PAINT_PIECE_HINT: &str = "Un aplat de cette pièce, sélectionné pour choisir sa couleur";
+pub const NOTHING_SELECTED: &str = "Rien de sélectionné";
+pub const NOTHING_SELECTED_HELP: &str = "Clique une pièce sur la texture pour la peindre ou retirer son carbone, ou un calque dans la liste pour le régler.";
+
+pub fn piece_facts(x: u32, y: u32, size: &str, area: &str) -> String {
+    format!("Position {x}, {y} · {size} · {area}")
+}
+
 pub const REMOVE_CARBON: &str = "Retirer le carbone";
 pub const REMOVE_CARBON_HINT: &str = "Le carbone du template sur cette pièce devient de la peinture (un calque « matière seule » invisible, qui s'annule avec Ctrl+Z). Pour un bout de pièce seulement : Ajouter un calque › Gomme à carbone.";
 pub const ADD_ERASER: &str = "Gomme à carbone";
@@ -275,8 +285,13 @@ pub fn folder_open(name: &str) -> String {
     format!("Ouvrir / fermer {name}")
 }
 
-pub const NO_LAYER: &str = "Ajoute un aplat sur une pièce, un logo ou un texte.";
-pub const LAYER_SECTION: &str = "Calque";
+pub const ADD: &str = "Ajouter";
+pub const SPLIT_SHORT: &str = "Découper";
+pub const NO_LAYER_TITLE: &str = "Pas encore de calque";
+pub const NO_LAYER: &str = "« Ajouter » pose un aplat sur une pièce, une zone, un logo ou un texte. Pour retoucher une livrée existante : Ajouter › Image de base.";
+pub const LAYER_SECTION: &str = "Calque sélectionné";
+pub const DESELECT: &str = "Fermer (Échap)";
+pub const ADVANCED: &str = "Autre côté et matière";
 pub const LAYER_NAME: &str = "Nom du calque";
 pub const PICK_COLOR: &str = "Choisir la couleur";
 pub const ALL_PIECES: &str = "Toutes les pièces";
@@ -323,16 +338,12 @@ pub const FIELD_WIDTH: &str = "Largeur";
 pub const FIELD_TEXT: &str = "Texte";
 pub const FIELD_FONT: &str = "Police";
 pub const FIELD_FONT_SIZE: &str = "Taille";
-pub const LAYER_UP: &str = "Monter";
-pub const LAYER_DOWN: &str = "Descendre";
 pub const DUPLICATE_LAYER: &str = "Dupliquer (Ctrl+D)";
 pub const UNDO: &str = "Annuler (Ctrl+Z)";
 pub const REDO: &str = "Rétablir (Ctrl+Y)";
-pub const EXPORT: &str = "Exporter";
 pub const EXPORTING: &str = "Export…";
 pub const EXPORT_HINT: &str =
     "Écrire customskin.tga et customskin_region.tga dans le dossier de la livrée";
-pub const LIVERY_SHOWN_HINT: &str = "Afficher / masquer la livrée sur le template (L)";
 pub const DIALOG_FILTER_IMAGE: &str = "Image (PNG, JPEG, TGA, BMP)";
 
 pub fn stickers_hidden(n: usize) -> String {
@@ -515,7 +526,7 @@ pub fn liveries_found(n: usize) -> String {
 }
 
 // --- Layers
-pub const TAB_LAYERS: &str = "Calques";
+pub const TAB_LAYERS: &str = "Template";
 pub const SEARCH_HINT: &str = "Rechercher un calque";
 pub const NO_MATCH: &str = "Aucun calque ne correspond.";
 pub const EYE_HINT: &str = "Afficher / masquer · Alt + clic : isoler";
@@ -567,17 +578,13 @@ pub fn layer_role(key: &str) -> String {
 }
 
 // --- Inspector
-pub const UNDER_CURSOR: &str = "Sous le curseur";
 pub const SELECTED_PIECE: &str = "Pièce sélectionnée";
 pub const TEMPLATE: &str = "Template";
-pub const CLICK_A_PIECE: &str = "Clique une pièce sur la texture pour la sélectionner.";
 pub const PIECES_LOADING: &str = "Pièces en cours de calcul…";
 pub const FIELD_POSITION: &str = "Position";
 pub const FIELD_COLOR: &str = "Couleur";
 pub const FIELD_PIECE: &str = "Pièce";
 pub const FIELD_MATERIAL: &str = "Matière";
-pub const FIELD_LAYERS_HERE: &str = "Calques";
-pub const FIELD_AREA: &str = "Surface";
 pub const FIELD_PIECES: &str = "Pièces";
 pub const FIELD_PROFILE: &str = "Profil";
 pub const FIELD_PROFILE_FILE: &str = "Fichier";
