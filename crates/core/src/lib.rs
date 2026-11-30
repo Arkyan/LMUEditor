@@ -5,6 +5,7 @@ pub mod compose;
 pub mod game;
 pub mod overlays;
 pub mod pieces;
+pub mod profile;
 pub mod project;
 pub mod psd;
 pub mod pyramid;
