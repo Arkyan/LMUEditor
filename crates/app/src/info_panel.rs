@@ -42,7 +42,7 @@ pub fn ui(ui: &mut egui::Ui, cx: &InfoContext) -> InfoAction {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 3.0;
-            under_cursor(ui, cx, prof);
+            under_cursor(ui, cx);
 
             block_gap(ui);
             widgets::section(ui, texts::SELECTED_PIECE);
@@ -70,12 +70,11 @@ fn mono(s: String) -> RichText {
 }
 
 /// Always the same rows, so the sections below never move when the cursor leaves the texture.
-fn under_cursor(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
+fn under_cursor(ui: &mut egui::Ui, cx: &InfoContext) {
     widgets::section(ui, texts::UNDER_CURSOR);
     let Some((x, y)) = cx.hover else {
         for k in [
             texts::FIELD_POSITION,
-            texts::FIELD_PIECE,
             texts::FIELD_MATERIAL,
             texts::FIELD_COLOR,
             texts::FIELD_LAYERS_HERE,
@@ -86,18 +85,6 @@ fn under_cursor(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
     };
     widgets::prop(ui, texts::FIELD_POSITION, mono(format!("{x}, {y}")));
     let piece = cx.pieces.and_then(|p| p.piece_at(x, y));
-    widgets::prop(
-        ui,
-        texts::FIELD_PIECE,
-        match (cx.pieces, piece) {
-            (_, Some(id)) => match piece_name(prof, id) {
-                Some(name) => RichText::new(name),
-                None => RichText::new(texts::UNNAMED_PIECE).color(theme::TEXT_WEAK),
-            },
-            (Some(_), None) => RichText::new(texts::OUTSIDE_PIECES).color(theme::TEXT_WEAK),
-            (None, None) => dash(),
-        },
-    );
     widgets::prop(
         ui,
         texts::FIELD_MATERIAL,
