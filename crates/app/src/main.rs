@@ -852,7 +852,26 @@ impl EditorApp {
         }
     }
 
-    fn set_visibility(&mut self, ctx: &egui::Context, visible: Vec<bool>) {
+    /// The template's mesh layer: shown as the "Lignes" overlay, over everything, never in the
+    /// texture.
+    fn wire_layer(&self) -> Option<usize> {
+        self.project
+            .as_ref()?
+            .layers()
+            .iter()
+            .position(|l| l.has_pixels && lmueditor_core::compose::is_wire(l))
+    }
+
+    fn set_visibility(&mut self, ctx: &egui::Context, mut visible: Vec<bool>) {
+        // The mesh asked in the texture (a saved choice) goes over everything instead.
+        if let Some(w) = self.wire_layer()
+            && let Some(v) = visible.get_mut(w)
+        {
+            if *v {
+                self.viewer.shown.wire = true;
+            }
+            *v = false;
+        }
         let (Some(p), Some(c)) = (&self.project, &self.composite) else {
             return;
         };
@@ -2058,10 +2077,18 @@ impl EditorApp {
                 }
                 (_, Some(p), Some(c)) => {
                     let prof = self.profile.as_ref().map(|lp| &lp.profile);
-                    let visible = c.read().map(|c| c.visible.clone()).unwrap_or_default();
+                    let mut visible = c.read().map(|c| c.visible.clone()).unwrap_or_default();
+                    // The mesh layer's eye is the "Lignes" overlay.
+                    let wire = self.wire_layer();
+                    if let Some(v) = wire.and_then(|w| visible.get_mut(w)) {
+                        *v = self.viewer.shown.wire;
+                    }
                     if let LayerAction::SetVisible(v) =
                         self.layers.ui(ui, p.layers(), &visible, prof)
                     {
+                        if let Some(on) = wire.and_then(|w| v.get(w)) {
+                            self.viewer.shown.wire = *on;
+                        }
                         let ctx = ui.ctx().clone();
                         self.set_visibility(&ctx, v);
                     }
@@ -2769,6 +2796,38 @@ mod tests {
             text_at.1 + 300,
         ]);
         shot(&mut h, "edit_text");
+        // The mesh over everything, never in the texture: W, or the mesh layer's eye.
+        let before = px(&h, away.0, away.1);
+        h.key_press(egui::Key::W);
+        h.run_steps(3);
+        assert!(h.state().viewer.shown.wire);
+        shot(&mut h, "edit_wire");
+        let wire = h.state().wire_layer().expect("a mesh layer");
+        let mut v = h
+            .state()
+            .composite
+            .as_ref()
+            .unwrap()
+            .read()
+            .unwrap()
+            .visible
+            .clone();
+        v[wire] = true;
+        h.state_mut().viewer.shown.wire = false;
+        h.state_mut().set_visibility(&ctx, v);
+        assert!(h.state().viewer.shown.wire);
+        assert!(
+            !h.state()
+                .composite
+                .as_ref()
+                .unwrap()
+                .read()
+                .unwrap()
+                .visible[wire]
+        );
+        assert_eq!(px(&h, away.0, away.1), before);
+        h.key_press(egui::Key::W);
+        h.run_steps(2);
         h.key_press(egui::Key::ArrowRight);
         h.run_steps(2);
         let moved =

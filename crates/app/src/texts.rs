@@ -20,7 +20,8 @@ pub const OVERLAY_WIRE: &str = "Lignes";
 pub const OVERLAY_MATERIALS: &str = "Matières";
 pub const OVERLAY_OUTLINES: &str = "Contours";
 pub const OVERLAY_PINS: &str = "Épingles";
-pub const TIP_WIRE: &str = "Lignes du maillage de la voiture (W)";
+pub const TIP_WIRE: &str =
+    "Lignes du maillage par-dessus tout, pour dessiner en les suivant ; jamais dans la livrée (W)";
 pub const TIP_MATERIALS: &str = "Matières : carbone en rouge, autre en vert, sticker en bleu (M)";
 pub const TIP_OUTLINES: &str = "Contours des pièces (P)";
 pub const TIP_PINS: &str = "Épingles (E)";

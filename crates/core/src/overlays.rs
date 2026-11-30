@@ -30,6 +30,11 @@ pub const OUTLINE: [u8; 4] = [90, 205, 255, 230];
 
 /// The wireframe layer as lines on a transparent background (it is a "screen" layer: black
 /// means nothing, so brightness becomes opacity).
+/// Colour of the mesh lines on screen: seen on black, white and the usual livery colours.
+pub const WIRE_COLOR: [u8; 3] = [0, 224, 255];
+
+/// The template's mesh lines as an overlay, in [`WIRE_COLOR`] (the line's brightness becomes
+/// its opacity). It is drawn over everything on screen and never goes into the texture.
 pub fn wire(cache: &LayerCache, size: u32) -> Result<Option<Pyramid>, PsdError> {
     let Some(l) = cache.layers.iter().find(|l| l.has_pixels && is_wire(l)) else {
         return Ok(None);
@@ -55,9 +60,7 @@ pub fn wire(cache: &LayerCache, size: u32) -> Result<Option<Pyramid>, PsdError> 
             let a = (s[0].max(s[1]).max(s[2]) as u32 * s[3] as u32 / 255) as u8;
             if a > 0 {
                 let d = &mut row[x * 4..x * 4 + 4];
-                for c in 0..3 {
-                    d[c] = (s[c] as u32 * 255 / a.max(1) as u32).min(255) as u8;
-                }
+                d[..3].copy_from_slice(&WIRE_COLOR);
                 d[3] = a;
             }
         }
