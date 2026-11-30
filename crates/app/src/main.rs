@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat;
+mod chat_panel;
 mod commands;
 mod editing;
 mod home;
@@ -160,6 +162,8 @@ enum SideTab {
     #[default]
     Layers,
     Pins,
+    /// The conversation with Claude.
+    Claude,
 }
 
 #[derive(Default)]
@@ -197,6 +201,8 @@ struct EditorApp {
     split_replies: Vec<lmueditor_mcp::Reply>,
     /// Cut the base image into layers once it is shown (a livery imported from the game).
     split_pending: bool,
+    /// The conversation with Claude (Claude Code) about what is open.
+    chat: chat::Chat,
     /// Fonts offered for text layers.
     fonts: Vec<(&'static str, &'static str)>,
     tab: SideTab,
@@ -566,6 +572,7 @@ impl EditorApp {
         self.livery_loading = None;
         self.livery_pending = None;
         self.split_pending = false;
+        self.chat.close();
         self.viewer = Default::default();
         self.layers = Default::default();
         self.browser_open = false;
@@ -2459,6 +2466,7 @@ impl EditorApp {
             texts::TAB_PINS,
             pin_count.filter(|n| *n > 0),
         ));
+        tabs.push((SideTab::Claude, theme::icon::CHAT, texts::TAB_CLAUDE, None));
         ui.columns(tabs.len(), |cols| {
             for (col, (tab, icon, label, count)) in cols.iter_mut().zip(tabs) {
                 if widgets::tab(col, icon, label, count, self.tab == tab) {
@@ -2467,6 +2475,11 @@ impl EditorApp {
             }
         });
         let mut livery_action = livery_panel::LiveryAction::None;
+        let mut chat_action = chat_panel::ChatAction::None;
+        let chat_unavailable = match &self.mcp_status {
+            Some(Err(e)) => Some(texts::chat_unavailable(e)),
+            _ => None,
+        };
         widgets::separator(ui);
         egui::Frame::new()
             .inner_margin(Margin::same(10))
@@ -2496,6 +2509,9 @@ impl EditorApp {
                             self.split_job.is_some(),
                         );
                     }
+                }
+                (SideTab::Claude, _, _) => {
+                    chat_action = chat_panel::ui(ui, &mut self.chat, chat_unavailable.as_deref());
                 }
                 (SideTab::Pins, Some(_), _) if self.pins.is_some() => {
                     let prof = self.profile.as_ref().map(|lp| &lp.profile);
@@ -2534,6 +2550,12 @@ impl EditorApp {
             });
         let ctx = ui.ctx().clone();
         self.handle_livery_action(&ctx, livery_action);
+        match chat_action {
+            chat_panel::ChatAction::None => {}
+            chat_panel::ChatAction::Send => self.chat.send(&ctx, lmueditor_mcp::port()),
+            chat_panel::ChatAction::Stop => self.chat.stop(),
+            chat_panel::ChatAction::Clear => self.chat.clear(),
+        }
     }
 
     fn handle_browser(&mut self, action: BrowserAction) {
@@ -2775,6 +2797,7 @@ fn title_button(
 
 impl eframe::App for EditorApp {
     fn on_exit(&mut self) {
+        self.chat.close();
         if self.doc.is_some() {
             self.save_doc();
         } else {
@@ -2807,6 +2830,12 @@ impl eframe::App for EditorApp {
         }
         self.poll_export(&ctx);
         self.poll_split(&ctx);
+        // The conversation follows the livery that is open (a template alone: a new one).
+        if self.project.is_some() && self.loading.is_none() {
+            let dir = self.doc.as_ref().map(|d| d.dir.clone());
+            self.chat.open(dir.as_deref());
+        }
+        self.chat.poll(&ctx);
         self.handle_commands(&ctx);
         self.livery_keys(&ctx);
         self.poll_livery(&ctx);

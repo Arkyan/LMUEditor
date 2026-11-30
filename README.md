@@ -29,6 +29,7 @@ duplique, ouvre son dossier ou l'envoie à la corbeille. « Templates » ouvre u
     customskin.tga         la livrée exportée, telle que le jeu la lit
     customskin_region.tga  sa carte des matières
     apercu.png             la vignette de l'accueil
+    discussion.json        la discussion avec Claude (onglet « Claude »)
     sources\               logos, polices, scripts, et l'image de base (base.tga)
 ```
 
@@ -137,6 +138,25 @@ ou la masque.
 | `%APPDATA%\LMUEditor\settings.json` | réglages (dossiers) |
 | `%APPDATA%\LMUEditor\profiles\*.toml` | profils voiture perso (remplacent ceux de `profiles/`) |
 | `<psd>.pins.json` à côté du PSD | épingles (dans `%APPDATA%\LMUEditor\pins` si le PSD est dans le dossier du jeu) |
+
+## Parler à Claude dans l'éditeur
+
+L'onglet « Claude » (panneau de gauche) est une discussion avec Claude sur ce qui est ouvert :
+« mets le toit en noir mat », « regarde mon épingle », « agrandis le logo de la portière »,
+« découpe l'image de base en calques ». Claude agit avec les outils MCP de l'éditeur (ci-dessous)
+et chaque changement s'annule avec `Ctrl+Z`. `Entrée` envoie, `Maj+Entrée` va à la ligne,
+« Arrêter » interrompt la réponse en cours.
+
+Le panneau pilote **Claude Code installé sur le PC** (`claude -p`, en JSON) : c'est l'abonnement
+Claude de l'utilisateur qui sert, sans clé API. Il faut donc Claude Code installé et connecté
+(lancer `claude` une fois dans un terminal). LMUEditor le cherche dans le `PATH`, puis dans
+`%USERPROFILE%\.local\bin` et `%APPDATA%\npm` ; la variable `LMUEDITOR_CLAUDE` donne un autre
+chemin. Claude Code y est lancé sans terminal ni accès aux fichiers, avec les seuls outils de
+l'éditeur (le serveur HTTP `http://127.0.0.1:47821/mcp`, sans rien installer), depuis
+`%LOCALAPPDATA%\LMUEditor\claude`.
+
+Une discussion par livrée : elle est gardée dans son dossier (`discussion.json`) et reprise à la
+réouverture, Claude se souvenant de la conversation. Le bouton `+` en démarre une nouvelle.
 
 ## Brancher Claude (MCP)
 

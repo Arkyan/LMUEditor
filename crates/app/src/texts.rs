@@ -382,6 +382,40 @@ pub fn templates_found(n: usize) -> String {
     format!("{n} templates trouvés")
 }
 
+// --- Claude tab
+pub const TAB_CLAUDE: &str = "Claude";
+pub const CHAT_TITLE: &str = "Discussion avec Claude";
+pub const CHAT_CLEAR: &str = "Nouvelle discussion (Claude oublie celle-ci)";
+pub const CHAT_HINT: &str = "Demande à Claude… (Entrée : envoyer, Maj+Entrée : à la ligne)";
+pub const CHAT_SEND: &str = "Envoyer";
+pub const CHAT_STOP: &str = "Arrêter";
+pub const CHAT_WORKING: &str = "Claude travaille…";
+pub const CHAT_EMPTY: &str = "Claude voit ce qui est ouvert et peut changer la livrée : « mets le toit en noir mat », « regarde mon épingle », « agrandis le logo de la portière au maximum », « découpe l'image de base en calques ». Chaque changement s'annule avec Ctrl+Z.\n\nIl passe par Claude Code installé sur ce PC, avec ton abonnement Claude.";
+pub const CHAT_INTERRUPTED: &str = "Interrompu.";
+pub const CHAT_NO_CLAUDE: &str = "Claude Code est introuvable sur ce PC. Installe-le (claude.com/claude-code), lance « claude » une fois dans un terminal pour te connecter, puis réessaie. Un autre emplacement se donne dans la variable LMUEDITOR_CLAUDE.";
+pub const CHAT_NO_EDITOR: &str = "Claude n'a pas pu joindre les outils de l'éditeur (serveur MCP) : il ne peut pas agir sur la livrée.";
+
+pub fn chat_error(e: &str) -> String {
+    format!("Erreur de Claude : {e}")
+}
+
+pub fn chat_stopped(why: &str) -> String {
+    if why.trim().is_empty() {
+        "Claude Code s'est arrêté. Vérifie qu'il est connecté (lance « claude » dans un terminal)."
+            .to_owned()
+    } else {
+        format!("Claude Code s'est arrêté : {why}")
+    }
+}
+
+pub fn chat_start_error(program: &str, e: &str) -> String {
+    format!("Impossible de lancer Claude Code ({program}) : {e}")
+}
+
+pub fn chat_unavailable(e: &str) -> String {
+    format!("Claude ne peut pas joindre l'éditeur : {e}")
+}
+
 // --- Import from the game
 pub const IMPORT_FROM_GAME: &str = "Importer du jeu";
 pub const IMPORT_FROM_GAME_HINT: &str = "Créer une livrée à partir d'une livrée du dossier UserData\\Liveries du jeu (customskin.tga et sa carte des matières)";

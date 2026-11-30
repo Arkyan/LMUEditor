@@ -96,6 +96,7 @@ pub mod icon {
     pub const REDO: char = '\u{E7A6}';
     pub const EXPORT: char = '\u{EDE1}';
     pub const GAME: char = '\u{E7FC}';
+    pub const CHAT: char = '\u{E8BD}';
     pub const ZONE: char = '\u{E739}';
     pub const ELLIPSE: char = '\u{EA3A}';
     pub const BAND: char = '\u{F16E}';
