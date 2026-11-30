@@ -92,6 +92,10 @@ pub struct LayerArgs {
     /// Name shown in the editor's layer list ("TOTAL left door").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Folder of the layer list it goes in, by name (made if there is none of that name; ""
+    /// takes it out of its folder). Folders group the livery's layers ("Sponsors", "Number").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// Colour of a fill or a text, "#rrggbb".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -653,6 +657,8 @@ impl LmuTools {
             ok_json(json!({
                 "livery": p.document.as_ref().map(|d| d.name.clone()),
                 "layers": p.document.as_ref().map(|d| d.layers.clone()).unwrap_or_default(),
+                // Folders of the list: their layer ids; a hidden one hides its layers.
+                "folders": p.document.as_ref().map(|d| d.folders.clone()).unwrap_or_default(),
             }))
         })
         .await

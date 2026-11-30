@@ -6,6 +6,7 @@ pub mod decompose;
 pub mod edit;
 pub mod export;
 pub mod fit;
+pub mod folders;
 pub mod game;
 pub mod guess;
 pub mod library;

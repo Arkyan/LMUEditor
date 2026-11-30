@@ -63,6 +63,7 @@ pub mod icon {
     pub const CHEVRON_DOWN: char = '\u{E70D}';
     pub const FOLDER: char = '\u{E8B7}';
     pub const FOLDER_OPEN: char = '\u{E838}';
+    pub const NEW_FOLDER: char = '\u{E8F4}';
     pub const IMAGE: char = '\u{E8B9}';
     pub const ADJUST: char = '\u{E9E9}';
     pub const LAYERS: char = '\u{E81E}';

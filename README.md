@@ -110,6 +110,15 @@ l'autre flanc, identique sur une pièce qui fait le tour de la voiture ou qui es
 pare-chocs, capot, toit), comme les logos du côté droit de la livrée BMW du skill. « Sens »
 force l'un ou l'autre ; « Séparer la copie » en fait un calque à part, à retoucher à la main.
 
+**Dossiers** : le bouton à côté de « Ajouter un calque » crée un dossier (le calque sélectionné y
+va) et le nomme aussitôt ; un double-clic le renomme. Un calque glissé sur un dossier y entre,
+glissé entre les calques d'un dossier il en fait partie, glissé ailleurs il en sort ; le clic
+droit sur un calque le range dans un dossier. Un dossier se replie (chevron), se masque (son œil
+masque ses calques, à l'écran comme à l'export), se glisse avec tous ses calques, et se supprime
+par clic droit, avec ou sans ses calques. Un découpage range ses calques dans « Aplats »,
+« Zones » et « Logos et motifs ». Claude range un calque avec le champ `folder` de `add_layer` ou
+`update_layer`. Tout s'annule avec `Ctrl+Z`.
+
 Le calque sélectionné se déplace, se redimensionne (coins) et tourne (poignée du haut, `Maj` par
 pas de 15°) sur la texture ; ses réglages sont dans l'inspecteur à droite, avec les couleurs
 déjà utilisées dans la livrée en un clic. Chaque calque peut écrire une **matière** dans la

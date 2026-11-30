@@ -30,6 +30,7 @@ pub enum Pick {
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Snapshot {
     pub layers: Vec<EditLayer>,
+    pub folders: Vec<lmueditor_core::folders::Folder>,
     pub base: Option<String>,
     pub template: Vec<bool>,
 }
@@ -56,6 +57,10 @@ pub struct Editing {
     committed: Option<Snapshot>,
     /// The layer as it was when a drag of its handles began.
     drag_origin: Option<EditLayer>,
+    /// Folders shown closed in the list (not saved: how the list is looked at).
+    pub closed: std::collections::HashSet<u32>,
+    /// A folder being renamed, and the name typed so far.
+    pub renaming: Option<(u32, String)>,
     /// What the composite holds: the layers, and whether the livery was shown.
     applied: Option<(Vec<EditLayer>, bool)>,
 }
@@ -471,6 +476,7 @@ mod tests {
         let mut e = Editing::default();
         let before = Snapshot {
             layers: Vec::new(),
+            folders: Vec::new(),
             base: Some("sources/base.tga".into()),
             template: vec![true, true],
         };
@@ -478,6 +484,7 @@ mod tests {
         // The base image split into layers: layers added, image removed, in one step.
         let split = Snapshot {
             layers: vec![layer(1, 0.0)],
+            folders: Vec::new(),
             base: None,
             template: vec![true, true],
         };

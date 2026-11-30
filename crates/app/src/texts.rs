@@ -243,6 +243,26 @@ pub const ADD_TEXT: &str = "Texte";
 pub const ADD_TEXT_HINT: &str = "Ajouter du texte";
 pub const NEW_TEXT: &str = "TEXTE";
 pub const BASE_COLOR: &str = "Couleur de base";
+pub const NEW_FOLDER: &str = "Nouveau dossier";
+pub const FOLDER_NAME: &str = "Nom du dossier";
+pub const NEW_FOLDER_HINT: &str =
+    "Nouveau dossier (le calque sélectionné y va ; glisse d'autres calques dessus)";
+pub const DELETE_FOLDER: &str = "Supprimer le dossier (garder ses calques)";
+pub const DELETE_FOLDER_AND_LAYERS: &str = "Supprimer le dossier et ses calques";
+pub const MOVE_TO_FOLDER: &str = "Ranger dans le dossier";
+pub const OUT_OF_FOLDER: &str = "Sortir du dossier";
+pub const FOLDER_FLATS: &str = "Aplats";
+pub const FOLDER_ZONES: &str = "Zones";
+pub const FOLDER_ELEMENTS: &str = "Logos et motifs";
+
+pub fn folder_name(n: u32) -> String {
+    format!("Dossier {n}")
+}
+
+pub fn folder_open(name: &str) -> String {
+    format!("Ouvrir / fermer {name}")
+}
+
 pub const NO_LAYER: &str = "Ajoute un aplat sur une pièce, un logo ou un texte.";
 pub const LAYER_SECTION: &str = "Calque";
 pub const LAYER_NAME: &str = "Nom du calque";

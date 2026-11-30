@@ -30,6 +30,7 @@ use lmueditor_core::compose::{Composite, TopImage, default_visibility};
 use lmueditor_core::decompose::{self, Naming};
 use lmueditor_core::edit::{self, EditLayer, Kind};
 use lmueditor_core::fit;
+use lmueditor_core::folders;
 use lmueditor_core::library::{self, LiveryProject};
 use lmueditor_core::livery::{self, Livery};
 use lmueditor_core::overlays::{self, Overlay};
@@ -131,6 +132,8 @@ struct Doc {
     shown: bool,
     /// The layers as last saved.
     saved_layers: Vec<EditLayer>,
+    /// The folders as last saved.
+    saved_folders: Vec<folders::Folder>,
     edit: editing::Editing,
 }
 
@@ -505,6 +508,7 @@ impl EditorApp {
         self.doc = Some(Doc {
             shown: !project.livery_hidden,
             saved_layers: project.layers.clone(),
+            saved_folders: project.folders.clone(),
             edit: editing::Editing::new(&dir),
             dir,
             project,
@@ -546,6 +550,7 @@ impl EditorApp {
             Ok(()) => {
                 doc.dirty = false;
                 doc.saved_layers = doc.project.layers.clone();
+                doc.saved_folders = doc.project.folders.clone();
                 tracing::info!(dir = %doc.dir.display(), "livery saved");
                 self.info = texts::saved_in(&doc.dir.display().to_string());
             }
@@ -640,7 +645,8 @@ impl EditorApp {
         else {
             return None;
         };
-        let (rasters, uses) = doc.edit.rasters(&doc.project.layers);
+        let drawn = folders::drawn(&doc.project.layers, &doc.project.folders);
+        let (rasters, uses) = doc.edit.rasters(&drawn);
         let frozen = composite.read().ok()?.freeze().with_livery(rasters);
         let base = self.livery.as_ref().and_then(|l| l.materials.clone());
         let cache = project.cache.clone();
@@ -1057,8 +1063,10 @@ impl EditorApp {
         else {
             return;
         };
+        // A hidden folder hides its layers.
+        let drawn = folders::drawn(&doc.project.layers, &doc.project.folders);
         match doc.edit.sync(
-            &doc.project.layers,
+            &drawn,
             doc.shown,
             pieces,
             self.profile.as_ref().map(|p| &p.profile),
@@ -1089,6 +1097,14 @@ impl EditorApp {
                 .and_then(|id| layers.iter().position(|l| l.id == id))
                 .map_or(layers.len(), |i| i + 1)
         };
+        // Above a layer of a folder: in that folder.
+        let folder = doc
+            .edit
+            .selected
+            .filter(|_| !at_bottom)
+            .and_then(|id| folders::folder_of(&doc.project.folders, id))
+            .map(|f| f.id);
+        folders::put(&mut doc.project.folders, layer.id, folder);
         doc.edit.selected = Some(layer.id);
         layers.insert(at, layer);
         doc.dirty = true;
@@ -1319,7 +1335,7 @@ impl EditorApp {
             }
             A::AddFill => self.add_fill(),
             A::AddZone(k) => self.add_zone(k),
-            A::Move(id, to) => {
+            A::Move(id, to, folder) => {
                 if let Some(doc) = &mut self.doc
                     && let Some(from) = doc.project.layers.iter().position(|l| l.id == id)
                 {
@@ -1328,7 +1344,82 @@ impl EditorApp {
                     doc.project
                         .layers
                         .insert(to.min(doc.project.layers.len()), l);
+                    // Dropped among a folder's layers: in that folder; elsewhere: out of any.
+                    folders::put(&mut doc.project.folders, id, folder);
                     doc.edit.selected = Some(id);
+                }
+            }
+            A::NewFolder(layer) => {
+                if let Some(doc) = &mut self.doc {
+                    let id = folders::next_id(&doc.project.folders);
+                    let name = texts::folder_name(id);
+                    doc.project.folders.push(folders::Folder {
+                        id,
+                        name: name.clone(),
+                        visible: true,
+                        layers: Vec::new(),
+                    });
+                    if let Some(l) = layer {
+                        folders::put(&mut doc.project.folders, l, Some(id));
+                    }
+                    // Named at once.
+                    doc.edit.renaming = Some((id, name));
+                    doc.dirty = true;
+                }
+            }
+            A::ToggleFolder(id) => {
+                if let Some(doc) = &mut self.doc
+                    && let Some(f) = doc.project.folders.iter_mut().find(|f| f.id == id)
+                {
+                    f.visible = !f.visible;
+                    doc.dirty = true;
+                }
+            }
+            A::RenameFolder(id, name) => {
+                if let Some(doc) = &mut self.doc
+                    && let Some(f) = doc.project.folders.iter_mut().find(|f| f.id == id)
+                    && !name.is_empty()
+                    && f.name != name
+                {
+                    f.name = name;
+                    doc.dirty = true;
+                }
+            }
+            A::DeleteFolder(id, with_layers) => {
+                if let Some(doc) = &mut self.doc
+                    && let Some(i) = doc.project.folders.iter().position(|f| f.id == id)
+                {
+                    let f = doc.project.folders.remove(i);
+                    if with_layers {
+                        doc.project.layers.retain(|l| !f.layers.contains(&l.id));
+                        if doc.edit.selected.is_some_and(|s| f.layers.contains(&s)) {
+                            doc.edit.selected = None;
+                        }
+                    }
+                    doc.edit.closed.remove(&id);
+                    doc.dirty = true;
+                }
+            }
+            A::MoveFolder(id, to) => {
+                if let Some(doc) = &mut self.doc {
+                    folders::move_folder(&mut doc.project.layers, &doc.project.folders, id, to);
+                    doc.dirty = true;
+                }
+            }
+            A::PutInFolder(id, folder) => {
+                if let Some(doc) = &mut self.doc {
+                    let layers = &mut doc.project.layers;
+                    // Into a folder: just above its layers, so the folder stays where it is.
+                    let top = folder
+                        .and_then(|f| doc.project.folders.iter().find(|x| x.id == f))
+                        .and_then(|f| layers.iter().rposition(|l| f.layers.contains(&l.id)));
+                    if let (Some(top), Some(from)) = (top, layers.iter().position(|l| l.id == id)) {
+                        let l = layers.remove(from);
+                        let at = if from <= top { top } else { top + 1 };
+                        layers.insert(at.min(layers.len()), l);
+                    }
+                    folders::put(&mut doc.project.folders, id, folder);
+                    doc.dirty = true;
                 }
             }
             A::AddImage => self.add_image(),
@@ -1376,6 +1467,9 @@ impl EditorApp {
                     p.y += 24.0;
                 }
                 doc.edit.selected = Some(copy.id);
+                // In the folder of the original.
+                let folder = folders::folder_of(&doc.project.folders, layers[i].id).map(|f| f.id);
+                folders::put(&mut doc.project.folders, copy.id, folder);
                 layers.insert(i + 1, copy);
             }
             A::Fit => {
@@ -1587,6 +1681,7 @@ impl EditorApp {
         let template = self.composite.as_ref()?.read().ok()?.visible.clone();
         Some(editing::Snapshot {
             layers: doc.project.layers.clone(),
+            folders: doc.project.folders.clone(),
             base: doc.project.livery.clone(),
             template,
         })
@@ -1613,6 +1708,7 @@ impl EditorApp {
         };
         let Some(s) = target else { return };
         doc.project.layers = s.layers;
+        doc.project.folders = s.folders;
         doc.dirty = true;
         if doc.project.livery != s.base {
             doc.project.livery = s.base.clone();
@@ -1757,6 +1853,30 @@ impl EditorApp {
                 "fidelity": (split.fidelity * 10000.0).round() / 10000.0,
                 "layers": layers.iter().map(|l| serde_json::json!({ "id": l.id, "name": l.name })).collect::<Vec<_>>(),
             });
+            // Put away by kind: the colours, the plain shapes, the logos and marks.
+            for (name, of_kind) in [
+                (
+                    texts::FOLDER_FLATS,
+                    (|k: &Kind| matches!(k, Kind::Fill { .. })) as fn(&Kind) -> bool,
+                ),
+                (texts::FOLDER_ZONES, |k: &Kind| matches!(k, Kind::Zone { .. })),
+                (texts::FOLDER_ELEMENTS, |k: &Kind| matches!(k, Kind::Image { .. })),
+            ] {
+                let members: Vec<u32> = layers
+                    .iter()
+                    .filter(|l| of_kind(&l.kind))
+                    .map(|l| l.id)
+                    .collect();
+                if !members.is_empty() {
+                    let id = folders::next_id(&doc.project.folders);
+                    doc.project.folders.push(folders::Folder {
+                        id,
+                        name: name.to_owned(),
+                        visible: true,
+                        layers: members,
+                    });
+                }
+            }
             // Under the livery's own layers: they stay on top of what they were drawn on.
             doc.project.layers.splice(0..0, layers);
             doc.edit.selected = None;
@@ -1814,7 +1934,8 @@ impl EditorApp {
         else {
             return;
         };
-        let (rasters, uses) = doc.edit.rasters(&doc.project.layers);
+        let drawn = folders::drawn(&doc.project.layers, &doc.project.folders);
+        let (rasters, uses) = doc.edit.rasters(&drawn);
         let Ok(c) = composite.read() else { return };
         let frozen = c.freeze().with_livery(rasters);
         drop(c);
@@ -2060,9 +2181,13 @@ impl EditorApp {
                     None => layers.len(),
                 };
                 let out = reply(&layer);
-                doc.edit.selected = Some(layer.id);
+                let id = layer.id;
+                doc.edit.selected = Some(id);
                 layers.insert(at, layer);
                 doc.shown = true;
+                if let Some(name) = &a.folder {
+                    put_in_named_folder(&mut doc.project.folders, id, name);
+                }
                 Ok(out)
             }
             "update_layer" => {
@@ -2076,6 +2201,9 @@ impl EditorApp {
                 commands::apply(&mut layer, &u.fields, &mut target)?;
                 let out = reply(&layer);
                 layers[i] = layer;
+                if let Some(name) = &u.fields.folder {
+                    put_in_named_folder(&mut doc.project.folders, u.id, name);
+                }
                 Ok(out)
             }
             "remove_layer" => {
@@ -2155,6 +2283,7 @@ impl EditorApp {
             name: d.project.name.clone(),
             dir: d.dir.clone(),
             layers: d.project.layers.clone(),
+            folders: d.project.folders.clone(),
         });
         if state.document != document {
             state.document = document;
@@ -2690,7 +2819,7 @@ impl EditorApp {
             .inner_margin(Margin::same(10))
             .show(ui, |ui| match (self.tab, &self.project, &self.composite) {
                 (SideTab::Livery, _, _) => {
-                    if let Some(doc) = &self.doc {
+                    if let Some(doc) = &mut self.doc {
                         let base = self.livery.as_ref().map(|l| {
                             l.path
                                 .file_name()
@@ -2707,6 +2836,9 @@ impl EditorApp {
                         livery_action = livery_panel::ui(
                             ui,
                             &doc.project.layers,
+                            &doc.project.folders,
+                            &mut doc.edit.closed,
+                            &mut doc.edit.renaming,
                             doc.edit.selected,
                             &doc.edit.errors,
                             base.as_deref(),
@@ -2854,6 +2986,30 @@ impl EditorApp {
 }
 
 /// Thin vertical rule between toolbar groups.
+/// Puts a layer in the folder of that name (case aside), made if there is none; "" takes it out
+/// of its folder.
+fn put_in_named_folder(folders: &mut Vec<folders::Folder>, layer: u32, name: &str) {
+    let name = name.trim();
+    if name.is_empty() {
+        folders::put(folders, layer, None);
+        return;
+    }
+    let id = match folders.iter().find(|f| f.name.eq_ignore_ascii_case(name)) {
+        Some(f) => f.id,
+        None => {
+            let id = folders::next_id(folders);
+            folders.push(folders::Folder {
+                id,
+                name: name.to_owned(),
+                visible: true,
+                layers: Vec::new(),
+            });
+            id
+        }
+    };
+    folders::put(folders, layer, Some(id));
+}
+
 fn divider(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(17.0, 22.0), Sense::hover());
     ui.painter().vline(
@@ -3259,11 +3415,15 @@ impl eframe::App for EditorApp {
         self.pin_popup(&ctx);
         // Changes are recorded for undo once over (no button down, no field being typed in).
         let idle = !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
+        // Layers deleted or moved: their folders follow.
+        if let Some(doc) = &mut self.doc {
+            folders::tidy(&mut doc.project.layers, &mut doc.project.folders);
+        }
         if let Some(now) = self.snapshot()
             && let Some(doc) = &mut self.doc
         {
             doc.edit.record(&now, idle);
-            if doc.project.layers != doc.saved_layers {
+            if doc.project.layers != doc.saved_layers || doc.project.folders != doc.saved_folders {
                 doc.dirty = true;
             }
         }
@@ -3977,7 +4137,7 @@ mod tests {
         // Dragged to the bottom of the stack: the logo goes under the band.
         let logo_id = layers(&h).last().unwrap().id;
         h.state_mut()
-            .handle_livery_action(&ctx, livery_panel::LiveryAction::Move(logo_id, 0));
+            .handle_livery_action(&ctx, livery_panel::LiveryAction::Move(logo_id, 0, None));
         h.run_steps(2);
         assert_eq!(layers(&h)[0].id, logo_id);
 
