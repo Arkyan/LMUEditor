@@ -20,7 +20,7 @@ name = "Dessus du splitter avant"
 name = "Côtés du capot, dessus d'ailes avant, dessus du nez"
 notes = [
   "Contient aussi la coque du rétroviseur GAUCHE (x 298-578, y 3156-3464, moitié basse seulement)",
-  "Sa bande avant = lèvre basse sous le splitter (avec les bouts 68 / 90), pas le dessus du splitter (4)",
+  "Sa bande avant = lèvre basse sous le splitter (avec ses deux bouts), pas le dessus du splitter",
   "Plaque numéro avant vers (480-740, 2900-3260)",
 ]
 
@@ -39,7 +39,7 @@ notes = [
 
 [pieces.82]
 name = "Panneau de plaque arrière"
-notes = ["Posé dans le trou de 43 sur la texture"]
+notes = ["Posé dans le trou de la pièce des côtés du capot sur la texture"]
 
 [pieces.9]
 name = "Rétroviseur droit"
@@ -117,11 +117,11 @@ name = "Aile arrière derrière la roue (Goodyear)"
 
 [pieces.111]
 name = "Dérive d'aileron gauche"
-notes = ["Dérives 111 / 115 non symétriques sur la texture : deux pièces séparées"]
+notes = ["Les deux dérives ne sont pas symétriques sur la texture : deux pièces séparées"]
 
 [pieces.115]
 name = "Dérive d'aileron droite"
-notes = ["Dérives 111 / 115 non symétriques sur la texture : deux pièces séparées"]
+notes = ["Les deux dérives ne sont pas symétriques sur la texture : deux pièces séparées"]
 
 [pieces.13]
 name = "Volet bas d'angle arrière (carbone)"

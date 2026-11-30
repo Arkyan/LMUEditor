@@ -12,7 +12,7 @@ axis2 = 5318              # vérification : doit égaler la valeur calculée
 name = "Nez, pare-chocs avant, dessus d'aileron, aile avant droite"
 notes = [
   "Une seule pièce : dessus d'aileron arrière (x < 290, carbone), nez et pare-chocs (x 290-760), coins de pare-chocs et aile avant DROITE (x 260-740, y 880-1760)",
-  "Fait le tour du nez : côté droit = même image (pas de rotation 180°), comme les Goodyear 103/104",
+  "Fait le tour du nez : côté droit = même image (pas de rotation 180°), comme les stickers Goodyear du template (calques 103 / 104)",
   "« Rectangle 6 » (calque 67) est dessiné par-dessus le panneau d'aile droit (x 307-615, y 930-1576) : l'exclure pour le peindre",
   "Coins de pare-chocs : le winglet de la prise d'air cache tout ce qui y est posé (vue de côté)",
 ]
@@ -21,7 +21,7 @@ notes = [
 name = "Dessus d'aile avant gauche"
 notes = [
   "Cadre en U avec un trou au milieu : un logo centré dedans est invisible",
-  "Son reflet tombe dans une partie de 38 (aile avant droite), pas dans une pièce à part",
+  "Son reflet tombe dans l'aile avant droite, qui fait partie de la grande pièce du nez : pas une paire",
 ]
 
 [pieces.109]
@@ -33,16 +33,16 @@ name = "Aile avant gauche, derrière la roue"
 notes = [
   "Stockée dans la moitié HAUTE de la texture ; se lit normalement en rot 0 (+x = arrière, +y = bas)",
   "Seule la zone x ≈ 1100-1290 est visible de côté",
-  "Côté droit = 31 + une partie de 38 : pas une paire calculée",
+  "Côté droit = le panneau d'aile droite derrière la roue + une partie de la grande pièce du nez",
 ]
 
 [pieces.41]
 name = "Bande d'aile avant gauche devant la portière"
-notes = ["Avec 51 = aile avant gauche (moitié haute de la texture)"]
+notes = ["Forme l'aile avant gauche avec le panneau derrière la roue (moitié haute de la texture)"]
 
 [pieces.31]
 name = "Aile avant droite, derrière la roue"
-notes = ["Miroir de 51 (déclaré dans le profil)"]
+notes = ["Symétrique du panneau gauche derrière la roue (déclarée dans le profil)"]
 
 [pieces.78]
 name = "Capot"
@@ -94,13 +94,13 @@ name = "Toit + flanc gauche"
 notes = [
   "Le toit (x 1846-2833, centré sur l'axe) fait partie de cette pièce : le séparer avant de peindre le flanc",
   "Portière x 1385-2310, custode x 2310-3460",
-  "Côté droit = 59 : copie tournée de 180°",
+  "Côté droit = flanc droit : copie tournée de 180°",
   "Custode : l'aile arrière n'est pas où on croit (épaule y 3150-3255, flanc y 3255-3465) ; juger depuis un 3/4 arrière",
 ]
 
 [pieces.59]
 name = "Flanc droit"
-notes = ["Miroir de 84 (copie tournée de 180°)"]
+notes = ["Miroir du flanc gauche (copie tournée de 180°)"]
 
 [pieces.122]
 name = "Bas de caisse gauche"
@@ -150,21 +150,21 @@ notes = [
 [pieces.80]
 name = "Dérive d'aileron droite, face extérieure"
 notes = [
-  "Extérieur = 80 / 93, intérieur en carbone = 86 / 90",
+  "Face extérieure : celle qu'on voit de côté (la face intérieure est une autre pièce, en carbone)",
   "Logo : rot 180 ; « vers la droite » vu sur la voiture = −x",
 ]
 
 [pieces.93]
 name = "Dérive d'aileron gauche, face extérieure"
 notes = [
-  "Extérieur = 80 / 93, intérieur en carbone = 86 / 90",
+  "Face extérieure : celle qu'on voit de côté (la face intérieure est une autre pièce, en carbone)",
   "Logo : rot 0 ; axes de l'image = axes de la vue",
 ]
 
 [pieces.86]
 name = "Dérive d'aileron droite, face intérieure"
 notes = [
-  "Extérieur = 80 / 93, intérieur en carbone = 86 / 90",
+  "Face intérieure : pour un logo visible de côté, prendre la face extérieure",
   "Carbone dans le template, « Shape 68 » dessinée dessus",
   "Invisible de l'extérieur : seulement depuis la vue « Retour »",
 ]
@@ -172,7 +172,7 @@ notes = [
 [pieces.90]
 name = "Dérive d'aileron gauche, face intérieure"
 notes = [
-  "Extérieur = 80 / 93, intérieur en carbone = 86 / 90",
+  "Face intérieure : pour un logo visible de côté, prendre la face extérieure",
   "Carbone dans le template, « Shape 68 » dessinée dessus",
   "Invisible de l'extérieur : seulement depuis la vue « Retour »",
 ]

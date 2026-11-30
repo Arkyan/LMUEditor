@@ -235,16 +235,27 @@ fn profile_matches_template() {
         .unwrap()
         .unwrap()
         .profile;
-    // Step 5 check: the rear-wing endplates say which face is which.
-    for id in [80, 93, 86, 90] {
+    // The rear-wing endplates say which face they are (by name: numbers are not shown).
+    for (id, face) in [
+        (80, "Face extérieure"),
+        (93, "Face extérieure"),
+        (86, "Face intérieure"),
+        (90, "Face intérieure"),
+    ] {
         let entry = prof.piece(id).unwrap();
         assert!(
-            entry
-                .notes
-                .iter()
-                .any(|n| n.contains("Extérieur = 80 / 93, intérieur en carbone = 86 / 90")),
+            entry.notes.iter().any(|n| n.starts_with(face)),
             "piece {id}"
         );
+    }
+    // No trap refers to a piece by its number alone.
+    for (id, entry) in &prof.pieces {
+        for note in &entry.notes {
+            assert!(
+                !note.contains("Miroir de 8") && !note.contains("= 59") && !note.contains("de 38"),
+                "piece {id}: {note}"
+            );
+        }
     }
     assert_eq!(
         prof.piece(84).unwrap().name.as_deref(),
