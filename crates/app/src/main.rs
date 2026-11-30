@@ -1965,13 +1965,6 @@ impl EditorApp {
                         egui::StrokeKind::Outside,
                     );
                 }
-                let prof = self.profile.as_ref().map(|lp| &lp.profile);
-                if let Some(name) = self
-                    .piece_at(x, y)
-                    .and_then(|id| info_panel::piece_name(prof, id))
-                {
-                    ui.label(RichText::new(name).size(12.0).color(theme::TEXT_WEAK));
-                }
             } else if self.project.is_some() {
                 ui.label(
                     RichText::new(&self.info)
@@ -2577,19 +2570,6 @@ impl eframe::App for EditorApp {
         }
         self.build_overlays(&ctx);
         self.sync_shared();
-
-        // Piece under the cursor: its name next to the pointer.
-        if let (Some((x, y)), Some(p)) = (self.viewer.hover, &self.pieces)
-            && self.hovered_pin.is_none()
-            && self.editing_pin.is_none()
-            && !self.browser_open
-            && !self.settings_window.open
-            && let Some(id) = p.piece_at(x, y)
-            && !ctx.input(|i| i.pointer.any_down())
-            && let Some(at) = ctx.pointer_hover_pos()
-        {
-            info_panel::piece_tooltip(&ctx, at, self.profile.as_ref(), id);
-        }
     }
 }
 

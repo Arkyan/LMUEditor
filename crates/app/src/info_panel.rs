@@ -2,7 +2,7 @@
 //! plus the name shown next to the cursor over a piece.
 //! Pieces are shown by name: their numbers stay internal (Claude and the car sheets use them).
 
-use eframe::egui::{self, Pos2, RichText, Vec2};
+use eframe::egui::{self, RichText, Vec2};
 use lmueditor_core::LayerInfo;
 use lmueditor_core::compose::Composite;
 use lmueditor_core::pieces::{Material, Pieces};
@@ -274,30 +274,6 @@ fn template(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
             prof.map_or(0, |pr| pr.pieces.len()),
         )),
     );
-}
-
-/// Name of the piece under the cursor, next to the pointer (pieces named in the profile only).
-pub fn piece_tooltip(ctx: &egui::Context, at: Pos2, profile: Option<&LoadedProfile>, id: u16) {
-    let Some(name) = piece_name(profile.map(|p| &p.profile), id) else {
-        return;
-    };
-    egui::Area::new(egui::Id::unique("piece-tooltip"))
-        .order(egui::Order::Tooltip)
-        .fixed_pos(at + Vec2::new(18.0, 18.0))
-        .interactable(false)
-        .constrain(true)
-        .show(ctx, |ui| {
-            theme::popup_frame()
-                .corner_radius(theme::RADIUS)
-                .inner_margin(egui::Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    // Never wrapped: the area has no width of its own on its first frame.
-                    ui.add(
-                        egui::Label::new(RichText::new(name).size(12.5))
-                            .wrap_mode(egui::TextWrapMode::Extend),
-                    );
-                });
-        });
 }
 
 fn material_bar(ui: &mut egui::Ui, m: Material, share: f32) {
