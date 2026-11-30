@@ -42,6 +42,38 @@ pub fn put(folders: &mut [Folder], layer: u32, folder: Option<u32>) {
     }
 }
 
+/// Puts a layer in a folder (`None`: out of any) and, into a folder, just above its layers, so
+/// the folder stays where it is in the list.
+pub fn put_and_place(
+    layers: &mut Vec<EditLayer>,
+    folders: &mut [Folder],
+    layer: u32,
+    folder: Option<u32>,
+) {
+    let top = folder
+        .and_then(|f| folders.iter().find(|x| x.id == f))
+        .and_then(|f| layers.iter().rposition(|l| f.layers.contains(&l.id)));
+    if let (Some(top), Some(from)) = (top, layers.iter().position(|l| l.id == layer)) {
+        let l = layers.remove(from);
+        let at = if from <= top { top } else { top + 1 };
+        layers.insert(at.min(layers.len()), l);
+    }
+    put(folders, layer, folder);
+}
+
+/// A folder by its name (case aside) or its id written as a number.
+pub fn find(folders: &[Folder], key: &str) -> Option<u32> {
+    let key = key.trim();
+    folders
+        .iter()
+        .find(|f| f.name.eq_ignore_ascii_case(key))
+        .or_else(|| {
+            let id: u32 = key.parse().ok()?;
+            folders.iter().find(|f| f.id == id)
+        })
+        .map(|f| f.id)
+}
+
 /// Keeps folders and layers in step: layers that no longer exist leave their folder, a layer is
 /// in one folder at most, and the layers of a folder sit together in the list, where its
 /// topmost one is (their order among themselves kept).
@@ -175,5 +207,23 @@ mod tests {
         move_folder(&mut layers, &folders, 1, 0);
         assert_eq!(ids(&layers), [2, 3, 1, 4, 5]);
         assert_eq!(next_id(&folders), 3);
+    }
+
+    #[test]
+    fn a_layer_put_in_a_folder_lands_above_its_layers() {
+        // Bottom to top: 1, 2 (folder 1), 3, 4.
+        let mut layers: Vec<EditLayer> = (1..=4).map(layer).collect();
+        let mut folders = vec![folder(1, &[2])];
+        put_and_place(&mut layers, &mut folders, 4, Some(1));
+        assert_eq!(ids(&layers), [1, 2, 4, 3]);
+        put_and_place(&mut layers, &mut folders, 1, Some(1));
+        assert_eq!(ids(&layers), [2, 4, 1, 3]);
+        assert_eq!(folders[0].layers, [2, 4, 1]);
+        // Out of it: it stays where it is.
+        put_and_place(&mut layers, &mut folders, 4, None);
+        assert_eq!(ids(&layers), [2, 4, 1, 3]);
+        assert_eq!(find(&folders, "F1"), Some(1));
+        assert_eq!(find(&folders, "1"), Some(1));
+        assert_eq!(find(&folders, "nope"), None);
     }
 }

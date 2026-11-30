@@ -125,8 +125,9 @@ glissé entre les calques d'un dossier il en fait partie, glissé ailleurs il en
 droit sur un calque le range dans un dossier. Un dossier se replie (chevron), se masque (son œil
 masque ses calques, à l'écran comme à l'export), se glisse avec tous ses calques, et se supprime
 par clic droit, avec ou sans ses calques. Un découpage range ses calques dans « Aplats »,
-« Zones » et « Logos et motifs ». Claude range un calque avec le champ `folder` de `add_layer` ou
-`update_layer`. Tout s'annule avec `Ctrl+Z`.
+« Zones » et « Logos et motifs ». Claude crée, renomme, masque, déplace et supprime des dossiers
+et y range des calques avec l'outil `folder` (ou le champ `folder` de `add_layer` et
+`update_layer`). Tout s'annule avec `Ctrl+Z`.
 
 Le calque sélectionné se déplace, se redimensionne (coins) et tourne (poignée du haut, `Maj` par
 pas de 15°) sur la texture ; ses réglages sont dans l'inspecteur à droite, avec les couleurs
@@ -233,7 +234,7 @@ y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
 `add_layer` (aplat, partie de pièce, zone, bande, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Calques » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Calques » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.

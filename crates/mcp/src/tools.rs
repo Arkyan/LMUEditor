@@ -42,7 +42,8 @@ copies a layer on the other side of the car (left door -> right door) and keeps 
 template's stickers stay on top, as in the game; set_template_layers hides one the livery should \
 not have (find it with list_layers or probe). To remove the template's carbon somewhere, add a \
 zone (or a fill of the piece) with material \"paint\" and material_only true: a carbon eraser that \
-draws nothing; render_region with the materials overlay shows the result at once. Check the result with render_region, then \
+draws nothing; render_region with the materials overlay shows the result at once. Keep a long \
+layer list tidy with folders (the folder tool, or the folder field of add_layer). Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
 // ---------------------------------------------------------------- arguments
@@ -209,6 +210,31 @@ pub struct UpdateLayerArgs {
     pub id: u32,
     #[serde(flatten)]
     pub fields: LayerArgs,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FolderArgs {
+    /// "create" (a folder named `name`, with `layers` in it), "rename" (`folder` to `name`),
+    /// "show" / "hide" (a hidden folder hides its layers on screen and in the export), "delete"
+    /// (`with_layers`: its layers too; else they stay, out of any folder), "put" (`layers` into
+    /// `folder`; folder "" takes them out of theirs) or "move" (the folder's layers, together,
+    /// just above the layer `above`; without it, to the top of the list).
+    pub action: String,
+    /// The folder, by name (or its id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// create, rename: its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// create, put: ids of livery layers (list_livery_layers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Vec<u32>>,
+    /// delete: its layers too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with_layers: Option<bool>,
+    /// move: the layer the folder goes just above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -714,6 +740,17 @@ impl LmuTools {
     ) -> Result<CallToolResult, McpError> {
         let forward = serde_json::to_value(&args).unwrap_or_default();
         self.command("set_template_layers", forward).await
+    }
+
+    #[tool(
+        description = "Folders of the livery's layer list, to keep a long list tidy (\"Sponsors\", \"Number\", \"Stripes\"): create one (with layers in it), rename, show or hide (a hidden folder hides its layers on screen and in the export), delete (with or without its layers), put layers in a folder or take them out, move a folder with all its layers. A folder's layers stay together in the list. Returns the folders. The user can undo it (Ctrl+Z)."
+    )]
+    async fn folder(
+        &self,
+        Parameters(args): Parameters<FolderArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("folder", forward).await
     }
 
     #[tool(description = "Removes a livery layer (the user can undo it).")]

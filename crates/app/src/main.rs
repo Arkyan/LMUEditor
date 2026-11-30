@@ -1468,17 +1468,12 @@ impl EditorApp {
             }
             A::PutInFolder(id, folder) => {
                 if let Some(doc) = &mut self.doc {
-                    let layers = &mut doc.project.layers;
-                    // Into a folder: just above its layers, so the folder stays where it is.
-                    let top = folder
-                        .and_then(|f| doc.project.folders.iter().find(|x| x.id == f))
-                        .and_then(|f| layers.iter().rposition(|l| f.layers.contains(&l.id)));
-                    if let (Some(top), Some(from)) = (top, layers.iter().position(|l| l.id == id)) {
-                        let l = layers.remove(from);
-                        let at = if from <= top { top } else { top + 1 };
-                        layers.insert(at.min(layers.len()), l);
-                    }
-                    folders::put(&mut doc.project.folders, id, folder);
+                    folders::put_and_place(
+                        &mut doc.project.layers,
+                        &mut doc.project.folders,
+                        id,
+                        folder,
+                    );
                     doc.dirty = true;
                 }
             }
@@ -2266,6 +2261,12 @@ impl EditorApp {
                 }
                 Ok(out)
             }
+            "folder" => {
+                let f: lmueditor_mcp::FolderArgs =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                folder_command(&f, layers, &mut doc.project.folders)?;
+                Ok(serde_json::json!({ "folders": doc.project.folders }))
+            }
             "remove_layer" => {
                 let r: lmueditor_mcp::LayerIdArgs =
                     serde_json::from_value(args).map_err(|e| e.to_string())?;
@@ -3046,6 +3047,114 @@ impl EditorApp {
 }
 
 /// Thin vertical rule between toolbar groups.
+/// What Claude asks of the folders (the `folder` tool).
+fn folder_command(
+    f: &lmueditor_mcp::FolderArgs,
+    layers: &mut Vec<EditLayer>,
+    all: &mut Vec<folders::Folder>,
+) -> Result<(), String> {
+    let known = |layers: &[EditLayer], ids: &[u32]| -> Result<(), String> {
+        match ids.iter().find(|id| !layers.iter().any(|l| l.id == **id)) {
+            Some(id) => Err(format!("no layer {id}")),
+            None => Ok(()),
+        }
+    };
+    let which = |all: &[folders::Folder]| -> Result<u32, String> {
+        let key = f.folder.as_deref().ok_or("folder: which one (its name)")?;
+        folders::find(all, key).ok_or(format!("no folder {key:?}"))
+    };
+    let ids = f.layers.clone().unwrap_or_default();
+    match f.action.as_str() {
+        "create" => {
+            let name = f
+                .name
+                .as_deref()
+                .or(f.folder.as_deref())
+                .unwrap_or("")
+                .trim();
+            if name.is_empty() {
+                return Err("create: its name".into());
+            }
+            known(layers, &ids)?;
+            let id = folders::next_id(all);
+            all.push(folders::Folder {
+                id,
+                name: name.to_owned(),
+                visible: true,
+                layers: Vec::new(),
+            });
+            // Together where the topmost of them is (tidied below).
+            for l in ids {
+                folders::put(all, l, Some(id));
+            }
+        }
+        "rename" => {
+            let id = which(all)?;
+            let name = f.name.as_deref().unwrap_or("").trim();
+            if name.is_empty() {
+                return Err("rename: the new name".into());
+            }
+            if let Some(x) = all.iter_mut().find(|x| x.id == id) {
+                x.name = name.to_owned();
+            }
+        }
+        "show" | "hide" => {
+            let id = which(all)?;
+            if let Some(x) = all.iter_mut().find(|x| x.id == id) {
+                x.visible = f.action == "show";
+            }
+        }
+        "delete" => {
+            let id = which(all)?;
+            if let Some(i) = all.iter().position(|x| x.id == id) {
+                let gone = all.remove(i);
+                if f.with_layers == Some(true) {
+                    layers.retain(|l| !gone.layers.contains(&l.id));
+                }
+            }
+        }
+        "put" => {
+            known(layers, &ids)?;
+            let target = match f.folder.as_deref().map(str::trim) {
+                None | Some("") => None,
+                Some(key) => Some(folders::find(all, key).ok_or(format!("no folder {key:?}"))?),
+            };
+            for l in ids {
+                folders::put_and_place(layers, all, l, target);
+            }
+        }
+        "move" => {
+            let id = which(all)?;
+            let to = match f.above {
+                None => layers.len(),
+                Some(above) => {
+                    let members = &all
+                        .iter()
+                        .find(|x| x.id == id)
+                        .map(|x| x.layers.clone())
+                        .unwrap_or_default();
+                    if members.contains(&above) {
+                        return Err(format!("layer {above} is in that folder"));
+                    }
+                    layers
+                        .iter()
+                        .position(|l| l.id == above)
+                        .ok_or(format!("no layer {above}"))?
+                        + 1
+                }
+            };
+            folders::move_folder(layers, all, id, to);
+        }
+        other => {
+            return Err(format!(
+                "action {other:?}: create, rename, show, hide, delete, put or move"
+            ));
+        }
+    }
+    folders::tidy(layers, all);
+    Ok(())
+}
+
 /// Puts a layer in the folder of that name (case aside), made if there is none; "" takes it out
 /// of its folder.
 fn put_in_named_folder(folders: &mut Vec<folders::Folder>, layer: u32, name: &str) {
@@ -4518,5 +4627,99 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn claude_manages_folders() {
+        let layer = |id: u32| EditLayer {
+            id,
+            name: format!("l{id}"),
+            visible: true,
+            opacity: 1.0,
+            kind: Kind::Fill {
+                color: [0, 0, 0],
+                piece: Some(1),
+                area: None,
+            },
+            material: None,
+            mirror: None,
+            material_only: false,
+        };
+        let mut layers: Vec<EditLayer> = (1..=5).map(layer).collect();
+        let mut all = Vec::new();
+        let ask = |json: serde_json::Value,
+                   layers: &mut Vec<EditLayer>,
+                   all: &mut Vec<folders::Folder>| {
+            let f: lmueditor_mcp::FolderArgs = serde_json::from_value(json).unwrap();
+            folder_command(&f, layers, all)
+        };
+        let ids = |layers: &[EditLayer]| layers.iter().map(|l| l.id).collect::<Vec<_>>();
+        // Created with two layers: they gather where the topmost is.
+        ask(
+            serde_json::json!({"action": "create", "name": "Sponsors", "layers": [1, 4]}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert_eq!(all[0].layers, [1, 4]);
+        assert_eq!(ids(&layers), [2, 3, 1, 4, 5]);
+        ask(
+            serde_json::json!({"action": "put", "folder": "sponsors", "layers": [2]}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert_eq!(ids(&layers), [3, 1, 4, 2, 5]);
+        ask(
+            serde_json::json!({"action": "rename", "folder": "Sponsors", "name": "Partenaires"}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        ask(
+            serde_json::json!({"action": "hide", "folder": "Partenaires"}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert!(!all[0].visible);
+        // Moved to the bottom, above nothing: then to the top.
+        ask(
+            serde_json::json!({"action": "move", "folder": "Partenaires", "above": 3}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert_eq!(ids(&layers), [3, 1, 4, 2, 5]);
+        ask(
+            serde_json::json!({"action": "move", "folder": "Partenaires"}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert_eq!(ids(&layers), [3, 5, 1, 4, 2]);
+        // Out of it, then the folder deleted with what is left in it.
+        ask(
+            serde_json::json!({"action": "put", "folder": "", "layers": [1]}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        ask(
+            serde_json::json!({"action": "delete", "folder": "Partenaires", "with_layers": true}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert!(all.is_empty());
+        assert_eq!(ids(&layers), [3, 5, 1]);
+        // What cannot be done is said.
+        for bad in [
+            serde_json::json!({"action": "rename", "folder": "Nope", "name": "x"}),
+            serde_json::json!({"action": "create", "name": "X", "layers": [42]}),
+            serde_json::json!({"action": "explode"}),
+        ] {
+            assert!(ask(bad, &mut layers, &mut all).is_err());
+        }
     }
 }

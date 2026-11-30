@@ -82,6 +82,7 @@ async fn tools_over_http_on_the_bmw() {
             "export",
             "fill_piece",
             "fit_layer",
+            "folder",
             "get_project",
             "get_selection",
             "get_view",
