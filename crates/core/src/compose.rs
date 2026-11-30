@@ -376,18 +376,18 @@ impl Composite {
     /// Template stickers a finished livery image leaves out or recolours: shown layers (not
     /// full-size, not guides) whose opaque texels mostly differ from the image. The skill's
     /// scripts exclude such layers; drawn over the image they would come back.
+    /// An image that has most of them missing is a design without its stickers (they go on
+    /// top of it): then none is reported.
     pub fn stickers_missing_from(&self, cache: &LayerCache, image: &RgbaImage) -> Vec<usize> {
         let size = self.size as i32;
-        let mut missing: Vec<usize> = (0..self.visible.len())
+        let checked: Vec<(usize, bool)> = (0..self.visible.len())
             .into_par_iter()
-            .filter(|&i| {
+            .filter_map(|i| {
                 let l = &cache.layers[i];
                 if !self.visible[i] || is_guide(l) || is_full_size(l, self.size) {
-                    return false;
+                    return None;
                 }
-                let Some(img) = self.decoded.get(&i) else {
-                    return false;
-                };
+                let img = self.decoded.get(&i)?;
                 let [x0, y0, ..] = l.bbox;
                 let (mut seen, mut differ) = (0u32, 0u32);
                 for (k, p) in img.pixels.as_chunks::<4>().0.iter().enumerate().step_by(3) {
@@ -407,9 +407,13 @@ impl Composite {
                         differ += 1;
                     }
                 }
-                seen >= 20 && differ * 4 > seen
+                (seen >= 20).then_some((i, differ * 4 > seen))
             })
             .collect();
+        let mut missing: Vec<usize> = checked.iter().filter(|c| c.1).map(|c| c.0).collect();
+        if missing.len() * 2 > checked.len() {
+            return Vec::new();
+        }
         missing.sort_unstable();
         missing
     }

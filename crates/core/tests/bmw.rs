@@ -453,6 +453,13 @@ fn livery_layers_and_export() {
         let livery = Livery::load(&skill, 4096).unwrap();
         c.set_edits(&p.cache, Vec::new(), Some(pieces.clone()))
             .unwrap();
+        // A plain design has none of the stickers: they all stay, to go on top of it.
+        let plain = lmueditor_core::psd::RgbaImage {
+            width: 4096,
+            height: 4096,
+            pixels: [10u8, 200, 30, 255].repeat(4096 * 4096),
+        };
+        assert!(c.stickers_missing_from(&p.cache, &plain).is_empty());
         // The layers its script excluded (and the two it recoloured) are found from the image.
         let missing = c.stickers_missing_from(&p.cache, &livery.image);
         for i in [51, 52, 8, 67, 95, 96, 98, 99, 101, 112, 113, 107, 108] {
