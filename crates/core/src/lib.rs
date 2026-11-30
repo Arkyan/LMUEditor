@@ -3,6 +3,7 @@
 pub mod cache;
 pub mod compose;
 pub mod game;
+pub mod livery;
 pub mod overlays;
 pub mod pieces;
 pub mod pins;

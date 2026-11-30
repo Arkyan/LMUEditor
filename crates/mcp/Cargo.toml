@@ -22,7 +22,7 @@ schemars = "1"
 tracing.workspace = true
 tracing-subscriber.workspace = true
 base64 = "0.23"
-image = { version = "0.25", default-features = false, features = ["png"] }
+image.workspace = true
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
