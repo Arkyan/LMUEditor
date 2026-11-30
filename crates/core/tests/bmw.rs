@@ -381,7 +381,9 @@ fn livery_layers_and_export() {
             kind: Kind::Fill {
                 color: [20, 40, 200],
                 piece: Some(84),
+                area: None,
             },
+            material: None,
         },
         EditLayer {
             id: 2,
@@ -398,7 +400,12 @@ fn livery_layers_and_export() {
                     clip: Clip::Piece(84),
                     sticker: true,
                 },
+                remove_background: false,
+                recolor: None,
+                outline: None,
+                shadow: None,
             },
+            material: None,
         },
     ];
     let mut assets = Assets::new(&dir);
@@ -422,7 +429,10 @@ fn livery_layers_and_export() {
     // livery: outside the pieces, nothing changed.
     for i in (0..4096 * 4096).step_by(97) {
         if pieces.labels[i] == 0 {
-            assert_eq!(c.image.levels[0][i * 4..i * 4 + 4], template[i * 4..i * 4 + 4]);
+            assert_eq!(
+                c.image.levels[0][i * 4..i * 4 + 4],
+                template[i * 4..i * 4 + 4]
+            );
         }
     }
 
@@ -433,7 +443,13 @@ fn livery_layers_and_export() {
         &pieces,
         None,
         &visible,
-        &[false, true],
+        &[
+            None,
+            Some(export::RegionUse {
+                material: lmueditor_core::pieces::Material::Sticker,
+                overrides: false,
+            }),
+        ],
     )
     .unwrap();
     assert_eq!(std::fs::metadata(&skin).unwrap().len(), 50_331_692);
@@ -448,6 +464,47 @@ fn livery_layers_and_export() {
         .find(|&i| pieces.materials[i as usize] == Material::Carbon as u8)
         .unwrap();
     assert_eq!(reg.get_pixel(carbon % 4096, carbon / 4096).0, [255, 0, 0]);
+
+    // A fill of that carbon piece given the paint material: paint wins there, nothing else
+    // changes in the map.
+    let (cx, cy) = (carbon % 4096, carbon / 4096);
+    let carbon_piece = pieces.piece_at(cx, cy).expect("carbon inside a piece");
+    let mut repaint = EditLayer {
+        id: 3,
+        name: "Bas de caisse".into(),
+        visible: true,
+        opacity: 1.0,
+        kind: Kind::Fill {
+            color: [200, 30, 30],
+            piece: Some(carbon_piece),
+            area: None,
+        },
+        material: None,
+    };
+    repaint.set_region_material(Some(Material::Paint));
+    let raster = Arc::new(
+        edit::rasterize(&repaint, &pieces, &mut assets)
+            .unwrap()
+            .unwrap(),
+    );
+    let frozen = c.freeze().with_livery(vec![raster]);
+    let map = export::region_map(
+        &frozen,
+        &p.cache,
+        &pieces,
+        None,
+        &visible,
+        &[repaint.region_use()],
+    )
+    .unwrap();
+    assert_eq!(map[carbon as usize], Material::Paint as u8);
+    let elsewhere = (0..4096u32 * 4096)
+        .find(|&i| {
+            pieces.materials[i as usize] == Material::Carbon as u8
+                && pieces.labels[i as usize] != carbon_piece
+        })
+        .unwrap();
+    assert_eq!(map[elsewhere as usize], Material::Carbon as u8);
 
     // The skill's livery as base image, without layers, the template layers its script
     // excluded hidden: exporting gives it back (its stickers drawn again on themselves change

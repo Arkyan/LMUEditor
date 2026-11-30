@@ -12,7 +12,6 @@ use rayon::prelude::*;
 
 use crate::cache::LayerCache;
 use crate::compose::{Frozen, is_full_size, is_guide};
-use crate::edit::Raster;
 use crate::pieces::{Material, Pieces};
 use crate::psd::PsdError;
 
@@ -186,6 +185,15 @@ pub fn write_tga(path: &Path, size: u32, rgb: &[u8]) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
+/// What a livery layer writes in the region map.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RegionUse {
+    pub material: Material,
+    /// Chosen for the layer: it wins over the template's carbon. Otherwise (a logo's
+    /// sticker) the carbon stays.
+    pub overrides: bool,
+}
+
 /// Colour of a material in the region map.
 pub fn region_color(m: Material) -> [u8; 3] {
     match m {
@@ -218,6 +226,7 @@ fn dilate(mask: &mut [bool], size: usize, r: usize) {
 /// - the base image's own region map when it has one, else the template's materials;
 /// - template stickers the livery hides lose their material (as the skill's `exclude`);
 /// - the livery's logos and lettering (alpha > 60) are sticker;
+/// - a layer given a material (paint over a carbon piece, chrome...) sets it, last;
 /// - from the template, carbon stays carbon (the skill: "carbon always wins").
 pub fn region_map(
     frozen: &Frozen,
@@ -225,7 +234,7 @@ pub fn region_map(
     pieces: &Pieces,
     base_materials: Option<&[u8]>,
     default_visible: &[bool],
-    sticker: &[bool],
+    uses: &[Option<RegionUse>],
 ) -> Result<Vec<u8>, ExportError> {
     let size = frozen.size as usize;
     let mut m = base_materials.unwrap_or(&pieces.materials).to_vec();
@@ -263,39 +272,45 @@ pub fn region_map(
                 .for_each(|(v, _)| *v = Material::Paint as u8);
         }
     }
-    for (r, _) in frozen.edits().iter().zip(sticker).filter(|(_, s)| **s) {
-        let Raster::Pixels {
-            x0,
-            y0,
-            w,
-            h,
-            pixels,
-        } = r.as_ref()
-        else {
-            continue;
-        };
-        for dy in 0..*h as i32 {
-            let y = y0 + dy;
-            if y < 0 || y as usize >= size {
+    // A layer's material where it draws: stickers before the template's carbon (which wins
+    // over them, as in the skill), a material chosen for the layer after it (it wins).
+    let paint = |m: &mut Vec<u8>, explicit: bool| {
+        for (r, u) in frozen.edits().iter().zip(uses) {
+            let Some(RegionUse {
+                material,
+                overrides,
+            }) = u
+            else {
+                continue;
+            };
+            if *overrides != explicit {
                 continue;
             }
-            for dx in 0..*w as i32 {
-                let x = x0 + dx;
-                if x < 0 || x as usize >= size {
-                    continue;
-                }
-                if pixels[(dy as usize * *w as usize + dx as usize) * 4 + 3] > 60 {
-                    m[y as usize * size + x as usize] = Material::Sticker as u8;
-                }
-            }
+            let Some([x0, y0, x1, y1]) = r.bbox(frozen.size) else {
+                continue;
+            };
+            let v = *material as u8;
+            m.par_chunks_mut(size)
+                .enumerate()
+                .skip(y0 as usize)
+                .take((y1 - y0) as usize)
+                .for_each(|(y, row)| {
+                    for x in x0..x1 {
+                        if r.alpha_at(x, y as u32, &pieces.labels, frozen.size) > 60 {
+                            row[x as usize] = v;
+                        }
+                    }
+                });
         }
-    }
+    };
+    paint(&mut m, false);
     if base_materials.is_none() {
         m.par_iter_mut()
             .zip(&pieces.materials)
             .filter(|(_, t)| **t == Material::Carbon as u8)
             .for_each(|(v, _)| *v = Material::Carbon as u8);
     }
+    paint(&mut m, true);
     Ok(m)
 }
 
@@ -307,19 +322,12 @@ pub fn export(
     pieces: &Pieces,
     base_materials: Option<&[u8]>,
     default_visible: &[bool],
-    sticker: &[bool],
+    uses: &[Option<RegionUse>],
 ) -> Result<(PathBuf, PathBuf), ExportError> {
     std::fs::create_dir_all(dir)?;
     let size = frozen.size;
     let rgb = frozen.export_rgb(&cache.layers);
-    let materials = region_map(
-        frozen,
-        cache,
-        pieces,
-        base_materials,
-        default_visible,
-        sticker,
-    )?;
+    let materials = region_map(frozen, cache, pieces, base_materials, default_visible, uses)?;
     let region: Vec<u8> = materials
         .par_iter()
         .flat_map_iter(|&v| region_color(Material::from_u8(v)))

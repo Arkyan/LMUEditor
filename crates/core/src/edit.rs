@@ -1,5 +1,5 @@
-//! Layers the user (or Claude) adds to a livery: a colour fill of a piece, an image (a logo)
-//! or a line of text. They are kept in the livery's project file and drawn over its base
+//! Layers the user (or Claude) adds to a livery: a colour fill of a piece (or of a part of
+//! it), a zone (rectangle, ellipse, band with pinstripes), an image (a logo) or a text. They are kept in the livery's project file and drawn over its base
 //! image, under the template's stickers, as the skill does.
 //!
 //! Coordinates are texture pixels; an image or a text is placed by its centre, rotated
@@ -14,7 +14,7 @@ use ab_glyph::{Font, FontVec, PxScale, ScaleFont};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
-use crate::pieces::Pieces;
+use crate::pieces::{Material, Pieces};
 use crate::pyramid::Rect;
 
 #[derive(Debug, thiserror::Error)]
@@ -64,20 +64,82 @@ pub struct Placement {
     pub sticker: bool,
 }
 
+/// A contour around an image or a text (a sticker's white border, a lettering outline).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Outline {
+    /// Texture pixels.
+    pub width: f32,
+    pub color: [u8; 3],
+}
+
+/// A drop shadow under an image or a text.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Shadow {
+    /// Offset in texture pixels, before the layer's rotation.
+    pub dx: f32,
+    pub dy: f32,
+    pub color: [u8; 3],
+    /// 0 to 1.
+    pub opacity: f32,
+}
+
+/// Shape of a zone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ZoneShape {
+    #[default]
+    Rectangle,
+    Ellipse,
+}
+
+/// Pinstripes along both long sides of a zone (the skill's centre stripe edges).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Edge {
+    pub width: f32,
+    /// Space between the zone and each pinstripe.
+    pub gap: f32,
+    pub color: [u8; 3],
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Kind {
-    /// A plain colour over one piece, or over every piece (`piece: null`: the base colour).
+    /// A plain colour over one piece, or over every piece (`piece: null`: the base colour);
+    /// `area` limits it to a part of the piece (a named part of the car profile).
     Fill {
         color: [u8; 3],
         #[serde(default)]
         piece: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        area: Option<[u32; 4]>,
+    },
+    /// A rectangle or an ellipse of colour, `width` × `height`, placed like an image: a band
+    /// across a piece, a disc for a number... Optional pinstripes along its long sides.
+    Zone {
+        color: [u8; 3],
+        width: f32,
+        height: f32,
+        #[serde(default)]
+        shape: ZoneShape,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        edge: Option<Edge>,
+        place: Placement,
     },
     /// An image file of the livery folder (`sources/logo.png`), `width` texture pixels wide.
     Image {
         file: String,
         width: f32,
         place: Placement,
+        /// Make the plain background around the logo transparent.
+        #[serde(default)]
+        remove_background: bool,
+        /// Draw the whole logo in one colour (keeping its shape).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        recolor: Option<[u8; 3]>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outline: Option<Outline>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow: Option<Shadow>,
     },
     /// A line (or lines) of text. `font` is a file name of the Windows fonts folder
     /// (`ariblk.ttf`) or a font file of the livery folder; `size` is the font size in pixels.
@@ -87,6 +149,10 @@ pub enum Kind {
         size: f32,
         color: [u8; 3],
         place: Placement,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outline: Option<Outline>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        shadow: Option<Shadow>,
     },
 }
 
@@ -101,26 +167,57 @@ pub struct EditLayer {
     pub opacity: f32,
     #[serde(flatten)]
     pub kind: Kind,
+    /// Material it gives the region map where it draws (`None`: the map is left as it is,
+    /// except for images and texts marked sticker).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<Material>,
 }
 
 impl EditLayer {
     pub fn placement(&self) -> Option<&Placement> {
         match &self.kind {
             Kind::Fill { .. } => None,
-            Kind::Image { place, .. } | Kind::Text { place, .. } => Some(place),
+            Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
+                Some(place)
+            }
         }
     }
 
     pub fn placement_mut(&mut self) -> Option<&mut Placement> {
         match &mut self.kind {
             Kind::Fill { .. } => None,
-            Kind::Image { place, .. } | Kind::Text { place, .. } => Some(place),
+            Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
+                Some(place)
+            }
         }
     }
 
-    /// Counted as sticker material in the region map.
-    pub fn is_sticker(&self) -> bool {
-        self.placement().is_some_and(|p| p.sticker)
+    /// Material it writes into the region map, if any.
+    pub fn region_material(&self) -> Option<Material> {
+        self.material.or_else(|| {
+            let sticker = match &self.kind {
+                Kind::Image { place, .. } | Kind::Text { place, .. } => place.sticker,
+                _ => false,
+            };
+            sticker.then_some(Material::Sticker)
+        })
+    }
+
+    /// What it writes in the region map, for the export.
+    pub fn region_use(&self) -> Option<crate::export::RegionUse> {
+        self.region_material()
+            .map(|material| crate::export::RegionUse {
+                material,
+                overrides: self.material.is_some(),
+            })
+    }
+
+    /// Sets the region material: an explicit choice replaces the sticker flag.
+    pub fn set_region_material(&mut self, m: Option<Material>) {
+        self.material = m;
+        if let Some(p) = self.placement_mut() {
+            p.sticker = false;
+        }
     }
 }
 
@@ -201,8 +298,8 @@ pub struct Assets {
     /// The livery folder: relative file names are read there.
     pub dir: PathBuf,
     images: HashMap<PathBuf, (Option<SystemTime>, Arc<image::RgbaImage>)>,
-    /// Images scaled to a size: (file, width, height).
-    scaled: HashMap<(PathBuf, u32, u32), Arc<image::RgbaImage>>,
+    /// Images prepared (background removed, recoloured) and scaled: (file, prep, w, h).
+    scaled: HashMap<(PathBuf, Prep, u32, u32), Arc<image::RgbaImage>>,
     fonts: HashMap<PathBuf, Arc<FontVec>>,
 }
 
@@ -285,13 +382,33 @@ impl Assets {
         Ok(img)
     }
 
-    /// The image scaled to `w` × `h` (Lanczos, as the skill does), cached.
-    fn scaled(&mut self, file: &str, w: u32, h: u32) -> Result<Arc<image::RgbaImage>, EditError> {
+    /// The image prepared and scaled to `w` × `h` (Lanczos, as the skill does), cached.
+    fn scaled(
+        &mut self,
+        file: &str,
+        prep: Prep,
+        w: u32,
+        h: u32,
+    ) -> Result<Arc<image::RgbaImage>, EditError> {
         let src = self.image(file)?;
-        let key = (self.path(file), w, h);
+        let key = (self.path(file), prep, w, h);
         if let Some(img) = self.scaled.get(&key) {
             return Ok(img.clone());
         }
+        let src = if prep == Prep::default() {
+            src
+        } else {
+            let mut img = (*src).clone();
+            if prep.remove_background {
+                remove_background(&mut img);
+            }
+            if let Some(c) = prep.recolor {
+                for p in img.pixels_mut() {
+                    p.0[..3].copy_from_slice(&c);
+                }
+            }
+            Arc::new(img)
+        };
         let img = if src.dimensions() == (w, h) {
             src
         } else {
@@ -327,6 +444,313 @@ impl Assets {
         self.fonts.insert(path, font.clone());
         Ok(font)
     }
+}
+
+/// How an image is prepared before it is scaled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+struct Prep {
+    remove_background: bool,
+    recolor: Option<[u8; 3]>,
+}
+
+/// Makes the plain background around an image transparent: the colour of its border, spread
+/// from the border, with a soft edge. An image already transparent there is left as it is.
+pub fn remove_background(img: &mut image::RgbaImage) {
+    let (w, h) = (img.width() as i32, img.height() as i32);
+    if w < 3 || h < 3 {
+        return;
+    }
+    let border: Vec<[u8; 4]> = (0..w)
+        .flat_map(|x| [(x, 0), (x, h - 1)])
+        .chain((0..h).flat_map(|y| [(0, y), (w - 1, y)]))
+        .map(|(x, y)| img.get_pixel(x as u32, y as u32).0)
+        .collect();
+    if border.iter().filter(|p| p[3] < 128).count() * 2 > border.len() {
+        return;
+    }
+    // Background colour: the median of the opaque border.
+    let mut chans: [Vec<u8>; 3] = Default::default();
+    for p in border.iter().filter(|p| p[3] >= 128) {
+        for c in 0..3 {
+            chans[c].push(p[c]);
+        }
+    }
+    let bg: [f32; 3] = std::array::from_fn(|c| {
+        chans[c].sort_unstable();
+        chans[c][chans[c].len() / 2] as f32
+    });
+    const NEAR: f32 = 48.0;
+    const SOFT: f32 = 110.0;
+    let dist = |p: &[u8; 4]| {
+        ((p[0] as f32 - bg[0]).powi(2)
+            + (p[1] as f32 - bg[1]).powi(2)
+            + (p[2] as f32 - bg[2]).powi(2))
+        .sqrt()
+    };
+    let idx = |x: i32, y: i32| (y * w + x) as usize;
+    let mut bgmask = vec![false; (w * h) as usize];
+    let mut stack: Vec<(i32, i32)> = Vec::new();
+    for x in 0..w {
+        stack.push((x, 0));
+        stack.push((x, h - 1));
+    }
+    for y in 0..h {
+        stack.push((0, y));
+        stack.push((w - 1, y));
+    }
+    while let Some((x, y)) = stack.pop() {
+        if x < 0 || y < 0 || x >= w || y >= h || bgmask[idx(x, y)] {
+            continue;
+        }
+        if dist(&img.get_pixel(x as u32, y as u32).0) > NEAR {
+            continue;
+        }
+        bgmask[idx(x, y)] = true;
+        stack.extend([(x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)]);
+    }
+    // Background gone; the texels around it keep an alpha that follows their colour, so the
+    // logo's anti-aliased edge does not keep a light fringe.
+    for y in 0..h {
+        for x in 0..w {
+            let p = img.get_pixel_mut(x as u32, y as u32);
+            if bgmask[idx(x, y)] {
+                p.0[3] = 0;
+                continue;
+            }
+            let near_bg = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| {
+                let (nx, ny) = (x + dx, y + dy);
+                nx >= 0 && ny >= 0 && nx < w && ny < h && bgmask[idx(nx, ny)]
+            });
+            if near_bg {
+                let d = dist(&p.0);
+                if d < SOFT {
+                    let a = ((d - NEAR) / (SOFT - NEAR)).clamp(0.0, 1.0);
+                    p.0[3] = (p.0[3] as f32 * a).round() as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Squared Euclidean distance to the nearest `inside` texel (Felzenszwalb & Huttenlocher).
+fn distance_field(inside: &[bool], w: usize, h: usize) -> Vec<f32> {
+    // Farther than any texel: a finite value keeps the arithmetic exact enough.
+    let far = (w * w + h * h + 1) as f64;
+    let line = |f: &[f64], d: &mut [f64]| {
+        let n = f.len();
+        let mut v = vec![0usize; n];
+        let mut z = vec![0f64; n + 1];
+        let mut k = 0usize;
+        z[0] = f64::NEG_INFINITY;
+        z[1] = f64::INFINITY;
+        for q in 1..n {
+            let fq = f[q] + (q * q) as f64;
+            let mut s = (fq - (f[v[k]] + (v[k] * v[k]) as f64)) / (2 * q - 2 * v[k]) as f64;
+            while s <= z[k] {
+                k -= 1;
+                s = (fq - (f[v[k]] + (v[k] * v[k]) as f64)) / (2 * q - 2 * v[k]) as f64;
+            }
+            k += 1;
+            v[k] = q;
+            z[k] = s;
+            z[k + 1] = f64::INFINITY;
+        }
+        k = 0;
+        for (q, o) in d.iter_mut().enumerate() {
+            while z[k + 1] < q as f64 {
+                k += 1;
+            }
+            let dq = q as f64 - v[k] as f64;
+            *o = dq * dq + f[v[k]];
+        }
+    };
+    let mut f: Vec<f64> = inside.iter().map(|&v| if v { 0.0 } else { far }).collect();
+    let (mut col, mut tmp) = (vec![0f64; h], vec![0f64; h]);
+    for x in 0..w {
+        for y in 0..h {
+            col[y] = f[y * w + x];
+        }
+        line(&col, &mut tmp);
+        for y in 0..h {
+            f[y * w + x] = tmp[y];
+        }
+    }
+    let (mut row, mut out) = (vec![0f64; w], vec![0f64; w]);
+    for y in 0..h {
+        row.copy_from_slice(&f[y * w..(y + 1) * w]);
+        line(&row, &mut out);
+        f[y * w..(y + 1) * w].copy_from_slice(&out);
+    }
+    f.into_iter().map(|v| v as f32).collect()
+}
+
+/// "over" of two straight-alpha pixels, in floats.
+fn over_f(d: &mut [u8], s: [f32; 4]) {
+    let sa = s[3] / 255.0;
+    if sa <= 0.0 {
+        return;
+    }
+    let da = d[3] as f32 / 255.0;
+    let oa = sa + da * (1.0 - sa);
+    for c in 0..3 {
+        let v = (s[c] * sa + d[c] as f32 * da * (1.0 - sa)) / oa;
+        d[c] = v.round().clamp(0.0, 255.0) as u8;
+    }
+    d[3] = (oa * 255.0).round().clamp(0.0, 255.0) as u8;
+}
+
+/// Adds a contour and a shadow under an image (made larger to hold them). Returns the new
+/// image and how far its centre moved from the original's.
+fn effects(
+    img: image::RgbaImage,
+    outline: Option<Outline>,
+    shadow: Option<Shadow>,
+) -> (image::RgbaImage, f32, f32) {
+    if outline.is_none() && shadow.is_none() {
+        return (img, 0.0, 0.0);
+    }
+    let r = outline.map_or(0.0, |o| o.width.clamp(0.0, 200.0));
+    let pad_o = r.ceil() as i64 + 1;
+    let (sdx, sdy) = shadow.map_or((0.0, 0.0), |s| {
+        (s.dx.clamp(-400.0, 400.0), s.dy.clamp(-400.0, 400.0))
+    });
+    let (pl, pr) = (
+        pad_o + (-sdx).max(0.0).ceil() as i64,
+        pad_o + sdx.max(0.0).ceil() as i64,
+    );
+    let (pt, pb) = (
+        pad_o + (-sdy).max(0.0).ceil() as i64,
+        pad_o + sdy.max(0.0).ceil() as i64,
+    );
+    let (w, h) = (img.width() as i64, img.height() as i64);
+    let (nw, nh) = ((w + pl + pr) as usize, (h + pt + pb) as usize);
+    // The image (with its contour) on the larger canvas.
+    let mut base = vec![0u8; nw * nh * 4];
+    for y in 0..h {
+        for x in 0..w {
+            let s = img.get_pixel(x as u32, y as u32).0;
+            let o = (((y + pt) as usize) * nw + (x + pl) as usize) * 4;
+            base[o..o + 4].copy_from_slice(&s);
+        }
+    }
+    let mut shaped = vec![0u8; nw * nh * 4];
+    if let Some(o) = outline.filter(|o| o.width > 0.0) {
+        let inside: Vec<bool> = base
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[3] >= 128)
+            .collect();
+        let d2 = distance_field(&inside, nw, nh);
+        for (i, px) in shaped.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let cov = (r + 0.5 - d2[i].sqrt()).clamp(0.0, 1.0);
+            if cov > 0.0 {
+                px[..3].copy_from_slice(&o.color);
+                px[3] = (cov * 255.0).round() as u8;
+            }
+        }
+    }
+    for (d, s) in shaped
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(base.as_chunks::<4>().0)
+    {
+        over_f(d, [s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32]);
+    }
+    let mut out = vec![0u8; nw * nh * 4];
+    if let Some(sh) = shadow {
+        let (ox, oy) = (sdx.round() as i64, sdy.round() as i64);
+        let k = sh.opacity.clamp(0.0, 1.0);
+        for y in 0..nh as i64 {
+            for x in 0..nw as i64 {
+                let (sx, sy) = (x - ox, y - oy);
+                if sx < 0 || sy < 0 || sx >= nw as i64 || sy >= nh as i64 {
+                    continue;
+                }
+                let a = shaped[(sy as usize * nw + sx as usize) * 4 + 3] as f32 * k;
+                if a > 0.0 {
+                    let o = (y as usize * nw + x as usize) * 4;
+                    out[o..o + 3].copy_from_slice(&sh.color);
+                    out[o + 3] = a.round() as u8;
+                }
+            }
+        }
+    }
+    for (d, s) in out
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(shaped.as_chunks::<4>().0)
+    {
+        over_f(d, [s[0] as f32, s[1] as f32, s[2] as f32, s[3] as f32]);
+    }
+    let shift_x = (pr - pl) as f32 / 2.0;
+    let shift_y = (pb - pt) as f32 / 2.0;
+    let img = image::RgbaImage::from_raw(nw as u32, nh as u32, out).expect("sized buffer");
+    (img, shift_x, shift_y)
+}
+
+/// A zone drawn upright, `w` × `h` plus its pinstripes, 4 × 4 samples per texel.
+fn render_zone(
+    w: f32,
+    h: f32,
+    shape: ZoneShape,
+    edge: Option<Edge>,
+    color: [u8; 3],
+) -> image::RgbaImage {
+    let extra = edge.map_or(0.0, |e| e.gap.max(0.0) + e.width.max(0.0));
+    let (ow, oh) = (
+        w.max(1.0).ceil() as u32,
+        (h + 2.0 * extra).max(1.0).ceil() as u32,
+    );
+    let (cx, cy) = (ow as f32 / 2.0, oh as f32 / 2.0);
+    let inside = |x: f32, y: f32| -> bool {
+        let (dx, dy) = (x - cx, y - cy);
+        match shape {
+            ZoneShape::Rectangle => dx.abs() <= w / 2.0 && dy.abs() <= h / 2.0,
+            ZoneShape::Ellipse => {
+                let (a, b) = ((w / 2.0).max(0.5), (h / 2.0).max(0.5));
+                (dx / a).powi(2) + (dy / b).powi(2) <= 1.0
+            }
+        }
+    };
+    let on_edge = |x: f32, y: f32| -> bool {
+        let Some(e) = edge else { return false };
+        let dy = (y - cy).abs() - h / 2.0;
+        (x - cx).abs() <= w / 2.0 && dy >= e.gap && dy <= e.gap + e.width
+    };
+    let mut img = image::RgbaImage::new(ow, oh);
+    img.as_mut()
+        .par_chunks_mut(ow as usize * 4)
+        .enumerate()
+        .for_each(|(y, line)| {
+            for x in 0..ow as usize {
+                let (mut fill, mut stripe) = (0u32, 0u32);
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        let (px, py) = (
+                            x as f32 + (sx as f32 + 0.5) / 4.0,
+                            y as f32 + (sy as f32 + 0.5) / 4.0,
+                        );
+                        if inside(px, py) {
+                            fill += 1;
+                        } else if on_edge(px, py) {
+                            stripe += 1;
+                        }
+                    }
+                }
+                let o = &mut line[x * 4..x * 4 + 4];
+                if fill >= stripe && fill > 0 {
+                    o[..3].copy_from_slice(&color);
+                    o[3] = (fill * 255 / 16) as u8;
+                } else if stripe > 0 {
+                    o[..3].copy_from_slice(&edge.map_or(color, |e| e.color));
+                    o[3] = (stripe * 255 / 16) as u8;
+                }
+            }
+        });
+    img
 }
 
 /// Lanczos resize on premultiplied alpha: no dark or light fringe around a logo's edges.
@@ -553,22 +977,59 @@ pub fn rasterize(
     }
     let alpha = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
     Ok(Some(match &layer.kind {
-        Kind::Fill { color, piece } => {
-            let rect = match piece {
+        Kind::Fill { color, piece, area } => {
+            let mut rect = match piece {
                 Some(id) => pieces.piece(*id).ok_or(EditError::NoPiece(*id))?.bbox,
                 None => [0, 0, pieces.size, pieces.size],
             };
+            if let Some(a) = area {
+                rect = [
+                    rect[0].max(a[0]),
+                    rect[1].max(a[1]),
+                    rect[2].min(a[2]),
+                    rect[3].min(a[3]),
+                ];
+                if rect[2] <= rect[0] || rect[3] <= rect[1] {
+                    return Ok(None);
+                }
+            }
             Raster::Fill {
                 rgba: [color[0], color[1], color[2], alpha],
                 rect,
                 piece: *piece,
             }
         }
-        Kind::Image { file, width, place } => {
+        Kind::Zone {
+            color,
+            width,
+            height,
+            shape,
+            edge,
+            place,
+        } => {
+            let img = render_zone(*width, *height, *shape, *edge, *color);
+            let placed = self::place(&img, place.x, place.y, place.rotation);
+            clip(placed, place.clip, layer.opacity, None, pieces)
+        }
+        Kind::Image {
+            file,
+            width,
+            place,
+            remove_background,
+            recolor,
+            outline,
+            shadow,
+        } => {
             let src = assets.image(file)?;
             let (w, h) = image_size(&src, *width);
-            let scaled = assets.scaled(file, w, h)?;
-            let placed = self::place(&scaled, place.x, place.y, place.rotation);
+            let prep = Prep {
+                remove_background: *remove_background,
+                recolor: *recolor,
+            };
+            let scaled = assets.scaled(file, prep, w, h)?;
+            let (img, sx, sy) = effects((*scaled).clone(), *outline, *shadow);
+            let (cx, cy) = shifted(place, sx, sy);
+            let placed = self::place(&img, cx, cy, place.rotation);
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
         Kind::Text {
@@ -577,21 +1038,35 @@ pub fn rasterize(
             size,
             color,
             place,
+            outline,
+            shadow,
         } => {
             let f = assets.font(font)?;
-            let Some(img) = render_text(&f, text, *size) else {
+            let Some(mut img) = render_text(&f, text, *size) else {
                 return Ok(None);
             };
-            let placed = self::place(&img, place.x, place.y, place.rotation);
-            clip(placed, place.clip, layer.opacity, Some(*color), pieces)
+            for p in img.pixels_mut() {
+                p.0[..3].copy_from_slice(color);
+            }
+            let (img, sx, sy) = effects(img, *outline, *shadow);
+            let (cx, cy) = shifted(place, sx, sy);
+            let placed = self::place(&img, cx, cy, place.rotation);
+            clip(placed, place.clip, layer.opacity, None, pieces)
         }
     }))
+}
+
+/// Centre of a layer whose image grew unevenly (a shadow on one side), rotated with it.
+fn shifted(place: &Placement, sx: f32, sy: f32) -> (f32, f32) {
+    let (sin, cos) = place.rotation.to_radians().sin_cos();
+    (place.x + sx * cos - sy * sin, place.y + sx * sin + sy * cos)
 }
 
 /// Size of an image or text layer before rotation (texture pixels), for handles on screen.
 pub fn natural_size(layer: &EditLayer, assets: &mut Assets) -> Option<(f32, f32)> {
     match &layer.kind {
         Kind::Fill { .. } => None,
+        Kind::Zone { width, height, .. } => Some((*width, *height)),
         Kind::Image { file, width, .. } => {
             let img = assets.image(file).ok()?;
             let (w, h) = image_size(&img, *width);
@@ -656,6 +1131,7 @@ mod tests {
             visible: true,
             opacity: 1.0,
             kind,
+            material: None,
         }
     }
 
@@ -666,6 +1142,7 @@ mod tests {
         let l = layer(Kind::Fill {
             color: [200, 10, 20],
             piece: Some(2),
+            area: None,
         });
         let r = rasterize(&l, &p, &mut assets).unwrap().unwrap();
         assert_eq!(r.bbox(16), Some([8, 2, 14, 14]));
@@ -674,6 +1151,7 @@ mod tests {
         let all = layer(Kind::Fill {
             color: [1, 2, 3],
             piece: None,
+            area: None,
         });
         let r = rasterize(&all, &p, &mut assets).unwrap().unwrap();
         assert_eq!(r.alpha_at(5, 5, &p.labels, 16), 255);
@@ -685,6 +1163,7 @@ mod tests {
         let bad = layer(Kind::Fill {
             color: [0; 3],
             piece: Some(9),
+            area: None,
         });
         assert!(matches!(
             rasterize(&bad, &p, &mut assets),
@@ -712,6 +1191,10 @@ mod tests {
             file: "sources/logo.png".into(),
             width: 8.0,
             place,
+            remove_background: false,
+            recolor: None,
+            outline: None,
+            shadow: None,
         });
         // 8 × 4 once scaled, centred on (8, 8).
         let Raster::Pixels {
@@ -773,6 +1256,8 @@ mod tests {
                 clip: Clip::Pieces,
                 sticker: true,
             },
+            outline: None,
+            shadow: None,
         });
         let Raster::Pixels { pixels, .. } = rasterize(&l, &p, &mut assets).unwrap().unwrap() else {
             panic!("pixels expected");
@@ -793,6 +1278,7 @@ mod tests {
             layer(Kind::Fill {
                 color: [1, 2, 3],
                 piece: None,
+                area: None,
             }),
             layer(Kind::Text {
                 text: "RACCOON".into(),
@@ -806,6 +1292,8 @@ mod tests {
                     clip: Clip::Piece(38),
                     sticker: true,
                 },
+                outline: None,
+                shadow: None,
             }),
         ];
         let json = serde_json::to_string(&layers).unwrap();
@@ -818,7 +1306,164 @@ mod tests {
                 "place":{"x":1,"y":2}}"#,
         )
         .unwrap();
-        assert!(l.visible && l.opacity == 1.0 && l.is_sticker());
+        assert!(l.visible && l.opacity == 1.0);
+        assert_eq!(l.region_material(), Some(Material::Sticker));
         assert_eq!(next_id(&[l]), 4);
+    }
+
+    fn place(x: f32, y: f32, clip: Clip) -> Placement {
+        Placement {
+            x,
+            y,
+            rotation: 0.0,
+            clip,
+            sticker: false,
+        }
+    }
+
+    #[test]
+    fn fill_of_a_part_of_a_piece() {
+        let p = pieces();
+        let mut assets = Assets::default();
+        let l = layer(Kind::Fill {
+            color: [9, 9, 9],
+            piece: Some(1),
+            area: Some([4, 0, 16, 6]),
+        });
+        let r = rasterize(&l, &p, &mut assets).unwrap().unwrap();
+        assert_eq!(r.bbox(16), Some([4, 2, 8, 6]));
+        assert_eq!(r.alpha_at(5, 3, &p.labels, 16), 255);
+        assert_eq!(r.alpha_at(3, 3, &p.labels, 16), 0);
+        assert_eq!(r.alpha_at(5, 8, &p.labels, 16), 0);
+        // A part outside the piece: nothing to draw.
+        let none = layer(Kind::Fill {
+            color: [9, 9, 9],
+            piece: Some(1),
+            area: Some([10, 0, 16, 16]),
+        });
+        assert!(rasterize(&none, &p, &mut assets).unwrap().is_none());
+    }
+
+    #[test]
+    fn zones_rectangle_ellipse_and_pinstripes() {
+        let rect = render_zone(8.0, 4.0, ZoneShape::Rectangle, None, [1, 2, 3]);
+        assert_eq!(rect.dimensions(), (8, 4));
+        assert!(rect.pixels().all(|p| p.0 == [1, 2, 3, 255]));
+        let disc = render_zone(8.0, 8.0, ZoneShape::Ellipse, None, [1, 2, 3]);
+        assert_eq!(disc.get_pixel(4, 4).0[3], 255);
+        assert_eq!(disc.get_pixel(0, 0).0[3], 0);
+        // Anti-aliased rim.
+        assert!(disc.pixels().any(|p| p.0[3] > 0 && p.0[3] < 255));
+        // Band 10 x 4 with a gap of 1 and pinstripes of 2: 4 + 2 * 3 = 10 tall.
+        let edge = Edge {
+            width: 2.0,
+            gap: 1.0,
+            color: [200, 0, 0],
+        };
+        let band = render_zone(10.0, 4.0, ZoneShape::Rectangle, Some(edge), [255, 255, 255]);
+        assert_eq!(band.dimensions(), (10, 10));
+        assert_eq!(band.get_pixel(5, 5).0, [255, 255, 255, 255]);
+        assert_eq!(band.get_pixel(5, 2).0[3], 0); // the gap
+        assert_eq!(band.get_pixel(5, 0).0, [200, 0, 0, 255]);
+        assert_eq!(band.get_pixel(5, 9).0, [200, 0, 0, 255]);
+        // As a layer: placed, clipped to its piece, painted as asked.
+        let p = pieces();
+        let mut z = layer(Kind::Zone {
+            color: [0, 0, 0],
+            width: 20.0,
+            height: 2.0,
+            shape: ZoneShape::Rectangle,
+            edge: None,
+            place: place(8.0, 8.0, Clip::Piece(2)),
+        });
+        z.set_region_material(Some(Material::Carbon));
+        assert_eq!(z.region_material(), Some(Material::Carbon));
+        let r = rasterize(&z, &p, &mut Assets::default()).unwrap().unwrap();
+        assert_eq!(r.alpha_at(10, 7, &p.labels, 16), 255);
+        assert_eq!(r.alpha_at(5, 7, &p.labels, 16), 0);
+        assert_eq!(natural_size(&z, &mut Assets::default()), Some((20.0, 2.0)));
+    }
+
+    #[test]
+    fn distances_are_euclidean() {
+        let mut inside = vec![false; 25];
+        inside[12] = true;
+        let d = distance_field(&inside, 5, 5);
+        assert_eq!(d[12], 0.0);
+        assert_eq!(d[13], 1.0);
+        assert_eq!(d[18], 2.0);
+        assert_eq!(d[0], 8.0);
+    }
+
+    #[test]
+    fn outline_shadow_background_and_recolour() {
+        // A 6 x 6 black square on white.
+        let mut logo = image::RgbaImage::from_pixel(10, 10, image::Rgba([255, 255, 255, 255]));
+        for y in 2..8 {
+            for x in 2..8 {
+                logo.put_pixel(x, y, image::Rgba([0, 0, 0, 255]));
+            }
+        }
+        let mut cut = logo.clone();
+        remove_background(&mut cut);
+        assert_eq!(cut.get_pixel(0, 0).0[3], 0);
+        assert_eq!(cut.get_pixel(5, 5).0, [0, 0, 0, 255]);
+        // Already transparent around: left as it is.
+        let mut again = cut.clone();
+        remove_background(&mut again);
+        assert!(again == cut);
+
+        // A white contour of 2: the image grows by 3 each side, centred.
+        let (out, sx, sy) = effects(
+            cut.clone(),
+            Some(Outline {
+                width: 2.0,
+                color: [255, 255, 255],
+            }),
+            None,
+        );
+        assert_eq!(out.dimensions(), (16, 16));
+        assert_eq!((sx, sy), (0.0, 0.0));
+        assert_eq!(out.get_pixel(8, 8).0, [0, 0, 0, 255]);
+        assert_eq!(out.get_pixel(4, 8).0, [255, 255, 255, 255]); // 1 texel off the square
+        assert_eq!(out.get_pixel(1, 8).0[3], 0);
+        // A shadow 4 down and right: the image grows on that side, its centre moves.
+        let (out, sx, sy) = effects(
+            cut.clone(),
+            None,
+            Some(Shadow {
+                dx: 4.0,
+                dy: 4.0,
+                color: [0, 0, 255],
+                opacity: 1.0,
+            }),
+        );
+        assert_eq!(out.dimensions(), (16, 16));
+        assert_eq!((sx, sy), (2.0, 2.0));
+        assert_eq!(out.get_pixel(11, 11).0, [0, 0, 255, 255]);
+        assert_eq!(out.get_pixel(4, 4).0, [0, 0, 0, 255]);
+
+        // Through a layer: background removed and recoloured white.
+        let dir = temp("prep");
+        logo.save(dir.join("sources/logo.png")).unwrap();
+        let p = pieces();
+        let mut assets = Assets::new(&dir);
+        let l = layer(Kind::Image {
+            file: "sources/logo.png".into(),
+            width: 10.0,
+            place: place(8.0, 8.0, Clip::Pieces),
+            remove_background: true,
+            recolor: Some([255, 255, 255]),
+            outline: None,
+            shadow: None,
+        });
+        let r = rasterize(&l, &p, &mut assets).unwrap().unwrap();
+        let Raster::Pixels { pixels, w, .. } = &r else {
+            panic!("pixels expected");
+        };
+        let px = |x: usize, y: usize| &pixels[(y * *w as usize + x) * 4..][..4];
+        assert_eq!(px(5, 5), &[255, 255, 255, 255]); // the square, now white
+        assert_eq!(px(0, 0)[3], 0); // the background, gone (texel (3, 3): inside a piece)
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
