@@ -758,3 +758,46 @@ pub fn open_error(path: &str, err: &PsdError) -> String {
     };
     format!("Impossible d'ouvrir {path} : {why}")
 }
+
+// ------------------------------------------------------------------ drawing tools
+
+pub const TOOL_SELECT: &str = "Sélection";
+pub const TOOL_SELECT_HINT: &str =
+    "Choisir une pièce ou un calque, déplacer la vue, régler un calque avec ses poignées";
+pub const TOOL_PENCIL: &str = "Crayon";
+pub const TOOL_PENCIL_HINT: &str =
+    "Peint des pixels entiers, sans adoucissement : au pixel près (taille 1 = un pixel)";
+pub const TOOL_BRUSH: &str = "Pinceau";
+pub const TOOL_BRUSH_HINT: &str = "Un trait rond aux bords adoucis";
+pub const TOOL_ERASER: &str = "Gomme";
+pub const TOOL_ERASER_HINT: &str = "Efface sur le calque de dessin sélectionné";
+pub const TOOL_BUCKET: &str = "Pot de peinture";
+pub const TOOL_BUCKET_HINT: &str = "Remplit d'un clic la zone cliquée, délimitée par les lignes du maillage (wire), une couleur ou la pièce";
+pub const TOOL_PICKER: &str = "Pipette";
+pub const TOOL_PICKER_HINT: &str =
+    "Prend la couleur d'un pixel de la texture (Alt + clic avec les autres outils)";
+pub const PAINT_COLOR: &str = "Couleur de peinture";
+pub const PAINT_SIZE: &str = "Taille";
+pub const PAINT_SIZE_HINT: &str = "En pixels de texture ; [ et ] pour la changer";
+pub const PAINT_OPACITY: &str = "Opacité";
+pub const PAINT_IN_PIECE: &str = "Rester dans la pièce";
+pub const PAINT_IN_PIECE_HINT: &str = "Le trait ne déborde pas sur les pièces voisines de la texture (elles sont ailleurs sur la voiture)";
+pub const BUCKET_STOP: &str = "Limite";
+pub const BUCKET_INSIDE: &str = "Dans les lignes";
+pub const BUCKET_INSIDE_HINT: &str = "Remplit jusqu'aux lignes du maillage, sans les peindre";
+pub const BUCKET_WITH_LINES: &str = "Lignes comprises";
+pub const BUCKET_WITH_LINES_HINT: &str =
+    "Remplit la zone et peint aussi les lignes du maillage qui l'entourent";
+pub const BUCKET_COLOR: &str = "Même couleur";
+pub const BUCKET_COLOR_HINT: &str = "Remplit les pixels voisins de la couleur cliquée (tolérance)";
+pub const BUCKET_PIECE: &str = "Pièce entière";
+pub const BUCKET_PIECE_HINT: &str = "Remplit toute la pièce cliquée";
+pub const BUCKET_TOLERANCE: &str = "Tolérance";
+pub const BUCKET_NO_WIRE: &str = "Ce template n'a pas de calque de maillage (wire)";
+pub const PAINT_HELP: &str = "Molette : zoom · Espace + glisser ou clic molette : déplacer · Maj + clic : ligne droite · Alt + clic : pipette";
+pub const DRAWING_NAME: &str = "Dessin";
+pub const ERASER_NEEDS_DRAWING: &str =
+    "La gomme efface sur un calque de dessin : sélectionnez-en un dans la liste des calques.";
+pub const BUCKET_OFF_PIECE: &str = "Cliquez sur une pièce de la voiture.";
+pub const PAINT_NEEDS_LIVERY: &str =
+    "Les outils de dessin peignent dans une livrée : ouvrez ou créez-en une depuis l'accueil.";

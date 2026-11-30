@@ -3,7 +3,7 @@
 //! with the reason, so Claude can fix its call.
 
 use lmueditor_core::border::{Band, Edges};
-use lmueditor_core::draw;
+use lmueditor_core::{draw, fill};
 use lmueditor_core::edit::{
     self, Assets, Clip, Edge, EditLayer, Kind, MirrorCopy, Outline, Placement, Shadow, Turn,
     ZoneShape,
@@ -65,6 +65,10 @@ pub struct Target<'a> {
     pub assets: &'a mut Assets,
     pub fonts: &'a [(&'static str, &'static str)],
     pub profile: Option<&'a Profile>,
+    /// The mesh lines' opacity, texel by texel (the bucket stops at them).
+    pub wire: Option<&'a [u8]>,
+    /// The texture as shown (the bucket by colour).
+    pub color_at: Option<&'a dyn Fn(u32, u32) -> [u8; 4]>,
 }
 
 fn check_piece(pieces: &Pieces, piece: u16) -> Result<Option<u16>, String> {
@@ -580,8 +584,21 @@ pub fn new_layer(
     Ok(layer)
 }
 
+/// The bucket's bounds by name.
+pub fn parse_bounds(s: &str, tolerance: u8) -> Result<fill::Bounds, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "lines" | "wire" | "" => Ok(fill::Bounds::Wire { lines: false }),
+        "lines_included" | "wire_lines" => Ok(fill::Bounds::Wire { lines: true }),
+        "color" | "colour" => Ok(fill::Bounds::Color { tolerance }),
+        "piece" => Ok(fill::Bounds::Piece),
+        other => Err(format!(
+            "bounds {other:?}: expected lines, lines_included, color or piece"
+        )),
+    }
+}
+
 /// The draw tool's operations.
-fn draw_ops(a: &DrawArgs) -> Result<Vec<draw::Op>, String> {
+fn draw_ops(a: &DrawArgs, t: &Target) -> Result<Vec<draw::Op>, String> {
     if a.ops.is_empty() || a.ops.len() > 20_000 {
         return Err("ops: 1 to 20000".into());
     }
@@ -648,9 +665,28 @@ fn draw_ops(a: &DrawArgs) -> Result<Vec<draw::Op>, String> {
                         points: o.points.clone(),
                     }
                 }
+                "bucket" | "fill" => {
+                    let [p] = o.points.as_slice() else {
+                        return Err(at("bucket: one point, where to fill from".into()));
+                    };
+                    let bounds =
+                        parse_bounds(o.bounds.as_deref().unwrap_or(""), o.tolerance.unwrap_or(24))
+                            .map_err(at)?;
+                    if matches!(bounds, fill::Bounds::Wire { .. }) && t.wire.is_none() {
+                        return Err(at(
+                            "this template has no mesh lines: bounds piece or color".into()
+                        ));
+                    }
+                    let none = |_: u32, _: u32| [0u8; 4];
+                    let color_at = t.color_at.unwrap_or(&none);
+                    let (x, y) = (p[0].max(0.0) as u32, p[1].max(0.0) as u32);
+                    let (rect, cover) = fill::area(t.pieces, t.wire, color_at, (x, y), bounds)
+                        .ok_or_else(|| at("bucket: not on a piece".into()))?;
+                    draw::Shape::Mask { rect, cover }
+                }
                 other => {
                     return Err(at(format!(
-                        "shape {other:?}: expected pixels, rect, line or polygon"
+                        "shape {other:?}: expected pixels, rect, line, polygon or bucket"
                     )));
                 }
             };
@@ -665,8 +701,21 @@ fn draw_ops(a: &DrawArgs) -> Result<Vec<draw::Op>, String> {
         .collect()
 }
 
+/// The answer when a drawing would have nothing left.
+pub const EMPTY_DRAWING: &str = "the drawing would be empty (remove_layer removes a layer)";
+
+/// Folder of the livery where drawings are kept.
+pub const DRAWINGS: &str = "dessins";
+
+/// A layer painted with the drawing tools: an image of the drawings folder, at 1:1.
+pub fn is_drawing(layer: &EditLayer, assets: &mut Assets) -> bool {
+    matches!(&layer.kind, Kind::Image { file, .. }
+        if file.starts_with(&format!("{}/{DRAWINGS}/", library::SOURCES_DIR)))
+        && canvas_of(layer, assets).is_ok()
+}
+
 /// A drawing layer's canvas: an image layer shown 1:1, unturned, as it is.
-fn canvas_of(layer: &EditLayer, assets: &mut Assets) -> Result<draw::Canvas, String> {
+pub fn canvas_of(layer: &EditLayer, assets: &mut Assets) -> Result<draw::Canvas, String> {
     let not = || {
         format!(
             "layer {} is not a drawing (an image at its own size, not turned, recoloured nor \
@@ -702,7 +751,18 @@ fn canvas_of(layer: &EditLayer, assets: &mut Assets) -> Result<draw::Canvas, Str
 /// Draws on a drawing layer (`layer`) or a new one: the canvas is saved as a new PNG of the
 /// livery's sources (the old one stays for undo) and the layer placed on it 1:1.
 pub fn draw(a: &DrawArgs, layer: Option<&EditLayer>, t: &mut Target) -> Result<EditLayer, String> {
-    let ops = draw_ops(a)?;
+    let ops = draw_ops(a, t)?;
+    draw_on(&ops, layer, a.name.as_deref(), a.piece, t)
+}
+
+/// Draws `ops` on a drawing layer (`layer`) or a new one (named `name`, cut to `piece`).
+pub fn draw_on(
+    ops: &[draw::Op],
+    layer: Option<&EditLayer>,
+    name: Option<&str>,
+    piece: Option<u16>,
+    t: &mut Target,
+) -> Result<EditLayer, String> {
     let mut canvas = match layer {
         Some(l) => canvas_of(l, t.assets)?,
         None => draw::Canvas {
@@ -710,26 +770,26 @@ pub fn draw(a: &DrawArgs, layer: Option<&EditLayer>, t: &mut Target) -> Result<E
             image: image::RgbaImage::new(0, 0),
         },
     };
-    canvas.draw(&ops, t.pieces.size);
+    canvas.draw(ops, t.pieces.size);
     let (w, h) = canvas.image.dimensions();
     if w == 0 || h == 0 {
-        return Err("the drawing would be empty (remove_layer removes a layer)".into());
+        return Err(EMPTY_DRAWING.into());
     }
-    let folder = t.dir.join(library::SOURCES_DIR).join("dessins");
+    let folder = t.dir.join(library::SOURCES_DIR).join(DRAWINGS);
     std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
     let mut n = 1;
-    let name = loop {
-        let name = format!("dessin-{n}.png");
-        if !folder.join(&name).exists() {
-            break name;
+    let png = loop {
+        let png = format!("dessin-{n}.png");
+        if !folder.join(&png).exists() {
+            break png;
         }
         n += 1;
     };
-    canvas
-        .image
-        .save(folder.join(&name))
-        .map_err(|e| e.to_string())?;
-    let file = format!("{}/dessins/{name}", library::SOURCES_DIR);
+    save_png(&canvas.image, &folder.join(&png))?;
+    let file = format!("{}/{DRAWINGS}/{png}", library::SOURCES_DIR);
+    // Read from memory, not decoded again.
+    t.assets
+        .put_image(&file, std::sync::Arc::new(canvas.image.clone()));
     let centre = [
         canvas.origin[0] as f32 + w as f32 / 2.0,
         canvas.origin[1] as f32 + h as f32 / 2.0,
@@ -738,7 +798,7 @@ pub fn draw(a: &DrawArgs, layer: Option<&EditLayer>, t: &mut Target) -> Result<E
         Some(l) => l.clone(),
         None => EditLayer {
             id: 0,
-            name: a.name.clone().unwrap_or_else(|| "Dessin".to_owned()),
+            name: name.map_or_else(|| "Dessin".to_owned(), str::to_owned),
             visible: true,
             opacity: 1.0,
             kind: Kind::Image {
@@ -748,7 +808,7 @@ pub fn draw(a: &DrawArgs, layer: Option<&EditLayer>, t: &mut Target) -> Result<E
                     x: 0.0,
                     y: 0.0,
                     rotation: 0.0,
-                    clip: match a.piece {
+                    clip: match piece {
                         Some(p) => check_piece(t.pieces, p)?.map_or(Clip::Pieces, Clip::Piece),
                         None => Clip::Pieces,
                     },
@@ -778,12 +838,52 @@ pub fn draw(a: &DrawArgs, layer: Option<&EditLayer>, t: &mut Target) -> Result<E
         place.rotation = 0.0;
     }
     if layer.is_some()
-        && let Some(n) = &a.name
+        && let Some(n) = name
     {
-        out.name = n.clone();
+        out.name = n.to_owned();
     }
     edit::rasterize_with_copy(&out, t.pieces, t.profile, t.assets).map_err(|e| e.to_string())?;
     Ok(out)
+}
+
+/// Removes the drawings no layer uses: each stroke saves its drawing anew, the old ones are
+/// kept only for undo while the livery is open.
+pub fn prune_drawings(dir: &std::path::Path, layers: &[EditLayer]) {
+    let used: std::collections::HashSet<&str> = layers
+        .iter()
+        .filter_map(|l| match &l.kind {
+            Kind::Image { file, .. } => Some(file.as_str()),
+            _ => None,
+        })
+        .collect();
+    let Ok(entries) = std::fs::read_dir(dir.join(library::SOURCES_DIR).join(DRAWINGS)) else {
+        return;
+    };
+    for e in entries.flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let file = format!("{}/{DRAWINGS}/{name}", library::SOURCES_DIR);
+        if name.starts_with("dessin-") && name.ends_with(".png") && !used.contains(file.as_str()) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+}
+
+/// A PNG written fast (a drawing is saved at each stroke).
+fn save_png(img: &image::RgbaImage, path: &std::path::Path) -> Result<(), String> {
+    use image::ImageEncoder;
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    image::codecs::png::PngEncoder::new_with_quality(
+        std::io::BufWriter::new(file),
+        image::codecs::png::CompressionType::Fast,
+        image::codecs::png::FilterType::Sub,
+    )
+    .write_image(
+        img.as_raw(),
+        img.width(),
+        img.height(),
+        image::ExtendedColorType::Rgba8,
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

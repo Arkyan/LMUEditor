@@ -10,6 +10,7 @@ mod layer_editor;
 mod layer_names;
 mod layers_panel;
 mod livery_panel;
+mod paint;
 mod pins_panel;
 mod settings_window;
 mod templates_panel;
@@ -246,6 +247,10 @@ struct EditorApp {
     error: Option<String>,
     pixel_zoom: f32,
     frames: FrameStats,
+    /// The drawing tools.
+    paint: paint::Paint,
+    /// The mesh lines' opacity, read once per template (`Some(None)`: it has none).
+    wire_alpha: Option<Option<Arc<Vec<u8>>>>,
 }
 
 /// Frame timing, logged at debug level (`RUST_LOG=LMUEditor=debug`) to check the 60 fps target.
@@ -392,6 +397,7 @@ impl EditorApp {
                     }
                 }
                 self.project = Some(o.project);
+                self.wire_alpha = None;
                 let composite = Arc::new(RwLock::new(o.composite));
                 self.composite = Some(composite.clone());
                 if let (Ok(mut shared), Some(project)) = (self.shared.write(), &self.project) {
@@ -578,8 +584,13 @@ impl EditorApp {
             // Not saved (the error is shown): stay rather than lose the changes.
             return;
         }
+        // The drawings kept for undo go with its history.
+        if let Some(doc) = &self.doc {
+            commands::prune_drawings(&doc.dir, &doc.project.layers);
+        }
         self.doc = None;
         self.project = None;
+        self.wire_alpha = None;
         self.composite = None;
         self.pieces = None;
         self.pieces_error = None;
@@ -1048,6 +1059,21 @@ impl EditorApp {
 
     /// The template's mesh layer: shown as the "Lignes" overlay, over everything, never in the
     /// texture.
+    /// The mesh lines' opacity (read the first time it is asked).
+    fn wire(&mut self) -> Option<Arc<Vec<u8>>> {
+        if self.wire_alpha.is_none() {
+            let (Some(project), Some(pieces)) = (&self.project, &self.pieces) else {
+                return None;
+            };
+            let w = lmueditor_core::overlays::wire_alpha(&project.cache, pieces.size)
+                .ok()
+                .flatten()
+                .map(Arc::new);
+            self.wire_alpha = Some(w);
+        }
+        self.wire_alpha.clone().flatten()
+    }
+
     fn wire_layer(&self) -> Option<usize> {
         self.project
             .as_ref()?
@@ -1084,6 +1110,311 @@ impl EditorApp {
     }
 
     // ------------------------------------------------------------------ livery layers
+
+    // ------------------------------------------------------------------ drawing tools
+
+    /// What the drawing tools did in the view.
+    fn handle_paint(&mut self, ctx: &egui::Context, events: Vec<viewer::PaintEvent>) {
+        use viewer::PaintEvent as E;
+        if events.is_empty() {
+            return;
+        }
+        let mods = ctx.input(|i| i.modifiers);
+        for e in events {
+            match e {
+                E::Down(t) => {
+                    let p = [t.x, t.y];
+                    if self.paint.tool == paint::Tool::Picker || mods.alt {
+                        self.pick_color(p);
+                    } else if self.doc.is_none() {
+                        self.error = Some(texts::PAINT_NEEDS_LIVERY.to_owned());
+                    } else if self.paint.tool == paint::Tool::Bucket {
+                        self.bucket(p);
+                    } else {
+                        self.begin_stroke(p, mods.shift);
+                    }
+                }
+                E::Drag(t) => self.extend_stroke([t.x, t.y]),
+                E::Up(t) => {
+                    self.extend_stroke([t.x, t.y]);
+                    self.end_stroke();
+                }
+            }
+        }
+        self.stroke_preview();
+    }
+
+    fn pick_color(&mut self, p: [f32; 2]) {
+        let Some(c) = &self.composite else { return };
+        if let Some(px) = c
+            .read()
+            .ok()
+            .and_then(|c| c.image.pixel(p[0].max(0.0) as u32, p[1].max(0.0) as u32))
+        {
+            self.paint.color = [px[0], px[1], px[2]];
+        }
+    }
+
+    /// The selected layer, and whether it is a drawing (what the tools paint on).
+    fn drawing_target(&mut self) -> (Option<EditLayer>, Option<EditLayer>) {
+        let Some(doc) = &mut self.doc else {
+            return (None, None);
+        };
+        let selected = doc
+            .edit
+            .selected
+            .and_then(|id| doc.project.layers.iter().find(|l| l.id == id))
+            .cloned();
+        let target = selected
+            .clone()
+            .filter(|l| commands::is_drawing(l, &mut doc.edit.assets));
+        (selected, target)
+    }
+
+    fn begin_stroke(&mut self, p: [f32; 2], shift: bool) {
+        let Some((tip, size, erase)) = self.paint.tip() else {
+            return;
+        };
+        let (selected, target) = self.drawing_target();
+        if erase && target.is_none() {
+            self.error = Some(texts::ERASER_NEEDS_DRAWING.to_owned());
+            return;
+        }
+        let Some(pieces) = &self.pieces else { return };
+        let piece = self
+            .paint
+            .in_piece
+            .then(|| pieces.piece_at(p[0].max(0.0) as u32, p[1].max(0.0) as u32))
+            .flatten();
+        let (clip, layer_opacity) = target
+            .as_ref()
+            .and_then(|l| Some((l.placement()?.clip, l.opacity)))
+            .unwrap_or((edit::Clip::Pieces, 1.0));
+        let clip = match (clip, piece) {
+            (edit::Clip::Pieces, Some(pc)) => edit::Clip::Piece(pc),
+            (c, _) => c,
+        };
+        let mut cover = lmueditor_core::draw::Cover::default();
+        let from = if shift {
+            self.paint.last.unwrap_or(p)
+        } else {
+            p
+        };
+        cover.segment(from, p, size, tip, pieces.size);
+        self.paint.stroke = Some(paint::PaintStroke {
+            target: target.map(|l| l.id),
+            above: selected.map(|l| l.id),
+            cover,
+            last: p,
+            piece,
+            erase,
+            tip,
+            size,
+            clip,
+            layer_opacity,
+        });
+    }
+
+    fn extend_stroke(&mut self, p: [f32; 2]) {
+        let (Some(st), Some(pieces)) = (&mut self.paint.stroke, &self.pieces) else {
+            return;
+        };
+        if st.last != p {
+            st.cover.segment(st.last, p, st.size, st.tip, pieces.size);
+            st.last = p;
+        }
+    }
+
+    /// The stroke goes into its drawing layer.
+    fn end_stroke(&mut self) {
+        let Some(mut st) = self.paint.stroke.take() else {
+            return;
+        };
+        if let (Some(pc), Some(pieces)) = (st.piece, &self.pieces) {
+            let n = pieces.size as i32;
+            st.cover.keep(|x, y| {
+                x >= 0 && y >= 0 && x < n && y < n && pieces.labels[(y * n + x) as usize] == pc
+            });
+        }
+        self.paint.last = Some(st.last);
+        let op = lmueditor_core::draw::Op {
+            shape: st.cover.to_shape(),
+            color: self.paint.color,
+            opacity: if st.erase { 1.0 } else { self.paint.opacity },
+            antialias: false,
+            erase: st.erase,
+        };
+        self.commit_drawing(&[op], st.target);
+    }
+
+    /// Fills the area clicked.
+    fn bucket(&mut self, p: [f32; 2]) {
+        let bounds = self.paint.bucket.bounds(self.paint.tolerance);
+        let wire = match bounds {
+            lmueditor_core::fill::Bounds::Wire { .. } => match self.wire() {
+                Some(w) => Some(w),
+                None => {
+                    self.error = Some(texts::BUCKET_NO_WIRE.to_owned());
+                    return;
+                }
+            },
+            _ => None,
+        };
+        let (Some(pieces), Some(composite)) = (&self.pieces, &self.composite) else {
+            return;
+        };
+        let area = {
+            let shown = composite.read().ok();
+            let color_at = |x: u32, y: u32| {
+                shown
+                    .as_ref()
+                    .and_then(|c| c.image.pixel(x, y))
+                    .unwrap_or_default()
+            };
+            lmueditor_core::fill::area(
+                pieces,
+                wire.as_deref().map(Vec::as_slice),
+                &color_at,
+                (p[0].max(0.0) as u32, p[1].max(0.0) as u32),
+                bounds,
+            )
+        };
+        let Some((rect, cover)) = area else {
+            self.error = Some(texts::BUCKET_OFF_PIECE.to_owned());
+            return;
+        };
+        let (_, target) = self.drawing_target();
+        let op = lmueditor_core::draw::Op {
+            shape: lmueditor_core::draw::Shape::Mask { rect, cover },
+            color: self.paint.color,
+            opacity: self.paint.opacity,
+            antialias: false,
+            erase: false,
+        };
+        self.paint.last = Some(p);
+        self.commit_drawing(&[op], target.map(|l| l.id));
+    }
+
+    /// Draws on the drawing layer `target`, or on a new one above the selected layer.
+    fn commit_drawing(&mut self, ops: &[lmueditor_core::draw::Op], target: Option<u32>) {
+        let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
+            return;
+        };
+        let existing =
+            target.and_then(|id| doc.project.layers.iter().find(|l| l.id == id).cloned());
+        let mut t = commands::Target {
+            dir: &doc.dir,
+            pieces,
+            assets: &mut doc.edit.assets,
+            fonts: &self.fonts,
+            profile: self.profile.as_ref().map(|p| &p.profile),
+            wire: None,
+            color_at: None,
+        };
+        let drawn = commands::draw_on(
+            ops,
+            existing.as_ref(),
+            existing.is_none().then_some(texts::DRAWING_NAME),
+            None,
+            &mut t,
+        );
+        match (drawn, existing) {
+            (Ok(layer), Some(_)) => {
+                if let Some(l) = doc.project.layers.iter_mut().find(|l| l.id == layer.id) {
+                    *l = layer;
+                }
+            }
+            (Ok(layer), None) => self.add_layer(layer, false),
+            // All of it erased: the layer goes.
+            (Err(e), Some(l)) if e == commands::EMPTY_DRAWING => {
+                doc.project.layers.retain(|x| x.id != l.id);
+                doc.edit.selected = None;
+            }
+            (Err(e), None) if e == commands::EMPTY_DRAWING => {}
+            (Err(e), _) => self.error = Some(e),
+        }
+        if let Some(doc) = &mut self.doc {
+            doc.edit.set_preview(None);
+            doc.shown = true;
+        }
+    }
+
+    /// The stroke being painted, on screen before it goes into its layer.
+    fn stroke_preview(&mut self) {
+        let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
+            return;
+        };
+        let Some(st) = &self.paint.stroke else {
+            doc.edit.set_preview(None);
+            return;
+        };
+        let r = st.cover.rect;
+        let (w, h) = ((r[2] - r[0]).max(0) as u32, (r[3] - r[1]).max(0) as u32);
+        if w == 0 || h == 0 {
+            return;
+        }
+        let preview = if !st.erase {
+            let c = self.paint.color;
+            let mut px = Vec::with_capacity(st.cover.data.len() * 4);
+            for v in &st.cover.data {
+                px.extend_from_slice(&[c[0], c[1], c[2], (v * 255.0).round() as u8]);
+            }
+            let raster = edit::placed_raster(
+                (r[0], r[1], w, h, px),
+                st.clip,
+                self.paint.opacity * st.layer_opacity,
+                pieces,
+            );
+            editing::Preview::Over {
+                after: st.target.or(st.above),
+                raster: Arc::new(raster),
+            }
+        } else {
+            let Some(id) = st.target else { return };
+            let Some(layer) = doc.project.layers.iter().find(|l| l.id == id) else {
+                return;
+            };
+            let Ok(mut canvas) = commands::canvas_of(layer, &mut doc.edit.assets) else {
+                return;
+            };
+            let mut cover = st.cover.clone();
+            if let Some(pc) = st.piece {
+                let n = pieces.size as i32;
+                cover.keep(|x, y| {
+                    x >= 0 && y >= 0 && x < n && y < n && pieces.labels[(y * n + x) as usize] == pc
+                });
+            }
+            canvas.draw(
+                &[lmueditor_core::draw::Op {
+                    shape: cover.to_shape(),
+                    color: [0, 0, 0],
+                    opacity: 1.0,
+                    antialias: false,
+                    erase: true,
+                }],
+                pieces.size,
+            );
+            let (cw, ch) = canvas.image.dimensions();
+            let clip = layer.placement().map_or(edit::Clip::Pieces, |p| p.clip);
+            let raster = edit::placed_raster(
+                (
+                    canvas.origin[0],
+                    canvas.origin[1],
+                    cw,
+                    ch,
+                    canvas.image.into_raw(),
+                ),
+                clip,
+                layer.opacity,
+                pieces,
+            );
+            editing::Preview::Replace {
+                id,
+                raster: Arc::new(raster),
+            }
+        };
+        doc.edit.set_preview(Some(preview));
+    }
 
     /// Sends changed layers to the composite and re-uploads what they touched.
     fn sync_edits(&mut self, ctx: &egui::Context) {
@@ -2299,6 +2630,15 @@ impl EditorApp {
             }
             _ => None,
         };
+        let wire = if tool == "draw" { self.wire() } else { None };
+        let composite = self.composite.clone();
+        let shown = composite.as_ref().and_then(|c| c.read().ok());
+        let color_at = |x: u32, y: u32| {
+            shown
+                .as_ref()
+                .and_then(|c| c.image.pixel(x, y))
+                .unwrap_or_default()
+        };
         let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
             return Err("no livery open".into());
         };
@@ -2311,6 +2651,8 @@ impl EditorApp {
             assets: &mut doc.edit.assets,
             fonts: &self.fonts,
             profile: self.profile.as_ref().map(|p| &p.profile),
+            wire: wire.as_deref().map(Vec::as_slice),
+            color_at: Some(&color_at),
         };
         let layers = &mut doc.project.layers;
         let reply = |l: &EditLayer| serde_json::json!({ "id": l.id, "layer": l });
@@ -3731,6 +4073,10 @@ impl eframe::App for EditorApp {
         let mut clicked = None;
         let mut pin_events = Vec::new();
         let mut gizmo_events = Vec::new();
+        let mut paint_events = Vec::new();
+        if self.doc.is_some() {
+            self.paint.keys(&ctx);
+        }
         self.viewer.gizmo = self
             .doc
             .as_ref()
@@ -3762,12 +4108,70 @@ impl eframe::App for EditorApp {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let info = self.viewer.ui(ui, &marks);
+                    // With a livery open: the drawing tools along the view, their settings
+                    // above it.
+                    let full = ui.max_rect();
+                    let mut view = full;
+                    if let Some(doc) = &self.doc {
+                        let strip = Rect::from_min_size(full.min, Vec2::new(46.0, full.height()));
+                        ui.painter().rect_filled(strip, 0.0, theme::PANEL);
+                        ui.painter().vline(
+                            strip.right(),
+                            strip.y_range(),
+                            egui::Stroke::new(1.0, theme::BORDER),
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new().max_rect(strip.shrink2(Vec2::new(6.0, 8.0))),
+                            |ui| self.paint.toolbar(ui),
+                        );
+                        view.min.x = strip.right() + 1.0;
+                        if self.paint.tool != paint::Tool::Select {
+                            let bar = Rect::from_min_size(view.min, Vec2::new(view.width(), 40.0));
+                            ui.painter().rect_filled(bar, 0.0, theme::PANEL);
+                            ui.painter().hline(
+                                bar.x_range(),
+                                bar.bottom(),
+                                egui::Stroke::new(1.0, theme::BORDER),
+                            );
+                            let palette = layer_editor::palette(&doc.project.layers);
+                            let has_wire = self.viewer.available.contains(&Overlay::Wire);
+                            ui.scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(bar.shrink2(Vec2::new(12.0, 6.0)))
+                                    .layout(Layout::left_to_right(Align::Center)),
+                                |ui| {
+                                    self.paint.options(ui, &palette, has_wire);
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(texts::PAINT_HELP)
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_FAINT),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                },
+                            );
+                            view.min.y = bar.bottom() + 1.0;
+                        }
+                    }
+                    self.viewer.brush = if self.doc.is_some() {
+                        self.paint.cursor()
+                    } else {
+                        None
+                    };
+                    let info = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(view), |ui| {
+                            self.viewer.ui(ui, &marks)
+                        })
+                        .inner;
                     self.pixel_zoom = info.pixel_zoom;
                     clicked = info.clicked;
                     self.hovered_pin = info.hovered_pin;
                     pin_events = info.pin_events;
                     gizmo_events = info.gizmo_events;
+                    paint_events = info.paint;
                 }
             });
         self.handle_home(home_action);
@@ -3778,6 +4182,7 @@ impl eframe::App for EditorApp {
                 doc.edit.drag(&mut doc.project.layers, e);
             }
         }
+        self.handle_paint(&ctx, paint_events);
         if let Some((x, y)) = clicked
             && self.click_livery(x, y)
         {
@@ -5205,6 +5610,120 @@ mod tests {
         h.state_mut().viewer.frame([3040, 300, 3660, 880]);
         h.run_steps(4);
         shot(&mut h, "tour_11_border");
+
+        // The drawing tools. The bucket in a triangle of the mesh (lines every 220 px and
+        // diagonals): inside the lines, then with them.
+        h.state_mut().doc.as_mut().unwrap().edit.selected = None;
+        h.state_mut().viewer.shown.wire = true;
+        h.state_mut().paint.tool = paint::Tool::Bucket;
+        h.state_mut().paint.color = [255, 210, 31];
+        let ctx = h.ctx.clone();
+        let at = |x: f32, y: f32| viewer::PaintEvent::Down(Vec2::new(x, y));
+        let up = |x: f32, y: f32| viewer::PaintEvent::Up(Vec2::new(x, y));
+        let layers_before = h.state().doc.as_ref().unwrap().project.layers.len();
+        h.state_mut()
+            .handle_paint(&ctx, vec![at(3250.5, 1250.5), up(3250.5, 1250.5)]);
+        h.run_steps(2);
+        let doc = h.state().doc.as_ref().unwrap();
+        assert_eq!(doc.project.layers.len(), layers_before + 1);
+        let drawing = doc.project.layers.last().unwrap().clone();
+        assert_eq!(drawing.name, texts::DRAWING_NAME);
+        assert_eq!(doc.edit.selected, Some(drawing.id));
+        let yellow = Some([255, 210, 31, 255]);
+        assert_eq!(px(&h, 3250, 1250), yellow);
+        assert_eq!(px(&h, 3299, 1250), yellow);
+        // The line at x = 3300 and the other side of the diagonal are left.
+        assert_ne!(px(&h, 3300, 1250), yellow);
+        assert_ne!(px(&h, 3150, 1150), yellow);
+        h.state_mut().paint.bucket = paint::BucketMode::WithLines;
+        h.state_mut()
+            .handle_paint(&ctx, vec![at(3250.5, 1250.5), up(3250.5, 1250.5)]);
+        h.run_steps(2);
+        assert_eq!(px(&h, 3300, 1250), yellow);
+        // Same layer: it was selected.
+        assert_eq!(
+            h.state().doc.as_ref().unwrap().project.layers.len(),
+            layers_before + 1
+        );
+        // A brush stroke, then the eraser across it.
+        h.state_mut().paint.tool = paint::Tool::Brush;
+        h.state_mut().paint.brush = 10.0;
+        h.state_mut().paint.color = [0, 200, 90];
+        h.state_mut().handle_paint(
+            &ctx,
+            vec![
+                at(3400.0, 1400.0),
+                viewer::PaintEvent::Drag(Vec2::new(3500.0, 1400.0)),
+                up(3600.0, 1400.0),
+            ],
+        );
+        h.run_steps(2);
+        assert_eq!(px(&h, 3500, 1400), Some([0, 200, 90, 255]));
+        h.state_mut().paint.tool = paint::Tool::Eraser;
+        h.state_mut()
+            .handle_paint(&ctx, vec![at(3500.5, 1400.5), up(3500.5, 1400.5)]);
+        h.run_steps(2);
+        assert_ne!(px(&h, 3500, 1400), Some([0, 200, 90, 255]));
+        assert_eq!(px(&h, 3420, 1400), Some([0, 200, 90, 255]));
+        // The pencil with the mouse, as the user does: one texel, then Shift + click, a line.
+        h.state_mut().paint.tool = paint::Tool::Pencil;
+        h.state_mut().paint.pencil = 1.0;
+        h.state_mut().paint.color = [255, 0, 255];
+        h.state_mut().viewer.frame([3380, 1430, 3460, 1480]);
+        h.run_steps(3);
+        let click_at = |h: &mut Harness<'static, EditorApp>, x: u32, y: u32, shift: bool| {
+            let pos = h.state().viewer.screen_pos(x, y);
+            let modifiers = if shift {
+                egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            };
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.event(egui::Event::PointerMoved(pos));
+            h.step();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                });
+                h.step();
+            }
+            h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            h.run_steps(2);
+        };
+        click_at(&mut h, 3400, 1450, false);
+        let magenta = Some([255, 0, 255, 255]);
+        assert_eq!(px(&h, 3400, 1450), magenta);
+        assert_ne!(px(&h, 3401, 1450), magenta);
+        assert_ne!(px(&h, 3400, 1451), magenta);
+        click_at(&mut h, 3410, 1455, true);
+        for x in 3400..=3410 {
+            let n = (1445..1460).filter(|&y| px(&h, x, y) == magenta).count();
+            assert_eq!(n, 1, "column {x}");
+        }
+        // One undo: the line goes, the texel stays.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(3);
+        assert_eq!(px(&h, 3400, 1450), magenta);
+        assert_ne!(px(&h, 3405, 1452), magenta);
+        h.state_mut().paint.tool = paint::Tool::Bucket;
+        h.state_mut().paint.bucket = paint::BucketMode::Inside;
+        h.state_mut().viewer.frame([3060, 1080, 3540, 1480]);
+        h.run_steps(4);
+        shot(&mut h, "tour_12_paint");
+        h.state_mut().paint.tool = paint::Tool::Select;
+        h.state_mut().viewer.shown.wire = false;
+        // Closed: only the drawing in use is left of those kept for undo.
+        let drawings = livery.join("sources/dessins");
+        assert!(std::fs::read_dir(&drawings).unwrap().count() > 2);
+        h.state_mut().go_home();
+        h.run_steps(2);
+        let left: Vec<_> = std::fs::read_dir(&drawings).unwrap().flatten().collect();
+        assert_eq!(left.len(), 2, "{left:?}");
+        click(&mut h, "Raccoon Racing");
+        wait_until_open(&mut h);
         // A folder closed stays closed once the livery is reopened.
         let sponsors = h
             .state()

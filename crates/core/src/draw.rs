@@ -23,6 +23,9 @@ pub enum Shape {
     Line { points: Vec<[f32; 2]>, width: f32 },
     /// A filled polygon (corners in texel-corner coordinates).
     Polygon { points: Vec<[f32; 2]> },
+    /// Coverage given texel by texel (0-255) over `rect` (x0, y0, x1, y1): a brush stroke, a
+    /// bucket fill.
+    Mask { rect: [i32; 4], cover: Vec<u8> },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -63,6 +66,12 @@ pub fn bounds(op: &Op) -> Option<[i32; 4]> {
                     (p[0] + 0.5 + r).ceil() as i32,
                     (p[1] + 0.5 + r).ceil() as i32,
                 );
+            }
+        }
+        Shape::Mask { rect, cover } => {
+            let r = *rect;
+            if r[2] > r[0] && r[3] > r[1] && cover.iter().any(|c| *c > 0) {
+                add(r[0], r[1], r[2], r[3]);
             }
         }
         Shape::Polygon { points } => {
@@ -208,6 +217,10 @@ impl Canvas {
                     let cover = polygon_cover(points, op.antialias, r);
                     self.lay_cover(&cover, r, col, k, op.erase);
                 }
+                Shape::Mask { rect, cover } => {
+                    let cover: Vec<f32> = cover.iter().map(|c| *c as f32 / 255.0).collect();
+                    self.lay_cover(&cover, *rect, col, k, op.erase);
+                }
             }
         }
         self.trim();
@@ -241,6 +254,141 @@ impl Canvas {
         }
         self.image = image::imageops::crop_imm(&self.image, x0, y0, x1 - x0, y1 - y0).to_image();
         self.origin = [self.origin[0] + x0 as i32, self.origin[1] + y0 as i32];
+    }
+}
+
+/// The tip of a brush.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tip {
+    /// Whole texels, a square `size` texels wide (a pencil: 1 = the texel under the cursor).
+    Square,
+    /// A disc `size` texels across, its edge smoothed.
+    Round,
+}
+
+/// What a stroke covers, texel by texel (0 to 1), over a box that grows with it. A texel
+/// covered twice keeps its largest coverage: a stroke never darkens where it crosses itself.
+#[derive(Debug, Clone, Default)]
+pub struct Cover {
+    /// x0, y0, x1, y1 (ends excluded).
+    pub rect: [i32; 4],
+    pub data: Vec<f32>,
+}
+
+impl Cover {
+    fn grow(&mut self, r: [i32; 4], size: i32) {
+        let r = [
+            r[0].clamp(0, size),
+            r[1].clamp(0, size),
+            r[2].clamp(0, size),
+            r[3].clamp(0, size),
+        ];
+        let cur = self.rect;
+        let empty = cur[2] <= cur[0] || cur[3] <= cur[1];
+        let want = if empty {
+            r
+        } else {
+            [
+                cur[0].min(r[0]),
+                cur[1].min(r[1]),
+                cur[2].max(r[2]),
+                cur[3].max(r[3]),
+            ]
+        };
+        if want == cur || want[2] <= want[0] || want[3] <= want[1] {
+            return;
+        }
+        let w = (want[2] - want[0]) as usize;
+        let mut data = vec![0f32; w * (want[3] - want[1]) as usize];
+        if !empty {
+            let cw = (cur[2] - cur[0]) as usize;
+            for (row, line) in self.data.chunks(cw).enumerate() {
+                let y = cur[1] + row as i32 - want[1];
+                let x = (cur[0] - want[0]) as usize;
+                let at = y as usize * w + x;
+                data[at..at + cw].copy_from_slice(line);
+            }
+        }
+        self.rect = want;
+        self.data = data;
+    }
+
+    fn put(&mut self, x: i32, y: i32, c: f32) {
+        let r = self.rect;
+        if x < r[0] || y < r[1] || x >= r[2] || y >= r[3] {
+            return;
+        }
+        let i = (y - r[1]) as usize * (r[2] - r[0]) as usize + (x - r[0]) as usize;
+        if c > self.data[i] {
+            self.data[i] = c;
+        }
+    }
+
+    /// Adds a stroke from `a` to `b` (texture coordinates: the cursor's point, texel (x, y)
+    /// spans x..x+1), within a texture `size` texels square.
+    pub fn segment(&mut self, a: [f32; 2], b: [f32; 2], size: f32, tip: Tip, tex: u32) {
+        let tex = tex as i32;
+        match tip {
+            Tip::Square => {
+                let n = size.round().max(1.0) as i32;
+                let back = (n - 1) / 2;
+                let (ta, tb) = ([a[0].floor(), a[1].floor()], [b[0].floor(), b[1].floor()]);
+                let r = [
+                    ta[0].min(tb[0]) as i32 - back,
+                    ta[1].min(tb[1]) as i32 - back,
+                    ta[0].max(tb[0]) as i32 - back + n,
+                    ta[1].max(tb[1]) as i32 - back + n,
+                ];
+                self.grow(r, tex);
+                for [x, y] in bresenham(ta, tb) {
+                    for dy in 0..n {
+                        for dx in 0..n {
+                            self.put(x - back + dx, y - back + dy, 1.0);
+                        }
+                    }
+                }
+            }
+            Tip::Round => {
+                let half = (size / 2.0).max(0.5);
+                let reach = half + 1.0;
+                let r = [
+                    (a[0].min(b[0]) - reach).floor() as i32,
+                    (a[1].min(b[1]) - reach).floor() as i32,
+                    (a[0].max(b[0]) + reach).ceil() as i32 + 1,
+                    (a[1].max(b[1]) + reach).ceil() as i32 + 1,
+                ];
+                self.grow(r, tex);
+                for y in r[1].max(0)..r[3].min(tex) {
+                    for x in r[0].max(0)..r[2].min(tex) {
+                        let d = seg_dist([x as f32 + 0.5, y as f32 + 0.5], a, b);
+                        self.put(x, y, (half - d + 0.5).clamp(0.0, 1.0));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Keeps only the texels `keep` accepts (inside a piece...).
+    pub fn keep(&mut self, keep: impl Fn(i32, i32) -> bool) {
+        let r = self.rect;
+        let w = (r[2] - r[0]).max(1) as usize;
+        for (i, c) in self.data.iter_mut().enumerate() {
+            if *c > 0.0 && !keep(r[0] + (i % w) as i32, r[1] + (i / w) as i32) {
+                *c = 0.0;
+            }
+        }
+    }
+
+    /// As a drawing operation.
+    pub fn to_shape(&self) -> Shape {
+        Shape::Mask {
+            rect: self.rect,
+            cover: self
+                .data
+                .iter()
+                .map(|c| (c * 255.0).round() as u8)
+                .collect(),
+        }
     }
 }
 
@@ -476,6 +624,39 @@ mod tests {
         let v = alpha(&c, 4, 3);
         assert!((80..=170).contains(&v), "{v}");
         assert_eq!(alpha(&c, 1, 1), 255);
+    }
+
+    #[test]
+    fn brush_strokes_cover_without_gaps_or_build_up() {
+        let mut c = Cover::default();
+        c.segment([10.5, 10.5], [20.5, 10.5], 1.0, Tip::Square, 4096);
+        c.segment([20.5, 10.5], [20.5, 14.5], 1.0, Tip::Square, 4096);
+        assert_eq!(c.rect, [10, 10, 21, 15]);
+        let at = |c: &Cover, x: i32, y: i32| {
+            c.data[((y - c.rect[1]) * (c.rect[2] - c.rect[0]) + x - c.rect[0]) as usize]
+        };
+        assert!((10..=20).all(|x| at(&c, x, 10) == 1.0));
+        assert!((10..=14).all(|y| at(&c, 20, y) == 1.0));
+        assert_eq!(at(&c, 15, 11), 0.0);
+        // A 3-texel pencil is centred on the cursor's texel.
+        let mut c = Cover::default();
+        c.segment([50.2, 50.7], [50.2, 50.7], 3.0, Tip::Square, 4096);
+        assert_eq!(c.rect, [49, 49, 52, 52]);
+        // A round brush: full in its middle, smooth at its edge, never above 1.
+        let mut c = Cover::default();
+        c.segment([100.0, 100.0], [140.0, 100.0], 9.0, Tip::Round, 4096);
+        c.segment([140.0, 100.0], [100.0, 100.0], 9.0, Tip::Round, 4096);
+        assert_eq!(at(&c, 120, 100), 1.0);
+        assert!(c.data.iter().all(|v| *v <= 1.0));
+        assert!(at(&c, 120, 95) > 0.0 && at(&c, 120, 95) < 1.0);
+        // Laid at half opacity: half, even where it went twice.
+        let mut canvas = empty();
+        let mut o = op(c.to_shape());
+        o.opacity = 0.5;
+        canvas.draw(&[o], 4096);
+        assert_eq!(alpha(&canvas, 120, 100), 128);
+        c.keep(|x, _| x < 120);
+        assert_eq!(at(&c, 125, 100), 0.0);
     }
 
     #[test]

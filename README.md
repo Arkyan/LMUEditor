@@ -110,11 +110,32 @@ Dans l'onglet « Livrée », « Ajouter » propose :
   bord d'une pièce s'arrête net sur ce bord. Sur la fiche d'une pièce, « Tracer le bord » en pose
   un qui fait le tour de la pièce, juste à l'intérieur ; Claude en dessine avec `add_layer`
   (type `path`) et `piece_edge`, qui donne les points du bord d'une pièce entre deux endroits.
+- **Dessin** : ce que peignent les outils de dessin (voir ci-dessous), une image de
+  `sources\dessins\` posée pixel pour pixel sur la texture.
 - **Image** : un logo (PNG, JPEG, TGA), copié dans `sources\`, posé au point le plus dégagé de
   la pièce sélectionnée et limité à cette pièce. Options : retirer son fond uni, le recolorer
   d'une seule couleur, un contour (le bord blanc d'un autocollant), une ombre.
 - **Texte** : une police Windows (Arial Black, Impact, Bahnschrift…), sa taille, sa couleur,
   un contour et une ombre.
+
+**Outils de dessin** (la barre à gauche de la texture, livrée ouverte) : on peint soi-même sur
+la texture, le maillage (`W`) affiché ou non.
+
+| Outil | Touche | Ce qu'il fait |
+| --- | --- | --- |
+| Sélection | `V` | comme avant : choisir une pièce ou un calque, déplacer la vue, poignées |
+| Crayon | `N` | des pixels entiers, sans adoucissement (taille 1 = un pixel) |
+| Pinceau | `B` | un trait rond aux bords adoucis ; un trait ne fonce pas là où il repasse |
+| Gomme | `X` | efface sur le calque de dessin sélectionné |
+| Pot de peinture | `G` | remplit d'un clic : **dans les lignes** du maillage (sans les peindre), **lignes comprises** (la zone et les lignes qui l'entourent), **même couleur** (avec une tolérance) ou **pièce entière** |
+| Pipette | `I` | prend la couleur d'un pixel (`Alt` + clic avec les autres outils) |
+
+La barre du haut règle la couleur (avec celles de la livrée en un clic), la taille (`[` et `]`),
+l'opacité, la limite du pot de peinture, et « Rester dans la pièce » : le trait ne déborde pas
+sur les pièces voisines de la texture, qui sont ailleurs sur la voiture. `Maj` + clic trace une
+ligne droite depuis le dernier point ; la molette zoome, `Espace` + glisser ou le clic molette
+déplacent la vue. Ce qui est peint va dans le calque de dessin sélectionné, sinon dans un
+nouveau calque « Dessin » ; chaque trait s'annule avec `Ctrl+Z`.
 
 **Taille maximale** (bouton à côté de la largeur, de la taille ou des dimensions) : le calque
 prend la plus grande taille que sa pièce permet autour de sa position, avec 12 px de marge
@@ -253,7 +274,7 @@ y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
 `add_layer` (aplat, partie de pièce, zone, bande, liseré de bord, tracé, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `draw` (dessin au pixel près sur un calque de dessin posé 1:1 sur la texture : pixels un par un, rectangles, lignes d'un pixel sans trou ou plus épaisses, polygones pleins, avec ou sans antialiasing, et gomme ; `render_region` agrandit une petite zone, chaque pixel en carré net, pour vérifier), `piece_edge` (les points du bord d'une pièce, entre deux endroits ou tout autour, décalés vers l'intérieur, pour un tracé qui le suit), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Template » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `draw` (dessin au pixel près sur un calque de dessin posé 1:1 sur la texture : pixels un par un, rectangles, lignes d'un pixel sans trou ou plus épaisses, polygones pleins, pot de peinture borné par les lignes du maillage, avec ou sans antialiasing, et gomme ; `render_region` agrandit une petite zone, chaque pixel en carré net, pour vérifier), `piece_edge` (les points du bord d'une pièce, entre deux endroits ou tout autour, décalés vers l'intérieur, pour un tracé qui le suit), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Template » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.

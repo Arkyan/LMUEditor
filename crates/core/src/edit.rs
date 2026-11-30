@@ -565,6 +565,14 @@ impl Assets {
     }
 
     /// An image of the livery folder, decoded once (again when the file changes).
+    /// Gives the image of a file just written, so it is not read back.
+    pub fn put_image(&mut self, file: &str, img: Arc<image::RgbaImage>) {
+        let path = self.path(file);
+        let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        self.scaled.retain(|k, _| k.0 != path);
+        self.images.insert(path, (stamp, img));
+    }
+
     pub fn image(&mut self, file: &str) -> Result<Arc<image::RgbaImage>, EditError> {
         let path = self.path(file);
         let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
@@ -1245,6 +1253,18 @@ fn place(src: &image::RgbaImage, cx: f32, cy: f32, degrees: f32) -> (i32, i32, u
             }
         });
     (min_x, min_y, ow, oh, out)
+}
+
+/// A raster of straight-alpha pixels placed at (`x0`, `y0`), cut as a layer of that clip and
+/// opacity would be: a stroke being painted, shown before it goes into its layer.
+/// `placed`: x0, y0, width, height, pixels.
+pub fn placed_raster(
+    placed: (i32, i32, u32, u32, Vec<u8>),
+    clip_to: Clip,
+    opacity: f32,
+    pieces: &Pieces,
+) -> Raster {
+    clip(placed, clip_to, opacity, None, pieces)
 }
 
 /// Applies the clip (pieces) and the opacity to placed pixels.

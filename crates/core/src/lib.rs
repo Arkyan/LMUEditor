@@ -7,6 +7,7 @@ pub mod decompose;
 pub mod draw;
 pub mod edit;
 pub mod export;
+pub mod fill;
 pub mod fit;
 pub mod folders;
 pub mod game;

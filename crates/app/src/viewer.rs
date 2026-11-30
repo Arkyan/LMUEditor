@@ -189,6 +189,28 @@ pub struct Viewer {
     pub gizmo: Option<Gizmo>,
     /// Handle being dragged, where the drag began, and the handles then.
     gizmo_drag: Option<(Grip, Pos2, Gizmo)>,
+    /// A drawing tool's cursor (set each frame by the app).
+    pub brush: Option<Brush>,
+    /// The left button is down painting; where it was last.
+    painting: Option<Vec2>,
+}
+
+/// The cursor of a drawing tool: when the view has one, the left button paints (the view
+/// moves with the middle button, or Space and drag).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Brush {
+    /// Texels across (0: a point, the bucket and the picker).
+    pub size: f32,
+    /// A disc; else whole texels, a square.
+    pub round: bool,
+}
+
+/// The left button with a drawing tool, at a point of the texture (texels, fractions kept).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PaintEvent {
+    Down(Vec2),
+    Drag(Vec2),
+    Up(Vec2),
 }
 
 /// What happened in the view this frame.
@@ -201,6 +223,7 @@ pub struct ViewInfo {
     /// Pin under the pointer.
     pub hovered_pin: Option<String>,
     pub gizmo_events: Vec<GizmoEvent>,
+    pub paint: Vec<PaintEvent>,
 }
 
 impl Viewer {
@@ -399,6 +422,158 @@ impl Viewer {
         }
     }
 
+    /// The texture, its overlays, the selected piece, the pixel grid and the texel under the
+    /// cursor.
+    fn draw_texture(&self, painter: &egui::Painter, rect: Rect, pixel_zoom: f32) {
+        // Mip level: about one texel per physical pixel.
+        let level = (1.0 / pixel_zoom).log2().floor().max(0.0) as usize;
+
+        let tex_rect = Rect::from_min_max(
+            self.to_screen(rect, Vec2::ZERO),
+            self.to_screen(rect, Vec2::splat(self.size as f32)),
+        );
+        for (grow, alpha) in [(6.0, 18), (3.0, 30), (1.0, 50)] {
+            painter.rect_filled(tex_rect.expand(grow), 2.0, Color32::from_black_alpha(alpha));
+        }
+        if let Some(base) = &self.base {
+            self.draw_tiles(painter, rect, base, level, Color32::WHITE);
+        }
+        for o in [Overlay::Materials, Overlay::Wire, Overlay::Pieces] {
+            if self.shown.get(o)
+                && let Some(set) = self.overlays.get(&o)
+            {
+                self.draw_tiles(painter, rect, set, level, Color32::WHITE);
+            }
+        }
+
+        // Selected piece.
+        for h in &self.highlights {
+            let [x0, y0, x1, y1] = h.bbox;
+            let r = Rect::from_min_max(
+                self.to_screen(rect, Vec2::new(x0 as f32, y0 as f32)),
+                self.to_screen(rect, Vec2::new(x1 as f32, y1 as f32)),
+            );
+            painter.image(
+                h.texture.id(),
+                r,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
+        // Pixel grid when a texel is big enough to aim at.
+        if pixel_zoom >= 16.0 {
+            let a = self.to_texture(rect, rect.min);
+            let b = self.to_texture(rect, rect.max);
+            let stroke = Stroke::new(1.0, Color32::from_black_alpha(60));
+            for x in (a.x.floor().max(0.0) as u32)..=(b.x.ceil().min(self.size as f32) as u32) {
+                let sx = self.to_screen(rect, Vec2::new(x as f32, 0.0)).x;
+                painter.vline(sx, rect.y_range(), stroke);
+            }
+            for y in (a.y.floor().max(0.0) as u32)..=(b.y.ceil().min(self.size as f32) as u32) {
+                let sy = self.to_screen(rect, Vec2::new(0.0, y as f32)).y;
+                painter.hline(rect.x_range(), sy, stroke);
+            }
+        }
+        // Outline of the texel under the cursor when zoomed in.
+        if let Some((x, y)) = self.hover
+            && pixel_zoom >= 6.0
+        {
+            let r = Rect::from_min_max(
+                self.to_screen(rect, Vec2::new(x as f32, y as f32)),
+                self.to_screen(rect, Vec2::new(x as f32 + 1.0, y as f32 + 1.0)),
+            );
+            painter.rect_stroke(
+                r,
+                0.0,
+                Stroke::new(1.5, theme::ACCENT),
+                egui::StrokeKind::Middle,
+            );
+        }
+    }
+
+    fn draw_pins(
+        &self,
+        painter: &egui::Painter,
+        rect: Rect,
+        pins: &[PinMark],
+        pin_under: Option<&str>,
+    ) {
+        if self.shown.pins {
+            for p in pins {
+                let tip = self.to_screen(rect, Vec2::new(p.x as f32 + 0.5, p.y as f32 + 0.5));
+                if !rect.expand(40.0).contains(tip) {
+                    continue;
+                }
+                let head = tip - Vec2::new(0.0, PIN_STEM);
+                let hot = p.selected || pin_under == Some(p.id.as_str());
+                let r = if hot { PIN_HEAD + 1.5 } else { PIN_HEAD };
+                painter.line_segment([head, tip], Stroke::new(2.0, theme::BG));
+                painter.line_segment([head, tip], Stroke::new(1.2, theme::TEXT));
+                painter.circle_filled(tip, 2.0, theme::TEXT);
+                painter.circle(head, r, theme::PIN, Stroke::new(2.0, theme::BG));
+                if p.selected {
+                    painter.circle_stroke(head, r + 3.0, Stroke::new(1.5, theme::TEXT));
+                }
+                let galley =
+                    painter.layout_no_wrap(p.id.clone(), theme::semibold(11.5), theme::TEXT);
+                let pill = Rect::from_min_size(
+                    head + Vec2::new(r + 5.0, -galley.size().y / 2.0 - 2.0),
+                    galley.size() + Vec2::new(8.0, 4.0),
+                );
+                painter.rect_filled(pill, 4.0, theme::PANEL.gamma_multiply(0.9));
+                painter.galley(pill.min + Vec2::new(4.0, 2.0), galley, theme::TEXT);
+            }
+        }
+    }
+
+    /// The view with a drawing tool: no handles.
+    fn paint_view(
+        &self,
+        _ui: &egui::Ui,
+        painter: &egui::Painter,
+        rect: Rect,
+        pins: &[PinMark],
+        pixel_zoom: f32,
+    ) {
+        self.draw_texture(painter, rect, pixel_zoom);
+        self.draw_pins(painter, rect, pins, None);
+    }
+
+    /// The tool's outline under the cursor: its size on the texture, and a cross at its point.
+    fn draw_brush(&self, painter: &egui::Painter, rect: Rect, b: Brush, p: Pos2) {
+        let t = self.to_texture(rect, p);
+        let dark = Stroke::new(3.0, Color32::from_black_alpha(140));
+        let light = Stroke::new(1.2, Color32::WHITE);
+        if b.size > 0.0 {
+            let shape = |stroke| {
+                if b.round {
+                    egui::Shape::circle_stroke(p, (b.size / 2.0 * self.zoom).max(2.0), stroke)
+                } else {
+                    // Whole texels: the square the pencil fills, on the texel grid.
+                    let n = b.size.round().max(1.0);
+                    let back = ((n - 1.0) / 2.0).floor();
+                    let min = Vec2::new(t.x.floor() - back, t.y.floor() - back);
+                    egui::Shape::rect_stroke(
+                        Rect::from_min_max(
+                            self.to_screen(rect, min),
+                            self.to_screen(rect, min + Vec2::splat(n)),
+                        )
+                        .expand(0.5),
+                        0.0,
+                        stroke,
+                        egui::StrokeKind::Middle,
+                    )
+                }
+            };
+            painter.add(shape(dark));
+            painter.add(shape(light));
+        }
+        for (s, w) in [(dark, 5.0), (light, 4.0)] {
+            painter.line_segment([p - Vec2::new(w, 0.0), p + Vec2::new(w, 0.0)], s);
+            painter.line_segment([p - Vec2::new(0.0, w), p + Vec2::new(0.0, w)], s);
+        }
+    }
+
     pub fn ui(&mut self, ui: &mut egui::Ui, pins: &[PinMark]) -> ViewInfo {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
         self.last_rect = Some(rect);
@@ -411,6 +586,7 @@ impl Viewer {
             pin_events: Vec::new(),
             hovered_pin: None,
             gizmo_events: Vec::new(),
+            paint: Vec::new(),
         };
         if self.base.is_none() {
             return info;
@@ -471,8 +647,73 @@ impl Viewer {
             });
         }
 
-        // Pins: the topmost head under the pointer can be clicked or dragged.
+        // A drawing tool: the left button paints; the middle one, or Space, moves the view.
         let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+        let space = !typing && ui.input(|i| i.key_down(egui::Key::Space));
+        let middle = resp.dragged_by(egui::PointerButton::Middle);
+        if middle || (space && resp.dragged_by(egui::PointerButton::Primary)) {
+            self.center -= resp.drag_delta() / self.zoom;
+            self.fitted_to = None;
+        }
+        if self.brush.is_some() || self.painting.is_some() {
+            let (down, pressed) =
+                ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_pressed()));
+            match (self.painting, pointer) {
+                (None, Some(p)) if pressed && resp.hovered() && !space => {
+                    let t = self.to_texture(rect, p);
+                    info.paint.push(PaintEvent::Down(t));
+                    self.painting = Some(t);
+                }
+                (Some(last), p) => {
+                    let t = p.map_or(last, |p| self.to_texture(rect, p));
+                    if !down {
+                        info.paint.push(PaintEvent::Up(t));
+                        self.painting = None;
+                    } else if t != last {
+                        info.paint.push(PaintEvent::Drag(t));
+                        self.painting = Some(t);
+                    }
+                }
+                _ => {}
+            }
+            let (center, zoom, size) = (self.center, self.zoom, self.size as f32);
+            self.hover = resp.hover_pos().and_then(|p| {
+                let t = center + (p - rect.center()) / zoom;
+                (t.x >= 0.0 && t.y >= 0.0 && t.x < size && t.y < size)
+                    .then_some((t.x as u32, t.y as u32))
+            });
+            if resp.double_clicked() && space {
+                self.fit(rect);
+            }
+            if resp.secondary_clicked()
+                && let Some((x, y)) = self.hover
+            {
+                info.pin_events.push(PinEvent::Add(x, y));
+                self.shown.pins = true;
+            }
+            let painting = self.painting.is_some();
+            if space || middle {
+                ui.ctx().set_cursor_icon(if resp.dragged() {
+                    egui::CursorIcon::Grabbing
+                } else {
+                    egui::CursorIcon::Grab
+                });
+            } else if resp.hovered() || painting {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::None);
+            }
+            info.pixel_zoom = self.zoom * ppp;
+            self.paint_view(ui, &painter, rect, pins, info.pixel_zoom);
+            if resp.hovered()
+                && !space
+                && !middle
+                && let (Some(b), Some(p)) = (self.brush, resp.hover_pos())
+            {
+                self.draw_brush(&painter, rect, b, p);
+            }
+            return info;
+        }
+
+        // Pins: the topmost head under the pointer can be clicked or dragged.
         let head_of = |p: &PinMark| {
             self.to_screen(rect, Vec2::new(p.x as f32 + 0.5, p.y as f32 + 0.5))
                 - Vec2::new(0.0, PIN_STEM)
@@ -565,7 +806,10 @@ impl Viewer {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
         } else if gizmo_dragging {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-        } else if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
+        } else if resp.dragged_by(egui::PointerButton::Primary)
+            && !space
+            && resp.drag_delta() != Vec2::ZERO
+        {
             self.center -= resp.drag_delta() / self.zoom;
             self.fitted_to = None;
         }
@@ -615,73 +859,9 @@ impl Viewer {
             self.shown.pins = true;
         }
 
-        // Mip level: about one texel per physical pixel.
         let pixel_zoom = self.zoom * ppp;
         info.pixel_zoom = pixel_zoom;
-        let level = (1.0 / pixel_zoom).log2().floor().max(0.0) as usize;
-
-        let tex_rect = Rect::from_min_max(
-            self.to_screen(rect, Vec2::ZERO),
-            self.to_screen(rect, Vec2::splat(self.size as f32)),
-        );
-        for (grow, alpha) in [(6.0, 18), (3.0, 30), (1.0, 50)] {
-            painter.rect_filled(tex_rect.expand(grow), 2.0, Color32::from_black_alpha(alpha));
-        }
-        if let Some(base) = &self.base {
-            self.draw_tiles(&painter, rect, base, level, Color32::WHITE);
-        }
-        for o in [Overlay::Materials, Overlay::Wire, Overlay::Pieces] {
-            if self.shown.get(o)
-                && let Some(set) = self.overlays.get(&o)
-            {
-                self.draw_tiles(&painter, rect, set, level, Color32::WHITE);
-            }
-        }
-
-        // Selected piece.
-        for h in &self.highlights {
-            let [x0, y0, x1, y1] = h.bbox;
-            let r = Rect::from_min_max(
-                self.to_screen(rect, Vec2::new(x0 as f32, y0 as f32)),
-                self.to_screen(rect, Vec2::new(x1 as f32, y1 as f32)),
-            );
-            painter.image(
-                h.texture.id(),
-                r,
-                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
-            );
-        }
-        // Pixel grid when a texel is big enough to aim at.
-        if pixel_zoom >= 16.0 {
-            let a = self.to_texture(rect, rect.min);
-            let b = self.to_texture(rect, rect.max);
-            let stroke = Stroke::new(1.0, Color32::from_black_alpha(60));
-            for x in (a.x.floor().max(0.0) as u32)..=(b.x.ceil().min(self.size as f32) as u32) {
-                let sx = self.to_screen(rect, Vec2::new(x as f32, 0.0)).x;
-                painter.vline(sx, rect.y_range(), stroke);
-            }
-            for y in (a.y.floor().max(0.0) as u32)..=(b.y.ceil().min(self.size as f32) as u32) {
-                let sy = self.to_screen(rect, Vec2::new(0.0, y as f32)).y;
-                painter.hline(rect.x_range(), sy, stroke);
-            }
-        }
-        // Outline of the texel under the cursor when zoomed in.
-        if let Some((x, y)) = self.hover
-            && pixel_zoom >= 6.0
-        {
-            let r = Rect::from_min_max(
-                self.to_screen(rect, Vec2::new(x as f32, y as f32)),
-                self.to_screen(rect, Vec2::new(x as f32 + 1.0, y as f32 + 1.0)),
-            );
-            painter.rect_stroke(
-                r,
-                0.0,
-                Stroke::new(1.5, theme::ACCENT),
-                egui::StrokeKind::Middle,
-            );
-        }
-
+        self.draw_texture(&painter, rect, pixel_zoom);
         if let Some(g) = self.gizmo {
             let (corners, handle, top) = self.gizmo_points(rect, &g);
             let outline =
@@ -707,32 +887,7 @@ impl Viewer {
             }
         }
 
-        if self.shown.pins {
-            for p in pins {
-                let tip = self.to_screen(rect, Vec2::new(p.x as f32 + 0.5, p.y as f32 + 0.5));
-                if !rect.expand(40.0).contains(tip) {
-                    continue;
-                }
-                let head = tip - Vec2::new(0.0, PIN_STEM);
-                let hot = p.selected || pin_under.as_deref() == Some(p.id.as_str());
-                let r = if hot { PIN_HEAD + 1.5 } else { PIN_HEAD };
-                painter.line_segment([head, tip], Stroke::new(2.0, theme::BG));
-                painter.line_segment([head, tip], Stroke::new(1.2, theme::TEXT));
-                painter.circle_filled(tip, 2.0, theme::TEXT);
-                painter.circle(head, r, theme::PIN, Stroke::new(2.0, theme::BG));
-                if p.selected {
-                    painter.circle_stroke(head, r + 3.0, Stroke::new(1.5, theme::TEXT));
-                }
-                let galley =
-                    painter.layout_no_wrap(p.id.clone(), theme::semibold(11.5), theme::TEXT);
-                let pill = Rect::from_min_size(
-                    head + Vec2::new(r + 5.0, -galley.size().y / 2.0 - 2.0),
-                    galley.size() + Vec2::new(8.0, 4.0),
-                );
-                painter.rect_filled(pill, 4.0, theme::PANEL.gamma_multiply(0.9));
-                painter.galley(pill.min + Vec2::new(4.0, 2.0), galley, theme::TEXT);
-            }
-        }
+        self.draw_pins(&painter, rect, pins, pin_under.as_deref());
 
         info
     }

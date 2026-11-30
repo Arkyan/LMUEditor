@@ -47,7 +47,8 @@ layer list tidy with folders (the folder tool, or the folder field of add_layer)
 liseré along a piece's edge or round its openings (windows, vents) is one border layer (add_layer \
 type border: bands of colour from the edge inwards, exact to the texel, no gap); a stripe across a \
 piece is one path layer; never a chain of zones. For details to the texel, draw paints pixels, \
-rectangles, lines and polygons on a drawing layer, placed 1:1. Check the result with render_region, then \
+rectangles, lines, polygons and paint-bucket fills (a face of the mesh up to its lines) on a \
+drawing layer, placed 1:1. Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
 // ---------------------------------------------------------------- arguments
@@ -277,8 +278,9 @@ pub struct BandArgs {
 pub struct DrawOpArgs {
     /// "pixels" (each point is one texel), "rect" (points: two corners [x0, y0], [x1, y1],
     /// texels x0..x1-1, y0..y1-1), "line" (through the points' texels, `width` thick; 1 without
-    /// antialias = one texel, no gap) or "polygon" (filled; its corners in texel-corner
-    /// coordinates, a texel is in when its centre is).
+    /// antialias = one texel, no gap), "polygon" (filled; its corners in texel-corner
+    /// coordinates, a texel is in when its centre is) or "bucket" (a paint bucket from the one
+    /// point: the area of its piece up to the mesh lines, see `bounds`).
     pub shape: String,
     /// Texture texels [x, y].
     pub points: Vec<[f32; 2]>,
@@ -300,6 +302,14 @@ pub struct DrawOpArgs {
     /// Makes what it covers transparent again (an eraser for the drawing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub erase: Option<bool>,
+    /// bucket: what stops the fill, "lines" (default: the template's mesh lines, the fill
+    /// stays inside them), "lines_included" (the lines around the area too), "color" (texels
+    /// of about the colour clicked, within `tolerance`) or "piece" (the whole piece).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<String>,
+    /// bucket with bounds "color": how far a channel may differ (0-255, default 24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<u8>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -914,7 +924,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Draws to the texel on a drawing layer (an image placed 1:1 on the texture, no resampling): pixels one by one (each with its colour if wanted), rectangles, lines (1 texel thick without gap, or any width) and filled polygons, with or without antialias, or erases parts of the drawing. Without `layer` it makes a new drawing layer (cut to `piece` if given); with it, it draws on that one again. Use it for exact finishes a layer type cannot give; check with render_region. Returns the layer and its box."
+        description = "Draws to the texel on a drawing layer (an image placed 1:1 on the texture, no resampling): pixels one by one (each with its colour if wanted), rectangles, lines (1 texel thick without gap, or any width) filled polygons and a paint bucket (fills a face of the mesh up to its lines, with or without them), with or without antialias, or erases parts of the drawing. Without `layer` it makes a new drawing layer (cut to `piece` if given); with it, it draws on that one again. Use it for exact finishes a layer type cannot give; check with render_region. Returns the layer and its box."
     )]
     async fn draw(
         &self,

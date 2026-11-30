@@ -35,6 +35,18 @@ pub struct Snapshot {
     pub template: Vec<bool>,
 }
 
+/// A stroke being painted, shown before it goes into its layer.
+#[derive(Debug, Clone)]
+pub enum Preview {
+    /// Drawn over the layer `after` (`None`: over all of them).
+    Over {
+        after: Option<u32>,
+        raster: Arc<Raster>,
+    },
+    /// Drawn instead of the layer `id` (the drawing being erased).
+    Replace { id: u32, raster: Arc<Raster> },
+}
+
 struct Cached {
     layer: EditLayer,
     raster: Option<Arc<Raster>>,
@@ -63,6 +75,8 @@ pub struct Editing {
     pub renaming: Option<(u32, String)>,
     /// What the composite holds: the layers, and whether the livery was shown.
     applied: Option<(Vec<EditLayer>, bool)>,
+    /// A stroke being painted.
+    preview: Option<Preview>,
 }
 
 impl Editing {
@@ -71,6 +85,15 @@ impl Editing {
             assets: Assets::new(dir),
             ..Default::default()
         }
+    }
+
+    /// Shows a stroke being painted (`None`: no more).
+    pub fn set_preview(&mut self, preview: Option<Preview>) {
+        if preview.is_none() && self.preview.is_none() {
+            return;
+        }
+        self.preview = preview;
+        self.applied = None;
     }
 
     /// Sends the layers to the composite if they changed; returns the area to re-upload.
@@ -119,8 +142,30 @@ impl Editing {
                     (raster, copy)
                 }
             };
-            rasters.extend(raster);
-            rasters.extend(copy);
+            match &self.preview {
+                Some(Preview::Replace { id, raster }) if *id == layer.id => {
+                    rasters.push(raster.clone());
+                }
+                _ => {
+                    rasters.extend(raster);
+                    rasters.extend(copy);
+                }
+            }
+            if let Some(Preview::Over {
+                after: Some(id),
+                raster,
+            }) = &self.preview
+                && *id == layer.id
+            {
+                rasters.push(raster.clone());
+            }
+        }
+        if let Some(Preview::Over {
+            after: None,
+            raster,
+        }) = &self.preview
+        {
+            rasters.push(raster.clone());
         }
         self.cache
             .retain(|id, _| layers.iter().any(|l| l.id == *id));

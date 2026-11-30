@@ -54,8 +54,10 @@ jonction ; ne le trace jamais à la main avec des points. Une bande ou une courb
 une pièce est UN calque path (points, piece_edge pour suivre un bord, colors pour plusieurs \
 couleurs). Jamais une suite de petites zones, qui laisse des marches. Pour une finition au \
 pixel près (un raccord, un coin, un détail), l'outil draw peint des pixels un par un, des \
-rectangles, des lignes et des polygones sur un calque de dessin posé 1:1 (antialias au choix, \
-erase pour gommer) ; zoome avec render_region sur une petite zone pour vérifier au pixel. Tu n'as ni terminal ni accès aux fichiers : pour une \
+rectangles, des lignes, des polygones et un pot de peinture (shape bucket : remplit une face du \
+maillage jusqu'à ses lignes, bounds lines ou lines_included) sur un calque de dessin posé 1:1 \
+(antialias au choix, erase pour gommer). L'utilisateur a les mêmes outils dans la barre à gauche \
+de la vue (crayon, pinceau, gomme, pot de peinture, pipette) ; zoome avec render_region sur une petite zone pour vérifier au pixel. Tu n'as ni terminal ni accès aux fichiers : pour une \
 image, l'utilisateur la joint au message (tu la vois, son chemin suit « Image jointe ») et \
 add_layer la copie dans la livrée avec ce chemin. L'utilisateur voit \
 chaque changement aussitôt et peut l'annuler avec Ctrl+Z ; n'exporte ou n'envoie au jeu que s'il \
