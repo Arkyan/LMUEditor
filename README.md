@@ -5,7 +5,8 @@ voiture, on désigne une pièce ou un point (clic, épingle), et on construit la
 (aplats sur des pièces, logos, textes), à la main ou en le demandant à Claude. L'export écrit
 `customskin.tga` et `customskin_region.tga` pour le jeu.
 
-LMUEditor ne modifie jamais le PSD ni rien dans le dossier du jeu.
+LMUEditor ne modifie jamais le PSD. Dans le dossier du jeu, il n'écrit que la livrée active de
+`UserData\Liveries`, quand on clique « Envoyer au jeu ».
 
 ## Compiler et lancer
 
@@ -53,7 +54,15 @@ rétablissent, `Suppr` supprime le calque, `Ctrl+D` le duplique, les flèches le
 « Exporter » écrit `customskin.tga` et `customskin_region.tga` dans le dossier de la livrée
 (4096 px, 24 bits, non compressés, au même format que le skill), sans les calques guides
 (masque, régions, maillage). La carte des matières part de celle de l'image de base (ou du
-template), marque logos et textes en sticker, et garde le carbone du template. `Ctrl+S`
+template), marque logos et textes en sticker, et garde le carbone du template.
+
+« Envoyer au jeu » exporte puis copie les deux fichiers à la racine du dossier
+`UserData\Liveries` du jeu (réglé dans « Dossiers », détecté via Steam), où le jeu lit la livrée
+active ; le Showroom la recharge tout seul. Une livrée qui s'y trouve et que LMUEditor n'y a pas
+mise (la tienne d'avant, celle d'un autre outil) est d'abord rangée dans
+`ancienne_livree\<date>\` ; celle que LMUEditor y avait envoyée est simplement remplacée. Les
+fichiers passent par un fichier temporaire : le jeu ne lit jamais une texture à moitié copiée.
+L'onglet « Livrée » indique quelle livrée est dans le jeu. `Ctrl+S`
 enregistre ; la livrée est aussi enregistrée en revenant à l'accueil ou en fermant. Le PSD du
 template n'est que référencé, jamais copié ni modifié.
 
@@ -109,7 +118,8 @@ l'antibrouillard, puis demander « regarde mon épingle » → Claude répond «
 y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
-`add_layer` (aplat, image, texte), `update_layer`, `remove_layer`, `export`. L'éditeur les
+`add_layer` (aplat, image, texte), `update_layer`, `remove_layer`, `export` (avec
+`to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.
 
@@ -126,7 +136,7 @@ parcours ouvrir, modifier, enregistrer, rouvrir. Pour garder une image de chaque
 l'accueil :
 
 ```powershell
-$env:LMUEDITOR_UI_SHOTS = "C:\Temp\captures"; cargo test --release -p lmueditor-app
+$env:LMUEDITOR_UI_SHOTS = "C:\Temp\captures"; cargo test --release -p lmueditor-app -- --test-threads=1
 ```
 
 Tests longs sur les 60 templates :
