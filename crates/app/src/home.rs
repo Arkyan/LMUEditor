@@ -72,6 +72,59 @@ struct ImportForm {
     template: Option<PathBuf>,
     split: bool,
     focus: bool,
+    /// The car recognised from the chosen file, under way or done.
+    guess: Guess,
+    /// The car chosen by recognition (not by the user): another file's recognition replaces it.
+    guessed: Option<PathBuf>,
+}
+
+/// Recognising the car of the chosen file (`guess`): it says nothing of it itself.
+#[derive(Default)]
+enum Guess {
+    #[default]
+    None,
+    /// For this file, in the background.
+    Running(usize, std::sync::mpsc::Receiver<Option<PathBuf>>),
+    /// For this file: the template found, if one stood out.
+    Done(usize, Option<PathBuf>),
+}
+
+impl ImportForm {
+    /// Starts recognising the car of the chosen file, once per file.
+    fn guess(&mut self, ctx: &egui::Context, templates: Vec<PathBuf>) {
+        let Some(i) = self.chosen else { return };
+        if matches!(self.guess, Guess::Running(j, _) | Guess::Done(j, _) if j == i) {
+            return;
+        }
+        let path = self.found[i].path.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let found = lmueditor_core::livery::Livery::load(&path, 512)
+                .ok()
+                .and_then(|l| lmueditor_core::guess::guess(&l.image, &templates));
+            if let Some((t, score)) = &found {
+                tracing::info!(livery = %path.display(), template = %t.display(), score, "car recognised");
+            }
+            let _ = tx.send(found.map(|f| f.0));
+            ctx.request_repaint();
+        });
+        self.guess = Guess::Running(i, rx);
+    }
+
+    /// Takes the car found: chosen for the user unless they chose another one.
+    fn poll_guess(&mut self) {
+        let Guess::Running(i, rx) = &self.guess else {
+            return;
+        };
+        let Ok(found) = rx.try_recv() else { return };
+        let i = *i;
+        if self.template.is_none() || self.template == self.guessed {
+            self.template = found.clone();
+            self.guessed = found.clone();
+        }
+        self.guess = Guess::Done(i, found);
+    }
 }
 
 /// Name offered for a livery found in the game's folder.
@@ -204,6 +257,8 @@ impl Home {
             template: None,
             split: true,
             focus: false,
+            guess: Guess::None,
+            guessed: None,
         }));
     }
 
@@ -1000,11 +1055,31 @@ fn import_dialog(
     let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
     ui.add_space(12.0);
     field_label(ui, texts::LIVERY_CAR);
-    ui.label(
-        RichText::new(texts::IMPORT_CAR_HELP)
-            .size(12.0)
-            .color(theme::TEXT_FAINT),
-    );
+    form.guess(ui.ctx(), templates.paths());
+    form.poll_guess();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        let faint = |t: &str| RichText::new(t).size(12.0).color(theme::TEXT_FAINT);
+        match &form.guess {
+            Guess::Running(..) => {
+                // (No spinner: the dialog repaints when the answer comes, not every frame.)
+                ui.label(widgets::icon(theme::icon::SEARCH, 12.0, theme::TEXT_FAINT));
+                ui.label(faint(texts::IMPORT_CAR_GUESSING));
+            }
+            Guess::Done(_, Some(t)) if form.template.as_ref() == Some(t) => {
+                let (name, tags) = TemplatesPanel::describe(t);
+                let car = std::iter::once(name)
+                    .chain(tags)
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                ui.label(widgets::icon(theme::icon::CHECK, 12.0, theme::OK));
+                ui.label(faint(&texts::import_car_guessed(&car)));
+            }
+            _ => {
+                ui.label(faint(texts::IMPORT_CAR_HELP));
+            }
+        }
+    });
     ui.add_space(4.0);
     let cars_h = (list_h - 170.0).max(150.0);
     ui.allocate_ui(Vec2::new(600.0, cars_h), |ui| {
@@ -1317,6 +1392,48 @@ mod tests {
         // The game's files are untouched.
         assert_eq!(std::fs::read(game.join("customskin.tga")).unwrap(), b"skin");
         std::fs::remove_dir_all(h.state().lib.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_recognised_car_is_chosen_unless_the_user_chose_one() {
+        let found = |n: &str| FoundLivery {
+            path: PathBuf::from(n),
+            region: None,
+            relative: n.to_owned(),
+            modified: None,
+            active: false,
+        };
+        let mut form = ImportForm {
+            dir: None,
+            found: vec![found("a.tga"), found("b.tga")],
+            chosen: Some(0),
+            name: String::new(),
+            auto_name: String::new(),
+            template: None,
+            split: true,
+            focus: false,
+            guess: Guess::None,
+            guessed: None,
+        };
+        let answer = |form: &mut ImportForm, i: usize, t: Option<&str>| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(t.map(PathBuf::from)).unwrap();
+            form.guess = Guess::Running(i, rx);
+            form.poll_guess();
+        };
+        answer(&mut form, 0, Some("bmw.psd"));
+        assert_eq!(form.template, Some(PathBuf::from("bmw.psd")));
+        // Another file, another car: the recognised one follows.
+        answer(&mut form, 1, Some("corvette.psd"));
+        assert_eq!(form.template, Some(PathBuf::from("corvette.psd")));
+        // Not recognised: no car left chosen for the user.
+        answer(&mut form, 0, None);
+        assert_eq!(form.template, None);
+        // Chosen by the user: kept.
+        form.template = Some(PathBuf::from("mustang.psd"));
+        answer(&mut form, 1, Some("corvette.psd"));
+        assert_eq!(form.template, Some(PathBuf::from("mustang.psd")));
+        assert!(matches!(form.guess, Guess::Done(1, Some(_))));
     }
 
     #[test]

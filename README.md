@@ -38,10 +38,16 @@ duplique, ouvre son dossier ou l'envoie à la corbeille. « Templates » ouvre u
 « Importer du jeu » (accueil) liste les livrées du dossier `UserData\Liveries` du jeu et de ses
 sous-dossiers (la livrée active `customskin.tga`, celles rangées dans `ancienne_livree\`, tout
 TGA ou PNG qui s'y trouve), avec leur date et la présence de leur carte des matières. On en
-choisit une, on lui donne un nom et sa voiture (le fichier ne dit pas pour quelle voiture il
-est fait), et elle devient une livrée de la bibliothèque : l'image et sa carte des matières sont
+choisit une, on lui donne un nom et sa voiture, et elle devient une livrée de la bibliothèque : l'image et sa carte des matières sont
 copiées dans `sources\base.tga` et `sources\base_region.tga`, les fichiers du jeu ne sont pas
 touchés. Case cochée, elle est aussitôt découpée en calques (ci-dessous).
+
+Le fichier ne dit pas pour quelle voiture il est fait : LMUEditor la reconnaît d'après l'image
+et la présélectionne (à vérifier). Une livrée n'est peinte que sur les pièces de sa voiture, le
+reste est noir : cette répartition, réduite à une grille de 64 × 64, est comparée à celle des
+pièces de chaque template (gardée dans le cache dès qu'un template a été ouvert une fois), ou
+à défaut à la miniature que Photoshop garde dans le PSD. Si deux voitures différentes se
+ressemblent trop, ou si l'image est peinte partout, rien n'est présélectionné.
 
 **Découper en calques** (onglet « Livrée », sous l'image de base) refait l'image de base en
 calques modifiables :

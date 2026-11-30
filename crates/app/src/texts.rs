@@ -435,6 +435,12 @@ pub const IMPORT_NONE: &str = "Aucune livrée (TGA, PNG…) dans ce dossier ni s
 pub const IMPORT_NO_FOLDER: &str = "Le dossier UserData\\Liveries du jeu n'est pas défini.";
 pub const IMPORT_CAR_HELP: &str =
     "Le fichier ne dit pas pour quelle voiture il est fait : choisis-la.";
+pub const IMPORT_CAR_GUESSING: &str = "Recherche de la voiture d'après l'image…";
+
+pub fn import_car_guessed(car: &str) -> String {
+    format!("Reconnue d'après l'image : {car}. Vérifie-la.")
+}
+
 pub const IMPORT_SPLIT: &str = "Découper en calques modifiables (aplats, logos, numéros)";
 pub const ACTIVE_IN_GAME: &str = "active dans le jeu";
 pub const WITH_REGION: &str = "avec carte des matières";

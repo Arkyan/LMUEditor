@@ -46,6 +46,11 @@ impl TemplatesPanel {
         };
     }
 
+    /// Every template of the folder.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.entries.iter().map(|e| e.path.clone()).collect()
+    }
+
     /// Readable name and tags of a template path (for the toolbar).
     pub fn describe(path: &Path) -> (String, Vec<String>) {
         let e = TemplateEntry::from_path(path.to_path_buf(), 0);
