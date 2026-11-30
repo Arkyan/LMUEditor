@@ -1,6 +1,7 @@
 //! Everything the editor does, independent of any user interface.
 
 pub mod cache;
+pub mod compose;
 pub mod game;
 pub mod project;
 pub mod psd;

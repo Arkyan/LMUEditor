@@ -74,3 +74,53 @@ fn cached_reopen_is_fast_and_identical() {
     assert!(p.layer_image(123).unwrap().is_none());
     eprintln!("reopen from cache: {reopen:?}");
 }
+
+/// Layers composed by default, as in `tools/make_composite.py` (visible, wireframe excluded).
+const COMPOSED: &[usize] = &[
+    0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27,
+    28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51,
+    52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 67, 68, 69, 70, 79, 80, 81, 82, 86, 87, 88,
+    89, 90, 91, 92, 95, 96, 97, 98, 99, 100, 101, 103, 104, 105, 106, 107, 108, 112, 113, 116,
+];
+
+#[test]
+fn composite_matches_pillow_reference() {
+    use lmueditor_core::compose::{Composite, default_visibility};
+    let Some(path) = common::template(PSD, ENV) else {
+        return;
+    };
+    let p = Project::open(&path).unwrap();
+    let visible = default_visibility(p.layers());
+    let on: Vec<usize> = (0..visible.len()).filter(|&i| visible[i]).collect();
+    assert_eq!(on, COMPOSED);
+
+    let t0 = std::time::Instant::now();
+    let mut c = Composite::new(&p.cache, 4096, visible).unwrap();
+    eprintln!("full composition: {:?}", t0.elapsed());
+
+    // Raw RGBA written by tools/make_composite.py (outside the repository: 64 MB).
+    let reference = std::env::var_os("LMU_BMW_COMPOSITE")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| "C:/Users/didry/.lmueditor-ref/bmw/composite.rgba".into());
+    if let Ok(want) = std::fs::read(&reference) {
+        let (mut max, mut differing) = (0u8, 0usize);
+        for (a, b) in c.levels[0].iter().zip(&want) {
+            let d = a.abs_diff(*b);
+            max = max.max(d);
+            differing += (d != 0) as usize;
+        }
+        eprintln!("vs Pillow: max channel difference {max}, {differing} channel values differ");
+        assert_eq!(max, 0, "composite differs from Pillow by up to {max}");
+    } else {
+        eprintln!("reference composite not found at {}", reference.display());
+    }
+
+    // Hiding then showing a layer gives back exactly the same texture.
+    let before = c.levels[0].clone();
+    let t0 = std::time::Instant::now();
+    let dirty = c.set_visible(&p.cache, 79, false).unwrap(); // "Fill layer 1", almost full size
+    eprintln!("hide layer 79: {:?}, dirty {dirty:?}", t0.elapsed());
+    assert_ne!(c.levels[0], before);
+    c.set_visible(&p.cache, 79, true).unwrap();
+    assert!(c.levels[0] == before);
+}
