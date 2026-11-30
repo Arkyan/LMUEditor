@@ -91,6 +91,7 @@ async fn tools_over_http_on_the_bmw() {
             "probe",
             "remove_layer",
             "render_region",
+            "set_template_layers",
             "split_base",
             "update_layer"
         ]

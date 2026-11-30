@@ -1773,6 +1773,11 @@ impl EditorApp {
                 self.export_doc(to_game);
                 continue;
             }
+            if cmd.tool == "set_template_layers" {
+                let result = self.set_template_layers(ctx, cmd.args);
+                replies.push((cmd.reply, result));
+                continue;
+            }
             if cmd.tool == "split_base" {
                 self.split_replies.push(cmd.reply);
                 self.split_base();
@@ -1791,6 +1796,32 @@ impl EditorApp {
         for (reply, result) in replies {
             let _ = reply.send(result);
         }
+    }
+
+    /// Claude shows or hides template layers, as the eyes of the Layers tab do.
+    fn set_template_layers(
+        &mut self,
+        ctx: &egui::Context,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let a: lmueditor_mcp::SetTemplateLayersArgs =
+            serde_json::from_value(args).map_err(|e| e.to_string())?;
+        let (Some(project), Some(composite)) = (&self.project, &self.composite) else {
+            return Err("no template open".into());
+        };
+        let layers = project.layers();
+        let mut visible = composite
+            .read()
+            .map_err(|_| "composite lock poisoned".to_owned())?
+            .visible
+            .clone();
+        let changed = layers_panel::set_shown(layers, &mut visible, &a.layers, a.visible)?;
+        let changed: Vec<_> = changed
+            .into_iter()
+            .map(|i| serde_json::json!({ "index": i, "name": layers[i].name }))
+            .collect();
+        self.set_visibility(ctx, visible);
+        Ok(serde_json::json!({ "visible": a.visible, "changed": changed }))
     }
 
     fn run_command(

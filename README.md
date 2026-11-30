@@ -196,7 +196,7 @@ y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
 `add_layer` (aplat, partie de pièce, zone, bande, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `export` (avec
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Calques » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée, et ne s'annule pas avec `Ctrl+Z`), `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.

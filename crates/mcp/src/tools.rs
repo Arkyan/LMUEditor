@@ -39,7 +39,8 @@ a piece, add_layer adds an image (logo) or a text, update_layer / remove_layer c
 logo the largest size its piece allows; split_base turns an existing livery image (the base \
 image) into such layers, to rework a livery made elsewhere; mirror: true \
 copies a layer on the other side of the car (left door -> right door) and keeps it in step. The \
-template's stickers stay on top, as in the game. Check the result with render_region, then \
+template's stickers stay on top, as in the game; set_template_layers hides one the livery should \
+not have (find it with list_layers or probe). Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
 // ---------------------------------------------------------------- arguments
@@ -196,6 +197,14 @@ pub struct UpdateLayerArgs {
     pub id: u32,
     #[serde(flatten)]
     pub fields: LayerArgs,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SetTemplateLayersArgs {
+    /// Indexes of template layers (list_layers). A group shows or hides every layer in it.
+    pub layers: Vec<usize>,
+    /// true to show them, false to hide them.
+    pub visible: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -680,6 +689,17 @@ impl LmuTools {
     ) -> Result<CallToolResult, McpError> {
         let forward = serde_json::to_value(&args).unwrap_or_default();
         self.command("fit_layer", forward).await
+    }
+
+    #[tool(
+        description = "Shows or hides layers of the template (indexes from list_layers; a group counts for every layer in it), as the user does with the eyes of the Layers tab: a template sticker (an arrow, a logo, a number) that the livery should not have is hidden this way, since livery layers always go under the template's stickers. The choice is kept with the livery and goes into its export. Ctrl+Z does not undo it: the user ticks the layer again in the Layers tab. Returns the layers changed."
+    )]
+    async fn set_template_layers(
+        &self,
+        Parameters(args): Parameters<SetTemplateLayersArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("set_template_layers", forward).await
     }
 
     #[tool(description = "Removes a livery layer (the user can undo it).")]
