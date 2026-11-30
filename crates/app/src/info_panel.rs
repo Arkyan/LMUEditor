@@ -46,7 +46,7 @@ pub fn ui(ui: &mut egui::Ui, cx: &InfoContext) -> InfoAction {
 
             block_gap(ui);
             widgets::section(ui, texts::SELECTED_PIECE);
-            selected_piece(ui, cx, prof, &mut action);
+            selected_piece(ui, cx, &mut action);
 
             block_gap(ui);
             widgets::section(ui, texts::TEMPLATE);
@@ -143,12 +143,7 @@ fn under_cursor(ui: &mut egui::Ui, cx: &InfoContext) {
     );
 }
 
-fn selected_piece(
-    ui: &mut egui::Ui,
-    cx: &InfoContext,
-    prof: Option<&Profile>,
-    action: &mut InfoAction,
-) {
+fn selected_piece(ui: &mut egui::Ui, cx: &InfoContext, action: &mut InfoAction) {
     let Some(p) = cx.pieces else {
         ui.label(
             RichText::new(cx.pieces_error.unwrap_or(texts::PIECES_LOADING)).color(theme::TEXT_WEAK),
@@ -159,16 +154,6 @@ fn selected_piece(
         ui.label(RichText::new(texts::CLICK_A_PIECE).color(theme::TEXT_FAINT));
         return;
     };
-    match piece_name(prof, piece.id).as_deref() {
-        Some(name) => ui.label(RichText::new(name).font(theme::semibold(14.5))),
-        None => ui.label(
-            RichText::new(texts::UNNAMED_PIECE)
-                .font(theme::semibold(14.5))
-                .color(theme::TEXT_WEAK),
-        ),
-    };
-    ui.add_space(6.0);
-
     let [x0, y0, x1, y1] = piece.bbox;
     widgets::prop(ui, texts::FIELD_POSITION, mono(format!("{x0}, {y0}")));
     widgets::prop(
