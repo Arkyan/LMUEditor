@@ -35,7 +35,8 @@ user's editor, and the livery of their library being made on it. Coordinates are
 numbered like the livery skill; the mirror of (x, y) is (x, axis2 - y). When the user says 'look \
 at my pin' or points at something, call list_pins / get_selection / get_view first, then probe or \
 render_region for details. A livery is built from layers (list_livery_layers): fill_piece paints \
-a piece, add_layer adds an image (logo) or a text, update_layer / remove_layer change them; the \
+a piece, add_layer adds an image (logo) or a text, update_layer / remove_layer change them; mirror: true \
+copies a layer on the other side of the car (left door -> right door) and keeps it in step. The \
 template's stickers stay on top, as in the game. Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
@@ -175,6 +176,16 @@ pub struct LayerArgs {
     /// template's carbon), "carbon", "other" (chrome, matte...), "sticker", or "unchanged".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
+    /// Also draw the layer on the other side of the car, across the mirror axis, kept in step
+    /// with it (a logo on the left door appears on the right one). Fills and zones are
+    /// reflected onto the mirror piece; images and texts stay readable (see mirror_turn).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror: Option<bool>,
+    /// How the copy of an image or a text is turned: "auto" (default: turned on another
+    /// piece, like the sides; the same on a piece that wraps around the car or sits on its
+    /// axis, like the nose, bumpers, bonnet, roof), "turned" (180 - rotation) or "same".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mirror_turn: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -627,7 +638,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Adds a layer to the livery: type fill (colour over a piece, every piece with piece 0, or a named part of it), zone (a rectangle or ellipse of colour, width x height, with optional pinstripes), band (a long zone on the car's axis), image (a logo file, placed by its centre and width; its background can be removed, it can be recoloured, outlined, shadowed) or text (text, font, size, colour, outline, shadow). Zones, images and texts go by default on the roomiest point of `piece` and are cut at its edges. material sets what the region map says there. Returns the new layer and its id."
+        description = "Adds a layer to the livery: type fill (colour over a piece, every piece with piece 0, or a named part of it), zone (a rectangle or ellipse of colour, width x height, with optional pinstripes), band (a long zone on the car's axis), image (a logo file, placed by its centre and width; its background can be removed, it can be recoloured, outlined, shadowed) or text (text, font, size, colour, outline, shadow). Zones, images and texts go by default on the roomiest point of `piece` and are cut at its edges. material sets what the region map says there. mirror adds its copy on the other side of the car. Returns the new layer and its id."
     )]
     async fn add_layer(
         &self,
@@ -638,7 +649,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Changes a livery layer: only the fields given (move with x, y; resize with width or size; rotation; colour; text; piece; visible; opacity; name). Returns the layer."
+        description = "Changes a livery layer: only the fields given (move with x, y; resize with width or size; rotation; colour; text; piece; visible; opacity; name; mirror). Returns the layer."
     )]
     async fn update_layer(
         &self,

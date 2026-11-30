@@ -2,7 +2,9 @@
 //! layers. They are checked before they are applied: a layer that cannot be drawn is refused
 //! with the reason, so Claude can fix its call.
 
-use lmueditor_core::edit::{self, Assets, Clip, Edge, EditLayer, Kind, Outline, Shadow, ZoneShape};
+use lmueditor_core::edit::{
+    self, Assets, Clip, Edge, EditLayer, Kind, MirrorCopy, Outline, Shadow, Turn, ZoneShape,
+};
 use lmueditor_core::library;
 use lmueditor_core::pieces::{Material, Pieces};
 use lmueditor_core::profile::Profile;
@@ -40,6 +42,16 @@ fn parse_material(s: &str) -> Result<Option<Material>, String> {
         other => Err(format!(
             "material {other:?}: expected paint, carbon, other, sticker or unchanged"
         )),
+    }
+}
+
+/// "auto", "turned", "same".
+fn parse_turn(s: &str) -> Result<Turn, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "auto" | "" => Ok(Turn::Auto),
+        "turned" => Ok(Turn::Turned),
+        "same" => Ok(Turn::Same),
+        other => Err(format!("mirror_turn {other:?}: expected auto, turned or same")),
     }
 }
 
@@ -270,8 +282,21 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
     if let Some(m) = &a.material {
         layer.set_region_material(parse_material(m)?);
     }
+    if let Some(on) = a.mirror {
+        layer.mirror = on.then(|| layer.mirror.unwrap_or_default());
+    }
+    if let Some(turn) = &a.mirror_turn {
+        let turn = parse_turn(turn)?;
+        layer.mirror = Some(MirrorCopy { turn });
+    }
+    if layer.mirror.is_some() && layer.mirror_copy(t.pieces, t.profile).is_none() {
+        return Err(
+            "mirror: no copy possible, the piece is centred on the axis or has no counterpart"
+                .to_owned(),
+        );
+    }
     // Refused here rather than shown broken in the editor.
-    edit::rasterize(layer, t.pieces, t.assets).map_err(|e| e.to_string())?;
+    edit::rasterize_with_copy(layer, t.pieces, t.profile, t.assets).map_err(|e| e.to_string())?;
     Ok(())
 }
 
@@ -403,5 +428,8 @@ mod tests {
         assert!(parse_material("gold").is_err());
         assert_eq!(optional_color(&Some(String::new())), Ok(Some(None)));
         assert_eq!(optional_color(&None), Ok(None));
+        assert_eq!(parse_turn("Turned"), Ok(Turn::Turned));
+        assert_eq!(parse_turn("auto"), Ok(Turn::Auto));
+        assert!(parse_turn("flipped").is_err());
     }
 }

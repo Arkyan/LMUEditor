@@ -3611,6 +3611,30 @@ mod tests {
         assert_eq!(h.state().doc.as_ref().unwrap().edit.selected, Some(all[1].id));
         assert_eq!((drawn(&h, 1868, 1797), drawn(&h, 1968, 1797)), (RED, BLUE));
         shot(&mut h, "mirror_detached");
+
+        // Through MCP: a fill of the left door copied on the right one; a copy with nowhere
+        // to go, or turned an unknown way, is refused.
+        let added = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "fill", "piece": 84, "part": "Flanc gauche", "mirror": true}),
+            )
+            .unwrap();
+        assert_eq!(added["layer"]["mirror"], serde_json::json!({"turn": "auto"}));
+        let bonnet = h.state().pieces.as_ref().unwrap().piece_at(868, 2659).unwrap();
+        let refused = h.state_mut().run_command(
+            "add_layer",
+            serde_json::json!({"type": "fill", "piece": bonnet, "mirror": true}),
+        );
+        assert!(refused.unwrap_err().contains("no copy possible"));
+        let id = all[0].id;
+        let bad = h.state_mut().run_command(
+            "update_layer",
+            serde_json::json!({"id": id, "mirror_turn": "flipped"}),
+        );
+        assert!(bad.is_err());
+        assert!(layers(&h)[0].mirror.is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
