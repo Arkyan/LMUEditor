@@ -1,0 +1,16 @@
+[package]
+name = "lmueditor-app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "LMUEditor"
+path = "src/main.rs"
+
+[dependencies]
+lmueditor-core.workspace = true
+eframe.workspace = true
+rfd.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
