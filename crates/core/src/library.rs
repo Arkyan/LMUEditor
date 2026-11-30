@@ -4,11 +4,12 @@
 //! <library>/
 //!   BMW M4 LMGT3/
 //!     Raccoon Racing Club/
-//!       livree.json            the project: car, template, pins, layer visibility
-//!       customskin.tga         the painted livery (imported, or written there by a script)
+//!       livree.json            the project: car, template, its layers, pins, visibility
+//!       customskin.tga         the exported livery, as the game reads it
 //!       customskin_region.tga  its region map
 //!       apercu.png             thumbnail shown on the home screen
-//!       sources/               logos, scripts: whatever was used to make it
+//!       sources/               logos, fonts, scripts, and the base image
+//!         base.tga             an existing livery (or a script's) the layers go on
 //! ```
 //!
 //! The template PSD is only referenced, never copied nor modified.
@@ -17,6 +18,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
+use crate::edit::EditLayer;
 use crate::game::TemplateEntry;
 use crate::livery;
 use crate::pins::{self, Pin};
@@ -24,8 +26,10 @@ use crate::pins::{self, Pin};
 pub const PROJECT_FILE: &str = "livree.json";
 pub const THUMBNAIL_FILE: &str = "apercu.png";
 pub const SOURCES_DIR: &str = "sources";
-/// Name (without extension) of the livery image inside a project, as the game expects it.
+/// Name (without extension) of the exported livery, as the game expects it.
 pub const SKIN_STEM: &str = "customskin";
+/// Base image of a livery, in its `sources` folder (without extension).
+pub const BASE_STEM: &str = "base";
 /// Side of the thumbnail, in pixels.
 pub const THUMBNAIL_SIZE: u32 = 512;
 const VERSION: u32 = 1;
@@ -52,14 +56,14 @@ pub struct TemplateRef {
 }
 
 /// Content of `livree.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LiveryProject {
     pub version: u32,
     pub name: String,
     /// Readable car name: `BMW M4 LMGT3`.
     pub car: String,
     pub template: TemplateRef,
-    /// File of the livery image in the folder (`customskin.tga`), if there is one.
+    /// Base image the layers are drawn on (`sources/base.tga`), relative to the folder.
     #[serde(default)]
     pub livery: Option<String>,
     #[serde(default)]
@@ -69,6 +73,9 @@ pub struct LiveryProject {
     pub shown_layers: Vec<usize>,
     #[serde(default)]
     pub hidden_layers: Vec<usize>,
+    /// The livery's own layers, bottom to top.
+    #[serde(default)]
+    pub layers: Vec<EditLayer>,
     #[serde(default)]
     pub pins: Vec<Pin>,
     /// RFC 3339 with the local offset.
@@ -125,7 +132,7 @@ impl LiveryProject {
 }
 
 /// A livery of the library: its folder and its project.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
     pub dir: PathBuf,
     pub project: LiveryProject,
@@ -303,6 +310,7 @@ pub fn create(root: &Path, name: &str, template: &Path) -> Result<Entry, Library
         livery_hidden: false,
         shown_layers: Vec::new(),
         hidden_layers: Vec::new(),
+        layers: Vec::new(),
         pins: Vec::new(),
         created: now.clone(),
         modified: now,
@@ -375,42 +383,69 @@ pub fn duplicate(dir: &Path, new_name: &str) -> Result<Entry, LibraryError> {
     })
 }
 
-/// Copies a livery image (and its region map) into the project folder as `customskin.<ext>`,
-/// and returns the file name to record in the project. A file already in the folder is kept
-/// as it is.
+fn remove_if_present(path: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
+/// Copies an image (and its region map) into the livery's `sources` folder as its base image,
+/// `sources/base.<ext>`, and returns that path to record in the project. A file already in
+/// the livery's folder is used where it is.
 pub fn import_livery(dir: &Path, source: &Path) -> Result<String, LibraryError> {
-    let name_of = |p: &Path| {
-        p.file_name()
-            .map(|n| n.to_string_lossy().into_owned())
-            .unwrap_or_default()
-    };
-    let inside = match (source.parent(), dir.canonicalize(), source.canonicalize()) {
-        (Some(_), Ok(d), Ok(s)) => s.parent() == Some(d.as_path()),
-        _ => false,
-    };
-    if inside {
-        return Ok(name_of(source));
+    if let (Ok(d), Ok(s)) = (dir.canonicalize(), source.canonicalize())
+        && let Ok(rel) = s.strip_prefix(&d)
+    {
+        return Ok(rel.to_string_lossy().replace('\\', "/"));
     }
     let ext = source
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_else(|| "tga".to_owned());
-    std::fs::create_dir_all(dir)?;
-    let file = format!("{SKIN_STEM}.{ext}");
-    let region = dir.join(format!("{SKIN_STEM}_region.{ext}"));
+    let sources = dir.join(SOURCES_DIR);
+    std::fs::create_dir_all(&sources)?;
+    let region = sources.join(format!("{BASE_STEM}_region.{ext}"));
     match livery::region_path(source) {
         Some(r) => {
             std::fs::copy(r, &region)?;
         }
         // The previous image's region map does not describe the new one.
-        None => match std::fs::remove_file(&region) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        },
+        None => remove_if_present(&region)?,
     }
-    std::fs::copy(source, dir.join(&file))?;
-    Ok(file)
+    std::fs::copy(source, sources.join(format!("{BASE_STEM}.{ext}")))?;
+    Ok(format!("{SOURCES_DIR}/{BASE_STEM}.{ext}"))
+}
+
+/// Older projects kept their base image as `customskin.<ext>` at the root of the folder,
+/// where the export now goes: it moves to `sources/base.<ext>`. Returns true if it moved.
+pub fn migrate_base(dir: &Path, project: &mut LiveryProject) -> Result<bool, LibraryError> {
+    let Some(file) = project.livery.clone() else {
+        return Ok(false);
+    };
+    let path = Path::new(&file);
+    let at_root = path.components().count() == 1;
+    let is_skin = path
+        .file_stem()
+        .is_some_and(|s| s.to_string_lossy().eq_ignore_ascii_case(SKIN_STEM));
+    if !at_root || !is_skin {
+        return Ok(false);
+    }
+    let ext = path
+        .extension()
+        .map(|e| e.to_string_lossy().to_lowercase())
+        .unwrap_or_else(|| "tga".to_owned());
+    let sources = dir.join(SOURCES_DIR);
+    std::fs::create_dir_all(&sources)?;
+    let old = dir.join(&file);
+    if let Some(region) = livery::region_path(&old) {
+        std::fs::rename(region, sources.join(format!("{BASE_STEM}_region.{ext}")))?;
+    }
+    if old.is_file() {
+        std::fs::rename(&old, sources.join(format!("{BASE_STEM}.{ext}")))?;
+    }
+    project.livery = Some(format!("{SOURCES_DIR}/{BASE_STEM}.{ext}"));
+    Ok(true)
 }
 
 /// Writes the thumbnail of a livery from a square RGBA image.
@@ -521,33 +556,46 @@ mod tests {
         let a = create(&lib, "Première", Path::new(BMW)).unwrap();
         std::fs::write(a.dir.join(SOURCES_DIR).join("logo.png"), b"logo").unwrap();
 
-        // Import: copied as customskin.<ext> with its region map.
+        // Import: copied as sources/base.<ext> with its region map.
         let out = root.join("out");
         std::fs::create_dir_all(&out).unwrap();
         std::fs::write(out.join("v3.TGA"), b"skin").unwrap();
         std::fs::write(out.join("v3_region.TGA"), b"region").unwrap();
         assert_eq!(
             import_livery(&a.dir, &out.join("v3.TGA")).unwrap(),
-            "customskin.tga"
+            "sources/base.tga"
         );
+        let base = a.dir.join(SOURCES_DIR);
+        assert_eq!(std::fs::read(base.join("base.tga")).unwrap(), b"skin");
         assert_eq!(
-            std::fs::read(a.dir.join("customskin.tga")).unwrap(),
-            b"skin"
-        );
-        assert_eq!(
-            std::fs::read(a.dir.join("customskin_region.tga")).unwrap(),
+            std::fs::read(base.join("base_region.tga")).unwrap(),
             b"region"
         );
-        // Already in the folder: nothing copied, its own name is kept.
-        std::fs::write(a.dir.join("essai.png"), b"png").unwrap();
+        // Already in the folder: nothing copied, its own path is kept.
+        std::fs::write(base.join("essai.png"), b"png").unwrap();
         assert_eq!(
-            import_livery(&a.dir, &a.dir.join("essai.png")).unwrap(),
-            "essai.png"
+            import_livery(&a.dir, &base.join("essai.png")).unwrap(),
+            "sources/essai.png"
         );
         // An image without a region map removes the stale one.
         std::fs::write(out.join("v4.tga"), b"skin4").unwrap();
         import_livery(&a.dir, &out.join("v4.tga")).unwrap();
-        assert!(!a.dir.join("customskin_region.tga").exists());
+        assert!(!base.join("base_region.tga").exists());
+
+        // A project of the first version: its customskin.tga moves to sources/base.tga.
+        std::fs::write(a.dir.join("customskin.tga"), b"old").unwrap();
+        std::fs::write(a.dir.join("customskin_region.tga"), b"oldregion").unwrap();
+        let mut p = load(&a.dir).unwrap().project;
+        p.livery = Some("customskin.tga".into());
+        assert!(migrate_base(&a.dir, &mut p).unwrap());
+        assert_eq!(p.livery.as_deref(), Some("sources/base.tga"));
+        assert_eq!(std::fs::read(base.join("base.tga")).unwrap(), b"old");
+        assert_eq!(
+            std::fs::read(base.join("base_region.tga")).unwrap(),
+            b"oldregion"
+        );
+        assert!(!a.dir.join("customskin.tga").exists());
+        assert!(!migrate_base(&a.dir, &mut p).unwrap());
 
         let renamed = rename(&a.dir, "Deuxième : la suite").unwrap();
         assert_eq!(renamed.project.name, "Deuxième : la suite");
@@ -556,7 +604,7 @@ mod tests {
             lib.join("BMW M4 LMGT3").join("Deuxième la suite")
         );
         assert!(!a.dir.exists());
-        assert!(renamed.dir.join("customskin.tga").is_file());
+        assert!(renamed.dir.join(SOURCES_DIR).join("base.tga").is_file());
 
         let copy = duplicate(&renamed.dir, "Copie").unwrap();
         assert_eq!(copy.project.name, "Copie");
