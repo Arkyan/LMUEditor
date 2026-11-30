@@ -179,6 +179,8 @@ struct EditorApp {
     /// Template browser shown as a dialog (when a template is already open).
     browser_open: bool,
     help_open: bool,
+    /// The help was opened this frame (from a menu): that click does not close it.
+    help_just_opened: bool,
     /// Where the "?" button is: a click on it must not count as "clicked elsewhere".
     help_button: Option<Rect>,
     livery: Option<OpenLivery>,
@@ -2613,6 +2615,7 @@ impl EditorApp {
                     }
                     if ui.button(texts::HELP).clicked() {
                         self.help_open = true;
+                        self.help_just_opened = true;
                         ui.close();
                     }
                 });
@@ -3039,7 +3042,9 @@ impl EditorApp {
         let on_button = ctx
             .input(|i| i.pointer.interact_pos())
             .is_some_and(|p| self.help_button.is_some_and(|r| r.contains(p)));
-        if (resp.clicked_elsewhere() && !on_button)
+        // The click on the menu item that opened it is not a click elsewhere.
+        let just_opened = std::mem::take(&mut self.help_just_opened);
+        if (resp.clicked_elsewhere() && !on_button && !just_opened)
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
             self.help_open = false;
@@ -3047,7 +3052,6 @@ impl EditorApp {
     }
 }
 
-/// Thin vertical rule between toolbar groups.
 /// What Claude asks of the folders (the `folder` tool).
 fn folder_command(
     f: &lmueditor_mcp::FolderArgs,
@@ -3180,6 +3184,7 @@ fn put_in_named_folder(folders: &mut Vec<folders::Folder>, layer: u32, name: &st
     folders::put(folders, layer, Some(id));
 }
 
+/// Thin vertical rule between toolbar groups.
 fn divider(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(17.0, 22.0), Sense::hover());
     ui.painter().vline(
@@ -4859,7 +4864,28 @@ mod tests {
         h.state_mut().doc.as_mut().unwrap().edit.selected = Some(first);
         h.run_steps(3);
         shot(&mut h, "tour_4_fill_selected");
+        // A logo limited to a piece with a long name: its inspector.
+        let logo = h
+            .state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .project
+            .layers
+            .iter()
+            .find(|l| l.name == "RACCOON")
+            .map(|l| l.id);
+        h.state_mut().doc.as_mut().unwrap().edit.selected = logo;
+        h.run_steps(3);
+        shot(&mut h, "tour_4b_text_selected");
         h.state_mut().doc.as_mut().unwrap().edit.selected = None;
+        click(&mut h, texts::MORE_MENU);
+        click(&mut h, texts::HELP);
+        h.run_steps(2);
+        assert!(h.state().help_open, "the help stays open");
+        shot(&mut h, "tour_4c_help");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
         h.state_mut().tab = SideTab::Layers;
         h.run_steps(3);
         shot(&mut h, "tour_5_template_layers");

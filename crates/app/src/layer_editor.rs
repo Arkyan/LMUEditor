@@ -128,7 +128,14 @@ fn target(
 ) -> (bool, bool) {
     let (mut pick, mut all) = (false, false);
     field(ui, label, |ui| {
-        ui.add(egui::Label::new(piece_label(profile, piece)).truncate());
+        // The name, cut where the buttons begin (it never runs under them).
+        let buttons = if piece.is_some() { 64.0 } else { 34.0 };
+        let w = (ui.available_width() - buttons).max(20.0);
+        ui.allocate_ui(Vec2::new(w, 26.0), |ui| {
+            ui.set_max_width(w);
+            ui.add(egui::Label::new(piece_label(profile, piece)).truncate())
+                .on_hover_text(piece_label(profile, piece).text());
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if piece.is_some()
                 && widgets::icon_button(ui, theme::icon::CLOSE, texts::ALL_PIECES).clicked()
@@ -160,7 +167,11 @@ fn outline_field(ui: &mut egui::Ui, outline: &mut Option<Outline>, palette: &[[u
     field(ui, texts::FIELD_OUTLINE, |ui| {
         optional(
             ui,
-            "",
+            if outline.is_some() {
+                ""
+            } else {
+                texts::ADD_OUTLINE
+            },
             outline,
             Outline {
                 width: 6.0,
@@ -178,7 +189,11 @@ fn shadow_field(ui: &mut egui::Ui, shadow: &mut Option<Shadow>) {
     field(ui, texts::FIELD_SHADOW, |ui| {
         optional(
             ui,
-            "",
+            if shadow.is_some() {
+                ""
+            } else {
+                texts::ADD_SHADOW
+            },
             shadow,
             Shadow {
                 dx: 6.0,
@@ -211,13 +226,25 @@ fn placement(
         number(ui, &mut p.rotation, 0.5, "°", (-360.0, 360.0));
         p.rotation = normalize_angle(p.rotation);
         // A quarter turn either way (logos on the roof read from the front at -90°).
-        for (label, a) in [("-90°", -90.0), ("+90°", 90.0)] {
+        // A turning arrow and "90°": not read as a second value next to the angle.
+        for (icon, a, hint) in [
+            (theme::icon::UNDO, -90.0, texts::QUARTER_LEFT),
+            (theme::icon::REDO, 90.0, texts::QUARTER_RIGHT),
+        ] {
+            let mut job = egui::text::LayoutJob::default();
+            job.append(
+                &icon.to_string(),
+                0.0,
+                egui::TextFormat::simple(theme::icons(11.0), theme::TEXT_WEAK),
+            );
+            job.append(
+                "90°",
+                4.0,
+                egui::TextFormat::simple(theme::body(11.5), theme::TEXT),
+            );
             if ui
-                .add(
-                    egui::Button::new(RichText::new(label).size(11.5))
-                        .min_size(Vec2::new(0.0, 22.0)),
-                )
-                .on_hover_text(texts::QUARTER_TURN)
+                .add(egui::Button::new(job).min_size(Vec2::new(0.0, 22.0)))
+                .on_hover_text(hint)
                 .clicked()
             {
                 p.rotation = normalize_angle(p.rotation + a);
@@ -482,7 +509,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
                 .on_hover_text(texts::REMOVE_BACKGROUND_HINT);
             });
             field(ui, texts::FIELD_RECOLOR, |ui| {
-                optional(ui, "", recolor, [255, 255, 255]);
+                optional(ui, texts::RECOLOR_ON, recolor, [255, 255, 255]);
                 if let Some(c) = recolor {
                     color(ui, c, palette);
                 }
