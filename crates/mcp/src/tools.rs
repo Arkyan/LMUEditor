@@ -43,7 +43,8 @@ template's stickers stay on top, as in the game; set_template_layers hides one t
 not have (find it with list_layers or probe). To remove the template's carbon somewhere, add a \
 zone (or a fill of the piece) with material \"paint\" and material_only true: a carbon eraser that \
 draws nothing; render_region with the materials overlay shows the result at once. Keep a long \
-layer list tidy with folders (the folder tool, or the folder field of add_layer). Check the result with render_region, then \
+layer list tidy with folders (the folder tool, or the folder field of add_layer). A stripe or a \
+liseré is one path layer (add_layer type path, points from piece_edge), never a chain of zones. Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
 // ---------------------------------------------------------------- arguments
@@ -64,6 +65,27 @@ pub struct ProbeArgs {
     pub x: u32,
     /// Texture y (0 = top).
     pub y: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PieceEdgeArgs {
+    pub piece: u16,
+    /// Where the line starts, near the edge ([x, y]); with `to`. Without them: all round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<[f32; 2]>,
+    /// Where it ends, near the edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<[f32; 2]>,
+    /// The longer way round from `from` to `to` (default: the shorter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long: Option<bool>,
+    /// Texels inside the piece (negative: outside). For a stripe flush with the edge: inset
+    /// = half its width; or 0 and a width twice the stripe's, the piece cutting the outer half.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset: Option<f32>,
+    /// Texels between points (default 16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -89,7 +111,8 @@ pub struct NoArgs {}
 #[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LayerArgs {
     /// add_layer: "fill", "zone" (rectangle or ellipse), "band" (a zone along the car, on its
-    /// axis, with pinstripes), "image" or "text".
+    /// axis, with pinstripes), "path" (a smooth line through `points`: a pinstripe, a liseré
+    /// along an edge, a curve; one layer however long), "image" or "text".
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     /// Name shown in the editor's layer list ("TOTAL left door").
@@ -120,9 +143,25 @@ pub struct LayerArgs {
     /// Text: font size in texture pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<f32>,
-    /// Image: width in texture pixels (height follows the image's proportions).
+    /// Image: width in texture pixels (height follows the image's proportions). Zone: its
+    /// width. Path: the line's thickness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
+    /// Path: its points, texture pixels [x, y] (piece_edge gives the points of a piece's edge).
+    /// Given again, they replace the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<[f32; 2]>>,
+    /// Path: its colours, "#rrggbb", in equal parts along its length (["#0055a4", "#ffffff",
+    /// "#ef4135"]: a French tricolour in one layer). One colour: `color`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<Vec<String>>,
+    /// Path: a smooth curve through its points (true, the default for a new path) or straight
+    /// segments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    /// Path: back to its first point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<bool>,
     /// Image or text: centre x. Default for a new layer: the roomiest point of `piece`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<f32>,
@@ -595,6 +634,47 @@ impl LmuTools {
                 })
                 .collect();
             ok_json(Value::Array(pins))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Points of a piece's edge, smoothed: from the edge point nearest `from` to the one nearest `to` (the shorter way round, or the longer with long), or all around it; `inset` texels inside the piece. Give them to add_layer type path (with the same piece) for a stripe that follows the edge cleanly, in one layer: no chain of small zones."
+    )]
+    async fn piece_edge(
+        &self,
+        Parameters(args): Parameters<PieceEdgeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run("piece_edge", forward, |p| {
+            let Some(pieces) = p.pieces.as_ref() else {
+                return tool_error("no_pieces", "The pieces of this template are not known.");
+            };
+            if pieces.piece(args.piece).is_none() {
+                return tool_error("no_piece", &format!("No piece {}.", args.piece));
+            }
+            let ends = match (args.from, args.to) {
+                (Some(a), Some(b)) => Some((a, b)),
+                (None, None) => None,
+                _ => return tool_error("ends", "Give both from and to, or neither (all round)."),
+            };
+            match pieces.edge_line(
+                args.piece,
+                ends,
+                args.long.unwrap_or(false),
+                args.inset.unwrap_or(0.0),
+                args.step.unwrap_or(16.0),
+            ) {
+                None => tool_error("no_edge", "This piece has no edge to follow."),
+                Some((points, closed)) => ok_json(json!({
+                    "piece": args.piece,
+                    "closed": closed,
+                    "points": points
+                        .iter()
+                        .map(|q| [(q[0] * 10.0).round() / 10.0, (q[1] * 10.0).round() / 10.0])
+                        .collect::<Vec<_>>(),
+                })),
+            }
         })
         .await
     }

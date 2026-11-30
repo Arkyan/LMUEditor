@@ -95,6 +95,8 @@ pub mod icon {
     pub const CHAT: char = '\u{E8BD}';
     pub const ATTACH: char = '\u{E723}';
     pub const ERASER: char = '\u{E75C}';
+    /// Segoe Fluent "Pen".
+    pub const PATH: char = '\u{EDC6}';
     pub const ZONE: char = '\u{E739}';
     pub const ELLIPSE: char = '\u{EA3A}';
     pub const BAND: char = '\u{F16E}';

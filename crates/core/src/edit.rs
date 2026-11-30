@@ -164,6 +164,21 @@ pub enum Kind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shadow: Option<Shadow>,
     },
+    /// A line through points (a pinstripe, a liseré along an edge): `width` thick, round ends,
+    /// smooth through its points if asked, in one colour or several in equal parts along its
+    /// length (a tricolour). Cut by its piece like a zone: a line along a piece's edge, half
+    /// outside it, ends exactly on the edge.
+    Path {
+        /// Its points, texture pixels, from its centre (`place`).
+        points: Vec<[f32; 2]>,
+        width: f32,
+        colors: Vec<[u8; 3]>,
+        #[serde(default)]
+        smooth: bool,
+        #[serde(default)]
+        closed: bool,
+        place: Placement,
+    },
     /// A line (or lines) of text. `font` is a file name of the Windows fonts folder
     /// (`ariblk.ttf`) or a font file of the livery folder; `size` is the font size in pixels.
     Text {
@@ -262,6 +277,16 @@ impl EditLayer {
                 place.y = y;
                 place.rotation = angle(-place.rotation);
             }
+            // Reflected: its points across the axis.
+            Kind::Path { place, points, .. } => {
+                let y = axis as f32 - place.y;
+                place.clip = mirror_clip(place.clip, place.x, y, pieces, profile);
+                place.y = y;
+                place.rotation = angle(-place.rotation);
+                for p in points.iter_mut() {
+                    p[1] = -p[1];
+                }
+            }
             Kind::Image { place, .. } | Kind::Text { place, .. } => {
                 let y = axis as f32 - place.y;
                 let from = match place.clip {
@@ -290,18 +315,20 @@ impl EditLayer {
     pub fn placement(&self) -> Option<&Placement> {
         match &self.kind {
             Kind::Fill { .. } => None,
-            Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
-                Some(place)
-            }
+            Kind::Zone { place, .. }
+            | Kind::Path { place, .. }
+            | Kind::Image { place, .. }
+            | Kind::Text { place, .. } => Some(place),
         }
     }
 
     pub fn placement_mut(&mut self) -> Option<&mut Placement> {
         match &mut self.kind {
             Kind::Fill { .. } => None,
-            Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
-                Some(place)
-            }
+            Kind::Zone { place, .. }
+            | Kind::Path { place, .. }
+            | Kind::Image { place, .. }
+            | Kind::Text { place, .. } => Some(place),
         }
     }
 
@@ -824,6 +851,126 @@ fn effects(
 }
 
 /// A zone drawn upright, `w` × `h` plus its pinstripes, 4 × 4 samples per texel.
+/// The line a path draws: its points, or a smooth curve through them (Catmull-Rom); closed,
+/// back to the first.
+pub fn path_line(points: &[[f32; 2]], smooth: bool, closed: bool) -> Vec<[f32; 2]> {
+    let n = points.len();
+    if !smooth || n < 3 {
+        let mut v = points.to_vec();
+        if closed && n > 2 {
+            v.push(points[0]);
+        }
+        return v;
+    }
+    let get = |i: isize| -> [f32; 2] {
+        if closed {
+            points[i.rem_euclid(n as isize) as usize]
+        } else {
+            points[i.clamp(0, n as isize - 1) as usize]
+        }
+    };
+    let spans = if closed { n } else { n - 1 };
+    let mut out = Vec::new();
+    for s in 0..spans as isize {
+        let (p0, p1, p2, p3) = (get(s - 1), get(s), get(s + 1), get(s + 2));
+        let len = ((p2[0] - p1[0]).powi(2) + (p2[1] - p1[1]).powi(2)).sqrt();
+        let steps = ((len / 3.0) as usize).clamp(4, 96);
+        for k in 0..steps {
+            let t = k as f32 / steps as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            let c = |i: usize| {
+                0.5 * (2.0 * p1[i]
+                    + (-p0[i] + p2[i]) * t
+                    + (2.0 * p0[i] - 5.0 * p1[i] + 4.0 * p2[i] - p3[i]) * t2
+                    + (-p0[i] + 3.0 * p1[i] - 3.0 * p2[i] + p3[i]) * t3)
+            };
+            out.push([c(0), c(1)]);
+        }
+    }
+    out.push(if closed { points[0] } else { points[n - 1] });
+    out
+}
+
+/// Box of a line, `margin` around it.
+fn line_bounds(line: &[[f32; 2]], margin: f32) -> Option<[f32; 4]> {
+    let first = line.first()?;
+    let mut b = [first[0], first[1], first[0], first[1]];
+    for p in line {
+        b = [
+            b[0].min(p[0]),
+            b[1].min(p[1]),
+            b[2].max(p[0]),
+            b[3].max(p[1]),
+        ];
+    }
+    Some([b[0] - margin, b[1] - margin, b[2] + margin, b[3] + margin])
+}
+
+/// Draws a path: antialiased, round ends and joins, its colours in equal parts along its length.
+/// Returns the image and where its centre is from the path's centre.
+fn render_path(
+    points: &[[f32; 2]],
+    width: f32,
+    colors: &[[u8; 3]],
+    smooth: bool,
+    closed: bool,
+) -> Option<(image::RgbaImage, [f32; 2])> {
+    let line = path_line(points, smooth, closed);
+    if line.len() < 2 || colors.is_empty() {
+        return None;
+    }
+    let hw = (width / 2.0).max(0.25);
+    let [bx0, by0, bx1, by1] = line_bounds(&line, hw + 2.0)?;
+    let (ox, oy) = (bx0.floor(), by0.floor());
+    let w = ((bx1 - ox).ceil() as u32).clamp(1, 8192);
+    let h = ((by1 - oy).ceil() as u32).clamp(1, 8192);
+    // Nearest point of the line for each texel near it: distance, and how far along it is.
+    let mut dist = vec![f32::INFINITY; (w * h) as usize];
+    let mut along = vec![0f32; (w * h) as usize];
+    let mut done = 0f32;
+    for seg in line.windows(2) {
+        let ([ax, ay], [bx, by]) = (seg[0], seg[1]);
+        let (dx, dy) = (bx - ax, by - ay);
+        let len2 = dx * dx + dy * dy;
+        let len = len2.sqrt();
+        let x0 = ((ax.min(bx) - hw - 1.0 - ox).floor().max(0.0)) as u32;
+        let y0 = ((ay.min(by) - hw - 1.0 - oy).floor().max(0.0)) as u32;
+        let x1 = ((ax.max(bx) + hw + 1.0 - ox).ceil() as u32).min(w);
+        let y1 = ((ay.max(by) + hw + 1.0 - oy).ceil() as u32).min(h);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (px, py) = (ox + x as f32 + 0.5, oy + y as f32 + 0.5);
+                let u = if len2 > 0.0 {
+                    (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let (qx, qy) = (ax + u * dx - px, ay + u * dy - py);
+                let d = (qx * qx + qy * qy).sqrt();
+                let i = (y * w + x) as usize;
+                if d < dist[i] {
+                    dist[i] = d;
+                    along[i] = done + u * len;
+                }
+            }
+        }
+        done += len;
+    }
+    let total = done.max(1e-3);
+    let k = colors.len();
+    let mut img = image::RgbaImage::new(w, h);
+    for (i, p) in img.pixels_mut().enumerate() {
+        let a = (hw - dist[i] + 0.5).clamp(0.0, 1.0);
+        if a <= 0.0 {
+            continue;
+        }
+        let c = colors[(((along[i] / total) * k as f32) as usize).min(k - 1)];
+        *p = image::Rgba([c[0], c[1], c[2], (a * 255.0).round() as u8]);
+    }
+    let centre = [ox + w as f32 / 2.0, oy + h as f32 / 2.0];
+    Some((img, centre))
+}
+
 fn render_zone(
     w: f32,
     h: f32,
@@ -1143,6 +1290,24 @@ pub fn rasterize(
             let placed = self::place(&img, place.x, place.y, place.rotation);
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
+        Kind::Path {
+            points,
+            width,
+            colors,
+            smooth,
+            closed,
+            place,
+        } => {
+            let Some((img, [ox, oy])) = render_path(points, *width, colors, *smooth, *closed)
+            else {
+                return Ok(None);
+            };
+            // The image's centre, from the path's, turned with it.
+            let (sin, cos) = place.rotation.to_radians().sin_cos();
+            let (cx, cy) = (place.x + ox * cos - oy * sin, place.y + ox * sin + oy * cos);
+            let placed = self::place(&img, cx, cy, place.rotation);
+            clip(placed, place.clip, layer.opacity, None, pieces)
+        }
         Kind::Image {
             file,
             width,
@@ -1225,6 +1390,14 @@ pub(crate) fn drawing(
             edge,
             ..
         } => Some(render_zone(*width, *height, *shape, *edge, *color)),
+        Kind::Path {
+            points,
+            width,
+            colors,
+            smooth,
+            closed,
+            ..
+        } => render_path(points, *width, colors, *smooth, *closed).map(|(img, _)| img),
         Kind::Image {
             file,
             width,
@@ -1260,6 +1433,17 @@ pub fn natural_size(layer: &EditLayer, assets: &mut Assets) -> Option<(f32, f32)
     match &layer.kind {
         Kind::Fill { .. } => None,
         Kind::Zone { width, height, .. } => Some((*width, *height)),
+        Kind::Path {
+            points,
+            width,
+            smooth,
+            closed,
+            ..
+        } => {
+            let line = path_line(points, *smooth, *closed);
+            let [x0, y0, x1, y1] = line_bounds(&line, *width / 2.0)?;
+            Some((x1 - x0, y1 - y0))
+        }
         Kind::Image { file, width, .. } => {
             let img = assets.image(file).ok()?;
             let (w, h) = image_size(&img, *width);
@@ -1844,5 +2028,63 @@ mod tests {
         eraser.material_only = false;
         let json = serde_json::to_string(&eraser).unwrap();
         assert!(!json.contains("material_only"));
+    }
+
+    #[test]
+    fn a_path_is_smooth_and_its_colours_follow_its_length() {
+        let (img, centre) = render_path(
+            &[[-30.0, 0.0], [30.0, 0.0]],
+            3.0,
+            &[[255, 0, 0], [255, 255, 255], [0, 0, 255]],
+            false,
+            false,
+        )
+        .unwrap();
+        let (w, h) = img.dimensions();
+        assert!(w >= 64 && h >= 8);
+        let at = |x: f32, y: f32| {
+            let (ix, iy) = (
+                (x - centre[0] + w as f32 / 2.0) as u32,
+                (y - centre[1] + h as f32 / 2.0) as u32,
+            );
+            img.get_pixel(ix, iy).0
+        };
+        assert_eq!(at(-20.0, 0.5), [255, 0, 0, 255]);
+        assert_eq!(at(0.0, 0.5), [255, 255, 255, 255]);
+        assert_eq!(at(20.0, 0.5), [0, 0, 255, 255]);
+        // Antialiased edge, nothing beyond.
+        let edge = at(0.0, 1.5)[3];
+        assert!(edge > 0 && edge < 255, "{edge}");
+        assert_eq!(at(0.0, 3.5)[3], 0);
+        // Smooth: a curve through three points passes through them.
+        let line = path_line(&[[0.0, 0.0], [10.0, 10.0], [20.0, 0.0]], true, false);
+        assert!(line.len() > 6);
+        assert!(
+            line.iter()
+                .any(|p| (p[0] - 10.0).abs() < 0.01 && (p[1] - 10.0).abs() < 0.01)
+        );
+        assert_eq!(line.last(), Some(&[20.0, 0.0]));
+        // Drawn where it is placed, cut by its piece.
+        let pieces = pieces();
+        let layer = layer(Kind::Path {
+            points: vec![[-4.0, 0.0], [4.0, 0.0]],
+            width: 2.0,
+            colors: vec![[10, 200, 10]],
+            smooth: false,
+            closed: false,
+            place: Placement {
+                x: 5.0,
+                y: 6.0,
+                rotation: 0.0,
+                clip: Clip::Piece(1),
+                sticker: false,
+            },
+        });
+        let r = rasterize(&layer, &pieces, &mut Assets::new(&temp("path")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.alpha_at(4, 6, &pieces.labels, 16), 255);
+        // Beyond piece 1 (x >= 8): cut.
+        assert_eq!(r.alpha_at(8, 6, &pieces.labels, 16), 0);
     }
 }

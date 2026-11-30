@@ -209,6 +209,47 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
                 place.clip = clip_of(v);
             }
         }
+        Kind::Path {
+            points,
+            width,
+            colors,
+            smooth,
+            closed,
+            place,
+        } => {
+            if let Some(v) = color {
+                *colors = vec![v];
+            }
+            if let Some(list) = &a.colors {
+                let parsed = list
+                    .iter()
+                    .map(|c| parse_color(c))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if parsed.is_empty() {
+                    return Err("colors: at least one".into());
+                }
+                *colors = parsed;
+            }
+            if let Some(w) = a.width {
+                *width = w.clamp(0.5, 2048.0);
+            }
+            if let Some(v) = a.smooth {
+                *smooth = v;
+            }
+            if let Some(v) = a.closed {
+                *closed = v;
+            }
+            if let Some(abs) = &a.points {
+                let (centre, rel) = path_points(abs)?;
+                *points = rel;
+                place.x = centre[0];
+                place.y = centre[1];
+                place.rotation = 0.0;
+            }
+            if let Some(v) = piece {
+                place.clip = clip_of(v);
+            }
+        }
         Kind::Image {
             file,
             width,
@@ -303,6 +344,26 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
     Ok(())
 }
 
+/// A path's points given on the texture: its centre (the middle of their box) and the points
+/// from it.
+fn path_points(abs: &[[f32; 2]]) -> Result<([f32; 2], Vec<[f32; 2]>), String> {
+    if abs.len() < 2 {
+        return Err("points: at least two".into());
+    }
+    if abs.len() > 20_000 {
+        return Err("points: at most 20000".into());
+    }
+    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+    for p in abs {
+        if !p[0].is_finite() || !p[1].is_finite() {
+            return Err("points: numbers only".into());
+        }
+        (x0, y0, x1, y1) = (x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1]));
+    }
+    let c = [((x0 + x1) / 2.0).round(), ((y0 + y1) / 2.0).round()];
+    Ok((c, abs.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect()))
+}
+
 /// A new layer from add_layer's fields.
 pub fn new_layer(
     a: &LayerArgs,
@@ -351,6 +412,27 @@ pub fn new_layer(
                 },
             )
         }
+        "path" => {
+            let abs = a
+                .points
+                .as_deref()
+                .ok_or("a path layer needs `points` (piece_edge gives a piece's edge)")?;
+            let (centre, points) = path_points(abs)?;
+            place.x = centre[0];
+            place.y = centre[1];
+            place.sticker = false;
+            (
+                "Tracé".to_owned(),
+                Kind::Path {
+                    points,
+                    width: 12.0,
+                    colors: vec![[245, 245, 245]],
+                    smooth: true,
+                    closed: false,
+                    place,
+                },
+            )
+        }
         "image" => {
             let f = a.file.as_deref().ok_or("an image layer needs `file`")?;
             let file = library::import_source(t.dir, std::path::Path::new(f))
@@ -391,7 +473,7 @@ pub fn new_layer(
         }
         other => {
             return Err(format!(
-                "type {other:?}: expected \"fill\", \"zone\", \"band\", \"image\" or \"text\""
+                "type {other:?}: expected \"fill\", \"zone\", \"band\", \"path\", \"image\" or \"text\""
             ));
         }
     };

@@ -243,6 +243,19 @@ impl Editing {
                     (Kind::Text { size: s0, .. }, Kind::Text { size, .. }) => {
                         *size = (s0 * f).round().clamp(4.0, 2048.0);
                     }
+                    (
+                        Kind::Path {
+                            points: p0,
+                            width: w0,
+                            ..
+                        },
+                        Kind::Path { points, width, .. },
+                    ) => {
+                        for (p, o) in points.iter_mut().zip(p0) {
+                            *p = [o[0] * f, o[1] * f];
+                        }
+                        *width = (w0 * f).clamp(0.5, 2048.0);
+                    }
                     _ => {}
                 }
             }

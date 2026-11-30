@@ -18,6 +18,8 @@ pub enum InfoAction {
     RemoveCarbon(u16),
     /// A fill of this piece, to choose its colour.
     PaintPiece(u16),
+    /// A line all round this piece's edge, just inside it.
+    TraceEdge(u16),
 }
 
 /// What the panel shows.
@@ -161,6 +163,13 @@ fn selected_piece(ui: &mut egui::Ui, cx: &InfoContext, action: &mut InfoAction) 
         {
             *action = InfoAction::RemoveCarbon(piece.id);
         }
+    }
+    if cx.editable
+        && widgets::button(ui, Some(theme::icon::PATH), texts::TRACE_EDGE, false)
+            .on_hover_text(texts::TRACE_EDGE_HINT)
+            .clicked()
+    {
+        *action = InfoAction::TraceEdge(piece.id);
     }
     if widgets::button(ui, Some(theme::icon::FIT), texts::FRAME_PIECE, false).clicked() {
         *action = InfoAction::Frame(piece.bbox);

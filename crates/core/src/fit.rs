@@ -182,6 +182,12 @@ pub fn largest(
             *width = (*width * scale).floor().max(1.0);
             *height = (*height * scale).floor().max(1.0);
         }
+        Kind::Path { points, width, .. } => {
+            for p in points.iter_mut() {
+                *p = [p[0] * scale, p[1] * scale];
+            }
+            *width = (*width * scale).max(1.0);
+        }
         Kind::Image { width, .. } => *width = (*width * scale).floor().max(4.0),
         Kind::Text { size, .. } => *size = (*size * scale).floor().max(4.0),
         Kind::Fill { .. } => return Err(FitError::NotPlaced),

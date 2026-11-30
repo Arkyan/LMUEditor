@@ -147,6 +147,168 @@ impl Pieces {
             .then_some((x, my as u32))
     }
 
+    /// Outer edge of a piece: its boundary texels in order around it (texel centres), traced
+    /// with the 8 neighbours of each.
+    pub fn outline(&self, id: u16) -> Vec<[f32; 2]> {
+        let Some(piece) = self.piece(id) else {
+            return Vec::new();
+        };
+        let n = self.size as i64;
+        let inside = |x: i64, y: i64| {
+            x >= 0 && y >= 0 && x < n && y < n && self.labels[(y * n + x) as usize] == id
+        };
+        let [x0, y0, x1, y1] = piece.bbox.map(|v| v as i64);
+        let Some(start) = (y0..y1)
+            .flat_map(|y| (x0..x1).map(move |x| (x, y)))
+            .find(|&(x, y)| inside(x, y))
+        else {
+            return Vec::new();
+        };
+        // Clockwise, y down: E, SE, S, SW, W, NW, N, NE.
+        const DIRS: [(i64, i64); 8] = [
+            (1, 0),
+            (1, 1),
+            (0, 1),
+            (-1, 1),
+            (-1, 0),
+            (-1, -1),
+            (0, -1),
+            (1, -1),
+        ];
+        let mut out = vec![[start.0 as f32 + 0.5, start.1 as f32 + 0.5]];
+        let (mut c, mut dir) = (start, 0usize);
+        // The first step, to stop when it is taken again from the start.
+        let mut first: Option<((i64, i64), usize)> = None;
+        for _ in 0..(piece.area as usize * 4 + 16) {
+            // Search clockwise from the neighbour after the one we came back to.
+            let from = (dir + 6) % 8;
+            let next = (0..8).map(|k| (from + k) % 8).find(|&d| {
+                let (dx, dy) = DIRS[d];
+                inside(c.0 + dx, c.1 + dy)
+            });
+            let Some(d) = next else { break };
+            let nc = (c.0 + DIRS[d].0, c.1 + DIRS[d].1);
+            match first {
+                None => first = Some((nc, d)),
+                Some(f) if c == start && f == (nc, d) => {
+                    out.pop();
+                    break;
+                }
+                _ => {}
+            }
+            c = nc;
+            dir = d;
+            out.push([c.0 as f32 + 0.5, c.1 as f32 + 0.5]);
+        }
+        out
+    }
+
+    /// A line along a piece's edge: from the edge point nearest `from` to the one nearest `to`,
+    /// the shorter way round (the longer with `long`), else all around (closed); smoothed, a
+    /// point every `step` texels, `inset` texels inside the piece (outside if negative).
+    pub fn edge_line(
+        &self,
+        id: u16,
+        ends: Option<([f32; 2], [f32; 2])>,
+        long: bool,
+        inset: f32,
+        step: f32,
+    ) -> Option<(Vec<[f32; 2]>, bool)> {
+        let edge = self.outline(id);
+        if edge.len() < 3 {
+            return None;
+        }
+        let near = |p: [f32; 2]| {
+            (0..edge.len())
+                .min_by(|&a, &b| {
+                    let d = |i: usize| (edge[i][0] - p[0]).powi(2) + (edge[i][1] - p[1]).powi(2);
+                    d(a).total_cmp(&d(b))
+                })
+                .unwrap_or(0)
+        };
+        let m = edge.len();
+        let (raw, closed) = match ends {
+            None => (edge.clone(), true),
+            Some((a, b)) => {
+                let (ia, ib) = (near(a), near(b));
+                let forward: Vec<[f32; 2]> = (0..=((ib + m - ia) % m))
+                    .map(|k| edge[(ia + k) % m])
+                    .collect();
+                let backward: Vec<[f32; 2]> = (0..=((ia + m - ib) % m))
+                    .map(|k| edge[(ia + m - k) % m])
+                    .collect();
+                let shorter = forward.len() <= backward.len();
+                (if shorter != long { forward } else { backward }, false)
+            }
+        };
+        // A point every `step` along it.
+        let step = step.max(2.0);
+        let mut pts = vec![raw[0]];
+        let mut carry = 0.0;
+        let mut ring = raw.clone();
+        if closed {
+            ring.push(raw[0]);
+        }
+        for w in ring.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let len = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
+            let mut t = step - carry;
+            while t <= len {
+                let u = t / len;
+                pts.push([a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u]);
+                t += step;
+            }
+            carry = (carry + len) % step;
+        }
+        if closed {
+            pts.pop();
+        } else if pts.last() != raw.last() {
+            pts.push(*raw.last()?);
+        }
+        if pts.len() < 2 {
+            return None;
+        }
+        // The texel stairs smoothed away (the ends of an open line stay).
+        for _ in 0..2 {
+            let prev = pts.clone();
+            let k = prev.len();
+            for i in 0..k {
+                if !closed && (i == 0 || i + 1 == k) {
+                    continue;
+                }
+                let (a, b) = (prev[(i + k - 1) % k], prev[(i + 1) % k]);
+                pts[i] = [
+                    (a[0] + 2.0 * prev[i][0] + b[0]) / 4.0,
+                    (a[1] + 2.0 * prev[i][1] + b[1]) / 4.0,
+                ];
+            }
+        }
+        // Moved inside the piece (along the normal that points into it).
+        if inset != 0.0 {
+            let prev = pts.clone();
+            let k = prev.len();
+            for i in 0..k {
+                let (a, b) = if closed {
+                    (prev[(i + k - 1) % k], prev[(i + 1) % k])
+                } else {
+                    (prev[i.saturating_sub(1)], prev[(i + 1).min(k - 1)])
+                };
+                let (tx, ty) = (b[0] - a[0], b[1] - a[1]);
+                let len = (tx * tx + ty * ty).sqrt().max(1e-3);
+                let mut nrm = [-ty / len, tx / len];
+                let probe = |s: f32| {
+                    let (x, y) = (prev[i][0] + nrm[0] * s, prev[i][1] + nrm[1] * s);
+                    self.piece_at(x.max(0.0) as u32, y.max(0.0) as u32) == Some(id)
+                };
+                if !probe(3.0) && probe(-3.0) {
+                    nrm = [-nrm[0], -nrm[1]];
+                }
+                pts[i] = [prev[i][0] + nrm[0] * inset, prev[i][1] + nrm[1] * inset];
+            }
+        }
+        Some((pts, closed))
+    }
+
     /// Loads the pieces from the template's cache, computing and caching them the first time.
     pub fn load(cache: &LayerCache, size: u32) -> Result<Self, PsdError> {
         let p = match Self::read_cached(&cache.dir, size) {
@@ -683,5 +845,109 @@ mod tests {
         let (a, s) = find_axis2(&m, n);
         assert_eq!(a, 60);
         assert_eq!(s, 1.0);
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+
+    /// 40 x 40: piece 1 a rectangle (10..30, 10..20), piece 2 an L.
+    fn shapes() -> Pieces {
+        let n = 40usize;
+        let mut labels = vec![0u16; n * n];
+        for y in 10..20 {
+            for x in 10..30 {
+                labels[y * n + x] = 1;
+            }
+        }
+        for y in 24..38 {
+            for x in 4..8 {
+                labels[y * n + x] = 2;
+            }
+        }
+        for y in 34..38 {
+            for x in 4..20 {
+                labels[y * n + x] = 2;
+            }
+        }
+        let piece = |id, bbox: [u32; 4], area| Piece {
+            id,
+            bbox,
+            area,
+            mirror: Mirror::None,
+            mirror_share: 0.0,
+            materials: [1.0, 0.0, 0.0, 0.0],
+        };
+        Pieces {
+            size: n as u32,
+            source: MaskSource::MaskLayer(0),
+            axis2: n as u32,
+            axis_score: 0.0,
+            region_layers: Vec::new(),
+            pieces: vec![
+                piece(1, [10, 10, 30, 20], 200),
+                piece(2, [4, 24, 20, 38], 104),
+            ],
+            labels,
+            materials: vec![0; n * n],
+        }
+    }
+
+    #[test]
+    fn the_outline_goes_once_round_the_edge() {
+        let p = shapes();
+        for id in [1u16, 2] {
+            let o = p.outline(id);
+            let n = p.size as usize;
+            let boundary: std::collections::HashSet<(i64, i64)> = (0..n * n)
+                .filter(|&i| p.labels[i] == id)
+                .map(|i| ((i % n) as i64, (i / n) as i64))
+                .filter(|&(x, y)| {
+                    [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dy)| {
+                        let (a, b) = (x + dx, y + dy);
+                        a < 0 || b < 0 || p.piece_at(a as u32, b as u32) != Some(id)
+                    })
+                })
+                .collect();
+            let traced: std::collections::HashSet<(i64, i64)> =
+                o.iter().map(|q| (q[0] as i64, q[1] as i64)).collect();
+            assert_eq!(traced, boundary, "piece {id}");
+            // Each step to a neighbour, and back to the start at the end.
+            for w in o
+                .windows(2)
+                .chain(std::iter::once(&[o[o.len() - 1], o[0]][..]))
+            {
+                assert!((w[0][0] - w[1][0]).abs() <= 1.0 && (w[0][1] - w[1][1]).abs() <= 1.0);
+            }
+        }
+        assert_eq!(p.outline(1).len(), 2 * 20 + 2 * 10 - 4);
+    }
+
+    #[test]
+    fn a_line_along_the_edge_between_two_points() {
+        let p = shapes();
+        // Along the top edge, from left to right.
+        let (line, closed) = p
+            .edge_line(1, Some(([10.0, 9.0], [30.0, 9.0])), false, 0.0, 4.0)
+            .unwrap();
+        assert!(!closed);
+        assert!(line.iter().all(|q| (q[1] - 10.5).abs() < 0.6), "{line:?}");
+        assert!((line[0][0] - 10.5).abs() < 0.6 && (line.last().unwrap()[0] - 29.5).abs() < 0.6);
+        // Inside it by 3 texels.
+        let (line, _) = p
+            .edge_line(1, Some(([10.0, 9.0], [30.0, 9.0])), false, 3.0, 4.0)
+            .unwrap();
+        let mid = line[line.len() / 2];
+        assert!((mid[1] - 13.5).abs() < 0.6, "{mid:?}");
+        // The longer way round goes by the bottom.
+        let (long, _) = p
+            .edge_line(1, Some(([10.0, 9.0], [30.0, 9.0])), true, 0.0, 4.0)
+            .unwrap();
+        assert!(long.iter().any(|q| q[1] > 18.0));
+        // All round: closed.
+        let (all, closed) = p.edge_line(1, None, false, 0.0, 4.0).unwrap();
+        assert!(closed && all.len() >= 14);
+        assert!(p.edge_line(9, None, false, 0.0, 4.0).is_none());
     }
 }

@@ -55,6 +55,7 @@ pub fn kind_icon(kind: &Kind) -> char {
     match kind {
         Kind::Fill { .. } => theme::icon::FILL,
         Kind::Zone { .. } => theme::icon::ZONE,
+        Kind::Path { .. } => theme::icon::PATH,
         Kind::Image { .. } => theme::icon::IMAGE,
         Kind::Text { .. } => theme::icon::FONT,
     }

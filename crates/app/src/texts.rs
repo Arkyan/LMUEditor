@@ -323,6 +323,28 @@ pub const MATERIAL_CARBON: &str = "Carbone";
 pub const MATERIAL_OTHER: &str = "Autre (chrome, mat…)";
 pub const MATERIAL_STICKER: &str = "Sticker";
 pub const MATERIAL_HINT: &str = "Matière écrite dans customskin_region.tga là où ce calque dessine. Peinture repasse une pièce carbone du template en peinture (masque aussi son carbone dans l'onglet Calques).";
+pub const FIELD_COLORS: &str = "Couleurs";
+pub const ADD_COLOR: &str = "+ Couleur";
+pub const ADD_COLOR_HINT: &str =
+    "Une couleur de plus : elles se partagent la longueur du tracé à parts égales (un tricolore)";
+pub const REMOVE_COLOR: &str = "Retirer cette couleur";
+pub const FIELD_THICKNESS: &str = "Épaisseur";
+pub const PATH_SMOOTH: &str = "Courbe lisse";
+pub const PATH_CLOSED: &str = "Fermé (revient au départ)";
+pub const FIELD_POINTS: &str = "Points";
+pub const POINTS_HINT: &str = "Les points du tracé : Claude les place (par exemple le long du bord d'une pièce, avec piece_edge). Le tracé se déplace, tourne et s'agrandit avec ses poignées.";
+pub const PATH_NAME: &str = "Tracé";
+pub const TRACE_EDGE: &str = "Tracer le bord";
+pub const TRACE_EDGE_HINT: &str = "Un liseré qui fait le tour de la pièce, juste à l'intérieur, en un seul calque : règle ensuite son épaisseur et ses couleurs (plusieurs couleurs : un tricolore)";
+
+pub fn path_name(piece: &str) -> String {
+    format!("{PATH_NAME} – {piece}")
+}
+
+pub fn points(n: usize) -> String {
+    format!("{n} points")
+}
+
 pub const QUARTER_LEFT: &str = "Un quart de tour à gauche";
 pub const QUARTER_RIGHT: &str = "Un quart de tour à droite";
 pub const FIELD_MIRROR: &str = "Autre côté";

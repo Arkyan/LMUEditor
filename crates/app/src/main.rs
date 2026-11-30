@@ -1126,12 +1126,13 @@ impl EditorApp {
                 .find(|l| Some(l.id) == doc.edit.selected)?;
             match &l.kind {
                 Kind::Fill { piece, .. } => *piece,
-                Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
-                    match place.clip {
-                        edit::Clip::Piece(id) => Some(id),
-                        edit::Clip::Pieces => None,
-                    }
-                }
+                Kind::Zone { place, .. }
+                | Kind::Path { place, .. }
+                | Kind::Image { place, .. }
+                | Kind::Text { place, .. } => match place.clip {
+                    edit::Clip::Piece(id) => Some(id),
+                    edit::Clip::Pieces => None,
+                },
             }
         })
     }
@@ -1185,6 +1186,47 @@ impl EditorApp {
                 material: Some(lmueditor_core::pieces::Material::Paint),
                 mirror: None,
                 material_only: true,
+            },
+            false,
+        );
+    }
+
+    /// A line all round a piece's edge, just inside it: one path layer, cut by the piece.
+    fn trace_edge(&mut self, piece: u16) {
+        const WIDTH: f32 = 12.0;
+        let Some(pieces) = &self.pieces else { return };
+        let Some((abs, closed)) = pieces.edge_line(piece, None, false, WIDTH / 2.0, 16.0) else {
+            return;
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in &abs {
+            (x0, y0, x1, y1) = (x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1]));
+        }
+        let c = [((x0 + x1) / 2.0).round(), ((y0 + y1) / 2.0).round()];
+        let name = texts::path_name(&self.piece_name(piece));
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name,
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Path {
+                    points: abs.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect(),
+                    width: WIDTH,
+                    colors: vec![[245, 245, 245]],
+                    smooth: true,
+                    closed,
+                    place: edit::Placement {
+                        x: c[0],
+                        y: c[1],
+                        rotation: 0.0,
+                        clip: edit::Clip::Piece(piece),
+                        sticker: false,
+                    },
+                },
+                material: None,
+                mirror: None,
+                material_only: false,
             },
             false,
         );
@@ -1665,7 +1707,10 @@ impl EditorApp {
                     *piece = None;
                     *area = None;
                 }
-                Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
+                Kind::Zone { place, .. }
+                | Kind::Path { place, .. }
+                | Kind::Image { place, .. }
+                | Kind::Text { place, .. } => {
                     place.clip = edit::Clip::Pieces;
                 }
             }
@@ -3544,6 +3589,10 @@ impl eframe::App for EditorApp {
             info_panel::InfoAction::None => {}
             info_panel::InfoAction::Frame(bbox) => self.viewer.frame(bbox),
             info_panel::InfoAction::RemoveCarbon(piece) => self.remove_carbon(piece),
+            info_panel::InfoAction::TraceEdge(piece) => {
+                self.trace_edge(piece);
+                self.select(&ctx, None);
+            }
             info_panel::InfoAction::PaintPiece(piece) => {
                 self.selected = Some(piece);
                 self.add_fill();
@@ -4903,6 +4952,37 @@ mod tests {
         h.state_mut().viewer.shown.materials = true;
         h.run_steps(4);
         shot(&mut h, "tour_8_materials");
+        h.state_mut().viewer.shown.materials = false;
+        // A tricolour liseré along a rounded corner of the piece, one path layer.
+        let edge = {
+            let app = h.state();
+            let p = app.pieces.as_ref().unwrap();
+            let bb = p.piece(piece).unwrap().bbox;
+            let from = [bb[0] as f32, bb[1] as f32 + 400.0];
+            let to = [bb[0] as f32 + 500.0, bb[1] as f32];
+            p.edge_line(piece, Some((from, to)), false, 9.0, 16.0)
+                .unwrap()
+                .0
+        };
+        cmd(
+            &mut h,
+            "add_layer",
+            serde_json::json!({"type": "path", "points": edge, "width": 18, "piece": piece,
+                "colors": ["#0055a4", "#ffffff", "#ef4135"], "name": "Liseré FR"}),
+        );
+        let bb = h
+            .state()
+            .pieces
+            .as_ref()
+            .unwrap()
+            .piece(piece)
+            .unwrap()
+            .bbox;
+        h.state_mut()
+            .viewer
+            .frame([bb[0], bb[1], bb[0] + 520, bb[1] + 420]);
+        h.run_steps(4);
+        shot(&mut h, "tour_10_path");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -89,6 +89,7 @@ async fn tools_over_http_on_the_bmw() {
             "list_layers",
             "list_livery_layers",
             "list_pins",
+            "piece_edge",
             "probe",
             "remove_layer",
             "render_region",

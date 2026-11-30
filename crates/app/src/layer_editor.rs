@@ -440,6 +440,67 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
                 });
             }
         }
+        Kind::Path {
+            points,
+            width,
+            colors,
+            smooth,
+            closed,
+            place,
+        } => {
+            if !material_only {
+                // Its colours, in equal parts along it.
+                let mut remove = None;
+                let many = colors.len() > 1;
+                for (k, c) in colors.iter_mut().enumerate() {
+                    let label = if k == 0 { texts::FIELD_COLORS } else { "" };
+                    field(ui, label, |ui| {
+                        // Room kept for the remove button: the swatches never push it out.
+                        let w = ui.available_width() - if many { 34.0 } else { 0.0 };
+                        ui.allocate_ui(Vec2::new(w.max(40.0), 26.0), |ui| {
+                            ui.horizontal(|ui| color(ui, c, palette));
+                        });
+                        if many
+                            && widgets::icon_button(ui, theme::icon::CLOSE, texts::REMOVE_COLOR)
+                                .clicked()
+                        {
+                            remove = Some(k);
+                        }
+                    });
+                }
+                if let Some(k) = remove {
+                    colors.remove(k);
+                }
+                field(ui, "", |ui| {
+                    if ui
+                        .button(RichText::new(texts::ADD_COLOR).size(12.0))
+                        .on_hover_text(texts::ADD_COLOR_HINT)
+                        .clicked()
+                    {
+                        let last = colors.last().copied().unwrap_or([255, 255, 255]);
+                        colors.push(last);
+                    }
+                });
+            }
+            field(ui, texts::FIELD_THICKNESS, |ui| {
+                number(ui, width, 0.5, " px", (0.5, 2048.0));
+            });
+            field(ui, "", |ui| {
+                ui.checkbox(smooth, RichText::new(texts::PATH_SMOOTH).size(12.5));
+            });
+            field(ui, "", |ui| {
+                ui.checkbox(closed, RichText::new(texts::PATH_CLOSED).size(12.5));
+            });
+            field(ui, texts::FIELD_POINTS, |ui| {
+                ui.label(
+                    RichText::new(texts::points(points.len()))
+                        .size(12.5)
+                        .color(theme::TEXT_WEAK),
+                )
+                .on_hover_text(texts::POINTS_HINT);
+            });
+            placement(ui, place, id, cx, &mut action);
+        }
         Kind::Zone {
             color: c,
             width,
@@ -627,6 +688,7 @@ pub fn palette(layers: &[EditLayer]) -> Vec<[u8; 3]> {
                     add(e.color);
                 }
             }
+            Kind::Path { colors, .. } => colors.iter().for_each(|c| add(*c)),
             Kind::Text { color, outline, .. } => {
                 add(*color);
                 if let Some(o) = outline {
