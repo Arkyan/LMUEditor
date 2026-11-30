@@ -1,7 +1,9 @@
 //! Properties of the selected livery layer, in the inspector.
 
 use eframe::egui::{self, Align2, RichText, Sense, Vec2};
-use lmueditor_core::edit::{Clip, Edge, EditLayer, Kind, Outline, Placement, Shadow, ZoneShape};
+use lmueditor_core::edit::{
+    Clip, Edge, EditLayer, Kind, MirrorCopy, Outline, Placement, Shadow, Turn, ZoneShape,
+};
 use lmueditor_core::pieces::Material;
 use lmueditor_core::profile::Profile;
 
@@ -14,6 +16,8 @@ pub enum EditorAction {
     Duplicate,
     Up,
     Down,
+    /// Make the copy on the other side a layer of its own.
+    DetachMirror,
     /// Choose a piece on the texture.
     Pick(Pick),
 }
@@ -27,6 +31,8 @@ pub struct EditorContext<'a> {
     pub can_move: (bool, bool),
     /// Colours already used in the livery, to reuse them in one click.
     pub palette: &'a [[u8; 3]],
+    /// The layer has somewhere to be copied on the other side of the car.
+    pub mirror_possible: bool,
 }
 
 /// "Label    control" row, with the inspector's label column.
@@ -228,6 +234,66 @@ fn placement(
     if all {
         p.clip = Clip::Pieces;
     }
+}
+
+/// The copy on the other side of the car: on or off, how an image or a text is turned, and
+/// a button to make it a layer of its own.
+fn mirror_field(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext, action: &mut EditorAction) {
+    if matches!(layer.kind, Kind::Fill { piece: None, .. }) {
+        return;
+    }
+    field(ui, texts::FIELD_MIRROR, |ui| {
+        let mut on = layer.mirror.is_some();
+        if ui
+            .checkbox(&mut on, RichText::new(texts::MIRROR_COPY).size(12.5))
+            .on_hover_text(texts::MIRROR_HINT)
+            .changed()
+        {
+            layer.mirror = on.then(MirrorCopy::default);
+        }
+    });
+    let Some(m) = layer.mirror.as_mut() else {
+        return;
+    };
+    if !cx.mirror_possible {
+        ui.add(
+            egui::Label::new(
+                RichText::new(texts::MIRROR_NOWHERE)
+                    .size(11.5)
+                    .color(theme::TEXT_WEAK),
+            )
+            .wrap(),
+        );
+        return;
+    }
+    if matches!(layer.kind, Kind::Image { .. } | Kind::Text { .. }) {
+        let name = |t: Turn| match t {
+            Turn::Auto => texts::TURN_AUTO,
+            Turn::Turned => texts::TURN_TURNED,
+            Turn::Same => texts::TURN_SAME,
+        };
+        field(ui, texts::FIELD_MIRROR_TURN, |ui| {
+            egui::ComboBox::from_id_salt(("turn", layer.id))
+                .selected_text(RichText::new(name(m.turn)).size(12.5))
+                .width(ui.available_width() - 4.0)
+                .show_ui(ui, |ui| {
+                    for t in [Turn::Auto, Turn::Turned, Turn::Same] {
+                        ui.selectable_value(&mut m.turn, t, name(t));
+                    }
+                })
+                .response
+                .on_hover_text(texts::TURN_HINT);
+        });
+    }
+    field(ui, "", |ui| {
+        if ui
+            .button(RichText::new(texts::DETACH_MIRROR).size(12.0))
+            .on_hover_text(texts::DETACH_MIRROR_HINT)
+            .clicked()
+        {
+            *action = EditorAction::DetachMirror;
+        }
+    });
 }
 
 /// Material written into the region map.
@@ -452,6 +518,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
             placement(ui, place, id, cx, &mut action);
         }
     }
+    mirror_field(ui, layer, cx, &mut action);
     material_field(ui, layer);
     field(ui, texts::FIELD_OPACITY, |ui| {
         let mut pct = (layer.opacity * 100.0).round();

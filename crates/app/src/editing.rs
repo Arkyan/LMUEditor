@@ -9,6 +9,7 @@ use lmueditor_core::cache::LayerCache;
 use lmueditor_core::compose::{Composite, Rect};
 use lmueditor_core::edit::{self, Assets, Clip, EditLayer, Kind, Placement, Raster};
 use lmueditor_core::pieces::Pieces;
+use lmueditor_core::profile::Profile;
 
 use crate::viewer::{Gizmo, GizmoEvent};
 
@@ -27,6 +28,8 @@ pub enum Pick {
 struct Cached {
     layer: EditLayer,
     raster: Option<Arc<Raster>>,
+    /// Its copy on the other side of the car.
+    copy: Option<Arc<Raster>>,
     /// Size before rotation (images and text), for the handles.
     size: Option<(f32, f32)>,
 }
@@ -62,6 +65,7 @@ impl Editing {
         layers: &[EditLayer],
         shown: bool,
         pieces: &Arc<Pieces>,
+        profile: Option<&Profile>,
         cache: &LayerCache,
         composite: &RwLock<Composite>,
     ) -> Result<Option<Rect>, String> {
@@ -75,12 +79,14 @@ impl Editing {
         let mut rasters = Vec::new();
         for layer in layers {
             let cached = self.cache.get(&layer.id).filter(|c| c.layer == *layer);
-            let raster = match cached {
-                Some(c) => c.raster.clone(),
+            let (raster, copy) = match cached {
+                Some(c) => (c.raster.clone(), c.copy.clone()),
                 None => {
-                    let (raster, error) = match edit::rasterize(layer, pieces, &mut self.assets) {
-                        Ok(r) => (r.map(Arc::new), None),
-                        Err(e) => (None, Some(e.to_string())),
+                    let drawn =
+                        edit::rasterize_with_copy(layer, pieces, profile, &mut self.assets);
+                    let (raster, copy, error) = match drawn {
+                        Ok((r, c)) => (r.map(Arc::new), c.map(Arc::new), None),
+                        Err(e) => (None, None, Some(e.to_string())),
                     };
                     match error {
                         Some(e) => self.errors.insert(layer.id, e),
@@ -92,13 +98,15 @@ impl Editing {
                         Cached {
                             layer: layer.clone(),
                             raster: raster.clone(),
+                            copy: copy.clone(),
                             size,
                         },
                     );
-                    raster
+                    (raster, copy)
                 }
             };
             rasters.extend(raster);
+            rasters.extend(copy);
         }
         self.cache
             .retain(|id, _| layers.iter().any(|l| l.id == *id));
@@ -124,19 +132,26 @@ impl Editing {
     ) {
         layers
             .iter()
-            .filter_map(|l| {
-                let r = self.cache.get(&l.id)?.raster.clone()?;
-                Some((r, l.region_use()))
+            .flat_map(|l| {
+                let c = self.cache.get(&l.id);
+                [c.and_then(|c| c.raster.clone()), c.and_then(|c| c.copy.clone())]
+                    .into_iter()
+                    .flatten()
+                    .map(|r| (r, l.region_use()))
             })
             .unzip()
     }
 
-    /// Topmost image or text drawing at (x, y).
+    /// Topmost image or text drawing at (x, y), itself or its copy on the other side.
     pub fn hit(&self, layers: &[EditLayer], x: u32, y: u32, pieces: &Pieces) -> Option<u32> {
         layers.iter().rev().find_map(|l| {
             l.placement()?;
-            let r = self.cache.get(&l.id)?.raster.as_ref()?;
-            (r.alpha_at(x, y, &pieces.labels, pieces.size) > 0).then_some(l.id)
+            let c = self.cache.get(&l.id)?;
+            [&c.raster, &c.copy]
+                .into_iter()
+                .flatten()
+                .any(|r| r.alpha_at(x, y, &pieces.labels, pieces.size) > 0)
+                .then_some(l.id)
         })
     }
 

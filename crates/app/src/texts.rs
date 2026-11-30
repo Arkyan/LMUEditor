@@ -129,6 +129,11 @@ pub fn copy_name(name: &str) -> String {
     format!("{name} (copie)")
 }
 
+/// Name of the copy of a layer on the other side of the car, once separated.
+pub fn other_side_name(name: &str) -> String {
+    format!("{name} (autre côté)")
+}
+
 pub fn livery_count(n: usize) -> String {
     match n {
         0 => "aucune livrée".to_owned(),
@@ -228,6 +233,17 @@ pub const MATERIAL_OTHER: &str = "Autre (chrome, mat…)";
 pub const MATERIAL_STICKER: &str = "Sticker";
 pub const MATERIAL_HINT: &str = "Matière écrite dans customskin_region.tga là où ce calque dessine. Peinture repasse une pièce carbone du template en peinture (masque aussi son carbone dans l'onglet Calques).";
 pub const QUARTER_TURN: &str = "Tourner d'un quart de tour";
+pub const FIELD_MIRROR: &str = "Autre côté";
+pub const MIRROR_COPY: &str = "Copie en miroir";
+pub const MIRROR_HINT: &str = "Dessine aussi ce calque de l'autre côté de la voiture. La copie suit chaque modification du calque.";
+pub const MIRROR_NOWHERE: &str = "Pas de copie possible : la pièce est déjà centrée sur l'axe, ou n'a pas d'équivalent de l'autre côté.";
+pub const FIELD_MIRROR_TURN: &str = "Sens";
+pub const TURN_AUTO: &str = "Automatique";
+pub const TURN_TURNED: &str = "Retournée";
+pub const TURN_SAME: &str = "Identique";
+pub const TURN_HINT: &str = "Automatique : retournée sur les flancs pour rester lisible, identique sur le nez, le capot, le toit et les pare-chocs. Vérifie dans le jeu, et change si elle se lit à l'envers.";
+pub const DETACH_MIRROR: &str = "Séparer la copie";
+pub const DETACH_MIRROR_HINT: &str = "Fait de la copie un calque à part, à placer et régler à la main";
 pub const FIELD_CLIP: &str = "Limité à";
 pub const FIELD_FILE: &str = "Fichier";
 pub const FIELD_WIDTH: &str = "Largeur";

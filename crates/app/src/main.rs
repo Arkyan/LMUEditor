@@ -903,6 +903,7 @@ impl EditorApp {
             &doc.project.layers,
             doc.shown,
             pieces,
+            self.profile.as_ref().map(|p| &p.profile),
             &project.cache,
             composite,
         ) {
@@ -1185,6 +1186,7 @@ impl EditorApp {
 
     fn handle_editor_action(&mut self, action: layer_editor::EditorAction) {
         use layer_editor::EditorAction as A;
+        let profile = self.profile.as_ref().map(|p| &p.profile);
         let Some(doc) = &mut self.doc else { return };
         let Some(id) = doc.edit.selected else { return };
         let layers = &mut doc.project.layers;
@@ -1206,6 +1208,17 @@ impl EditorApp {
                     p.x += 24.0;
                     p.y += 24.0;
                 }
+                doc.edit.selected = Some(copy.id);
+                layers.insert(i + 1, copy);
+            }
+            A::DetachMirror => {
+                let Some(pieces) = &self.pieces else { return };
+                let Some(mut copy) = layers[i].mirror_copy(pieces, profile) else {
+                    return;
+                };
+                copy.id = edit::next_id(layers);
+                copy.name = texts::other_side_name(&copy.name);
+                layers[i].mirror = None;
                 doc.edit.selected = Some(copy.id);
                 layers.insert(i + 1, copy);
             }
@@ -2608,6 +2621,7 @@ impl eframe::App for EditorApp {
             && let Ok(c) = c.read()
         {
             let profile = self.profile.as_ref().map(|p| &p.profile);
+            let pieces = self.pieces.as_deref();
             let fonts = &self.fonts;
             let doc = &mut self.doc;
             egui::Panel::right("info")
@@ -2627,6 +2641,11 @@ impl eframe::App for EditorApp {
                     {
                         let n = doc.project.layers.len();
                         let palette = layer_editor::palette(&doc.project.layers);
+                        let mirror_possible = pieces.is_some_and(|pc| {
+                            let mut l = doc.project.layers[i].clone();
+                            l.mirror.get_or_insert_default();
+                            l.mirror_copy(pc, profile).is_some()
+                        });
                         widgets::section(ui, texts::LAYER_SECTION);
                         editor_action = layer_editor::ui(
                             ui,
@@ -2637,6 +2656,7 @@ impl eframe::App for EditorApp {
                                 picking: doc.edit.picking,
                                 can_move: (i + 1 < n, i > 0),
                                 palette: &palette,
+                                mirror_possible,
                             },
                         );
                         ui.add_space(12.0);
@@ -3487,6 +3507,110 @@ mod tests {
         let p = zone.placement().unwrap();
         assert_eq!(region.get_pixel(p.x as u32, p.y as u32).0, [255, 0, 0]);
         assert_eq!(region.get_pixel(2300, 2500).0, [0, 0, 255]);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Colour of the livery rasters at (x, y), topmost first (copies included).
+    fn drawn(h: &Harness<'static, EditorApp>, x: u32, y: u32) -> Option<[u8; 3]> {
+        let doc = h.state().doc.as_ref().unwrap();
+        let (rasters, _) = doc.edit.rasters(&doc.project.layers);
+        rasters.iter().rev().find_map(|r| match &**r {
+            edit::Raster::Pixels {
+                x0,
+                y0,
+                w,
+                h,
+                pixels,
+            } => {
+                let (dx, dy) = (x as i32 - x0, y as i32 - y0);
+                if dx < 0 || dy < 0 || dx >= *w as i32 || dy >= *h as i32 {
+                    return None;
+                }
+                let p = &pixels[(dy as usize * *w as usize + dx as usize) * 4..][..4];
+                (p[3] > 0).then(|| [p[0], p[1], p[2]])
+            }
+            edit::Raster::Fill { .. } => None,
+        })
+    }
+
+    #[test]
+    fn a_logo_copied_on_the_other_side() {
+        let Some((mut h, root, dir)) = editor_on_bmw("mirror") else {
+            return;
+        };
+        h.state_mut().tab = SideTab::Livery;
+        // Red on its left half, blue on its right: shows how the copy is turned.
+        let logo = root.join("flag.png");
+        let img = image::RgbaImage::from_fn(100, 40, |x, _| {
+            image::Rgba(if x < 50 { [220, 0, 0, 255] } else { [0, 0, 220, 255] })
+        });
+        img.save(&logo).unwrap();
+        let file = library::import_source(&dir, &logo).unwrap();
+        h.state_mut().add_layer(
+            EditLayer {
+                id: 0,
+                name: "Équipe".into(),
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Image {
+                    file,
+                    width: 200.0,
+                    place: edit::Placement {
+                        x: 1818.0,
+                        y: 3522.0,
+                        rotation: 0.0,
+                        clip: edit::Clip::Piece(84),
+                        sticker: true,
+                    },
+                    remove_background: false,
+                    recolor: None,
+                    outline: None,
+                    shadow: None,
+                },
+                material: None,
+                mirror: None,
+            },
+            false,
+        );
+        h.run_steps(3);
+        const RED: Option<[u8; 3]> = Some([220, 0, 0]);
+        const BLUE: Option<[u8; 3]> = Some([0, 0, 220]);
+        assert_eq!((drawn(&h, 1768, 3522), drawn(&h, 1868, 3522)), (RED, BLUE));
+        assert_eq!(drawn(&h, 1768, 1797), None);
+
+        // Ticked in the inspector: the copy on the right door, turned to read from outside.
+        h.get_by_role_and_label(egui::Role::CheckBox, texts::MIRROR_COPY)
+            .click();
+        h.run_steps(3);
+        assert!(layers(&h)[0].mirror.is_some());
+        assert_eq!((drawn(&h, 1768, 1797), drawn(&h, 1868, 1797)), (BLUE, RED));
+        shot(&mut h, "mirror_copy");
+
+        // It follows the layer.
+        h.state_mut().doc.as_mut().unwrap().project.layers[0]
+            .placement_mut()
+            .unwrap()
+            .x = 1918.0;
+        h.run_steps(3);
+        assert_eq!(drawn(&h, 1968, 1797), RED);
+        // Same way round, if asked.
+        h.state_mut().doc.as_mut().unwrap().project.layers[0].mirror =
+            Some(edit::MirrorCopy {
+                turn: edit::Turn::Same,
+            });
+        h.run_steps(3);
+        assert_eq!((drawn(&h, 1868, 1797), drawn(&h, 1968, 1797)), (RED, BLUE));
+
+        // Separated: a layer of its own, drawn the same, the original without its copy.
+        click(&mut h, texts::DETACH_MIRROR);
+        let all = layers(&h);
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().all(|l| l.mirror.is_none()));
+        assert_eq!(all[1].name, texts::other_side_name("Équipe"));
+        assert_eq!(all[1].placement().unwrap().clip, edit::Clip::Piece(59));
+        assert_eq!(h.state().doc.as_ref().unwrap().edit.selected, Some(all[1].id));
+        assert_eq!((drawn(&h, 1868, 1797), drawn(&h, 1968, 1797)), (RED, BLUE));
+        shot(&mut h, "mirror_detached");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
