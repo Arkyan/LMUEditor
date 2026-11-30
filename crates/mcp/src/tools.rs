@@ -202,7 +202,7 @@ impl LmuTools {
 #[tool_router]
 impl LmuTools {
     #[tool(
-        description = "Template open in the editor: PSD path, car profile, texture size, mirror axis (axis2 = 2*AX), layer and piece counts."
+        description = "Template open in the editor: PSD path, car profile, texture size, mirror axis (axis2 = 2*AX), layer and piece counts, and the livery file shown over it (null if none; when set, colours, materials and render_region are the livery's)."
     )]
     async fn get_project(&self) -> Result<CallToolResult, McpError> {
         self.run("get_project", json!({}), |p| {
@@ -213,6 +213,7 @@ impl LmuTools {
                 "axis2": p.pieces.as_ref().map(|pc| pc.axis2),
                 "layer_count": p.layers().len(),
                 "piece_count": p.pieces.as_ref().map(|pc| pc.pieces.len()),
+                "livery": p.livery.as_ref().map(|l| l.display().to_string()),
             }))
         })
         .await
@@ -289,7 +290,11 @@ impl LmuTools {
                 Mirror::None => (Value::Null, "none"),
             };
             let entry = prof.and_then(|pr| pr.piece(id));
-            let m = piece.materials;
+            let m = p
+                .livery_materials
+                .as_ref()
+                .and_then(|map| pieces.shares_in(id, map))
+                .unwrap_or(piece.materials);
             ok_json(json!({
                 "piece": id,
                 "bbox": piece.bbox,
@@ -362,7 +367,10 @@ impl LmuTools {
                 "piece": piece,
                 "piece_name": piece.and_then(|id| prof?.piece(id)?.name.clone()),
                 "mirror_point": p.pieces.as_ref().and_then(|pc| pc.mirror_point(x, y)).map(|(mx, my)| [mx, my]),
-                "material": p.pieces.as_ref().filter(|_| piece.is_some()).and_then(|pc| pc.material_at(x, y)).map(material_name),
+                "material": p.pieces.as_ref().filter(|_| piece.is_some()).and_then(|pc| match &p.livery_materials {
+                    Some(map) => Some(Material::from_u8(map[(y * p.size + x) as usize])),
+                    None => pc.material_at(x, y),
+                }).map(material_name),
                 "rgba": composite.image.pixel(x, y),
                 "layers": drawing,
             }))
@@ -391,6 +399,7 @@ impl LmuTools {
                 composite: &composite,
                 cache: &p.cache,
                 pieces: p.pieces.as_deref(),
+                materials: p.livery_materials.as_ref().map(|m| m.as_slice()),
                 pins: &p.pins,
                 rect: [args.x0, args.y0, args.x1, args.y1],
                 overlays,

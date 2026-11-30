@@ -50,6 +50,8 @@ pub struct RenderInput<'a> {
     pub composite: &'a Composite,
     pub cache: &'a LayerCache,
     pub pieces: Option<&'a Pieces>,
+    /// Material map to show instead of the template's (a livery's region map).
+    pub materials: Option<&'a [u8]>,
     pub pins: &'a [Pin],
     pub rect: [u32; 4],
     pub overlays: Overlays,
@@ -84,7 +86,8 @@ pub fn render_region(inp: &RenderInput) -> Result<(Vec<u8>, f32), String> {
         && let Some(p) = inp.pieces
     {
         for (x, y, px) in img.enumerate_pixels_mut() {
-            let m = p.materials[((y0 + y) * size + x0 + x) as usize];
+            let map = inp.materials.unwrap_or(&p.materials);
+            let m = map[((y0 + y) * size + x0 + x) as usize];
             let m = match m {
                 1 => Material::Carbon,
                 2 => Material::Other,

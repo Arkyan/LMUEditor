@@ -119,6 +119,8 @@ async fn tools_over_http_on_the_bmw() {
             y1: 4096,
             zoom: 0.2,
         }),
+        livery: None,
+        livery_materials: None,
     });
 
     let p = json_of(&call("get_project", json!({})).await.unwrap());
@@ -126,6 +128,7 @@ async fn tools_over_http_on_the_bmw() {
     assert_eq!(p["piece_count"], 125);
     assert_eq!(p["layer_count"], 125);
     assert_eq!(p["car_profile"], "BMW M4 LMGT3");
+    assert!(p["livery"].is_null());
 
     let pins = json_of(&call("list_pins", json!({})).await.unwrap());
     assert_eq!(pins[0]["id"], "p1");
@@ -179,6 +182,19 @@ async fn tools_over_http_on_the_bmw() {
         .unwrap();
     let decoded = image::load_from_memory(&bytes).unwrap();
     assert_eq!((decoded.width(), decoded.height()), (200, 150));
+
+    // A livery shown over the template: its region map replaces the template's materials.
+    if let Some(p) = shared.write().unwrap().project.as_mut() {
+        p.livery = Some(PathBuf::from("C:/liveries/raccoon/customskin.tga"));
+        p.livery_materials = Some(Arc::new(vec![3; 4096 * 4096]));
+    }
+    let p = json_of(&call("get_project", json!({})).await.unwrap());
+    assert!(p["livery"].as_str().unwrap().ends_with("customskin.tga"));
+    let probe = json_of(&call("probe", json!({"x": 3913, "y": 3040})).await.unwrap());
+    assert_eq!(probe["material"], "sticker");
+    let sel = json_of(&call("get_selection", json!({})).await.unwrap());
+    assert_eq!(sel["material_shares"]["sticker"], 1.0);
+    assert_eq!(sel["material_shares"]["paint"], 0.0);
 
     let bad = call(
         "render_region",

@@ -32,6 +32,10 @@ pub struct ProjectState {
     pub pins: Vec<Pin>,
     pub selection: Option<u16>,
     pub view: Option<View>,
+    /// Livery shown over the template (already part of `composite`).
+    pub livery: Option<PathBuf>,
+    /// The livery's region map, used instead of the template's materials while it is shown.
+    pub livery_materials: Option<Arc<Vec<u8>>>,
 }
 
 impl ProjectState {
