@@ -630,3 +630,81 @@ fn mirror_copies_match_the_skill() {
     let (_, rot, clip) = copy(&logo(868.0, 2500.0, 0.0, bonnet));
     assert_eq!((rot, clip), (0.0, Clip::Piece(bonnet)));
 }
+
+/// The largest logo that fits where it is: the rear wing endplate plate, where the skill's
+/// fit_logo (margin 12) gave 140 px for the CD87 logo, validated in game; and the left door,
+/// whose piece also holds the roof: the logo grows on the door.
+#[test]
+fn largest_logo_that_fits() {
+    use lmueditor_core::compose::{Composite, default_visibility};
+    use lmueditor_core::edit::{Assets, Clip, EditLayer, Kind, Placement};
+    use lmueditor_core::fit;
+    use lmueditor_core::pieces::Pieces;
+    let Some(path) = common::template(PSD, ENV) else {
+        return;
+    };
+    let p = Project::open(&path).unwrap();
+    let pieces = Pieces::load(&p.cache, 4096).unwrap();
+    let c = Composite::new(&p.cache, 4096, default_visibility(p.layers())).unwrap();
+    let covered = c.covered(p.layers());
+    let dir = std::env::temp_dir().join(format!("lmueditor-fit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    image::RgbaImage::from_pixel(100, 100, image::Rgba([0, 90, 160, 255]))
+        .save(dir.join("sources/square.png"))
+        .unwrap();
+    image::RgbaImage::from_pixel(300, 100, image::Rgba([0, 90, 160, 255]))
+        .save(dir.join("sources/wide.png"))
+        .unwrap();
+    let mut assets = Assets::new(&dir);
+    let logo = |file: &str, x: f32, y: f32, width: f32| {
+        let piece = pieces.piece_at(x as u32, y as u32).unwrap();
+        EditLayer {
+            id: 1,
+            name: "Logo".into(),
+            visible: true,
+            opacity: 1.0,
+            kind: Kind::Image {
+                file: format!("sources/{file}"),
+                width,
+                place: Placement {
+                    x,
+                    y,
+                    rotation: 0.0,
+                    clip: Clip::Piece(piece),
+                    sticker: true,
+                },
+                remove_background: false,
+                recolor: None,
+                outline: None,
+                shadow: None,
+            },
+            material: None,
+            mirror: None,
+        }
+    };
+    let width = |l: &EditLayer| match &l.kind {
+        Kind::Image { width, .. } => *width,
+        _ => unreachable!(),
+    };
+    let t0 = std::time::Instant::now();
+    let plate = logo("square.png", 3889.0, 3038.0, 60.0);
+    let big = fit::largest(&plate, &pieces, Some(&covered), fit::MARGIN, &mut assets).unwrap();
+    let w = width(&big);
+    let pl = big.placement().unwrap();
+    eprintln!("plate: {w} px at ({}, {}) in {:?}", pl.x, pl.y, t0.elapsed());
+    assert!((120.0..=160.0).contains(&w), "{w}");
+    assert!((pl.x - 3889.0).abs() < 40.0 && (pl.y - 3038.0).abs() < 40.0);
+
+    let t0 = std::time::Instant::now();
+    let door = logo("wide.png", 1818.0, 3522.0, 200.0);
+    let big = fit::largest(&door, &pieces, Some(&covered), fit::MARGIN, &mut assets).unwrap();
+    let w = width(&big);
+    let pl = big.placement().unwrap();
+    eprintln!("door: {w} px at ({}, {}) in {:?}", pl.x, pl.y, t0.elapsed());
+    // Between the window strip and the number plates of the template, still on the door
+    // (the roof is above y = 3060).
+    assert!(w > 300.0, "{w}");
+    assert!(pl.y > 3200.0, "{}", pl.y);
+    std::fs::remove_dir_all(&dir).unwrap();
+}

@@ -444,6 +444,36 @@ impl Composite {
         missing
     }
 
+    /// Texels the template covers over the livery: its shown stickers and shapes (not
+    /// full-size, not guides), where they are nearly opaque. A layer under them is hidden.
+    pub fn covered(&self, layers: &[LayerInfo]) -> Vec<bool> {
+        let size = self.size as usize;
+        let mut out = vec![false; size * size];
+        for (i, l) in layers.iter().enumerate() {
+            if !self.visible.get(i).copied().unwrap_or(false)
+                || is_guide(l)
+                || is_full_size(l, self.size)
+            {
+                continue;
+            }
+            let Some(img) = self.decoded.get(&i) else {
+                continue;
+            };
+            let [x0, y0, ..] = l.bbox;
+            for (k, p) in img.pixels.as_chunks::<4>().0.iter().enumerate() {
+                if p[3] < 200 {
+                    continue;
+                }
+                let x = x0 + (k as u32 % img.width) as i32;
+                let y = y0 + (k as u32 / img.width) as i32;
+                if x >= 0 && y >= 0 && (x as usize) < size && (y as usize) < size {
+                    out[y as usize * size + x as usize] = true;
+                }
+            }
+        }
+        out
+    }
+
     /// Everything needed to export, detached from the lock.
     pub fn freeze(&self) -> Frozen {
         Frozen {

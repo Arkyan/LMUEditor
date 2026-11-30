@@ -656,7 +656,7 @@ pub fn remove_background(img: &mut image::RgbaImage) {
 }
 
 /// Squared Euclidean distance to the nearest `inside` texel (Felzenszwalb & Huttenlocher).
-fn distance_field(inside: &[bool], w: usize, h: usize) -> Vec<f32> {
+pub(crate) fn distance_field(inside: &[bool], w: usize, h: usize) -> Vec<f32> {
     // Farther than any texel: a finite value keeps the arithmetic exact enough.
     let far = (w * w + h * h + 1) as f64;
     let line = |f: &[f64], d: &mut [f64]| {
@@ -1192,6 +1192,46 @@ pub fn rasterize_with_copy(
         None => None,
     };
     Ok((own, copy))
+}
+
+/// What an image, a text or a zone draws, before its contour, shadow, rotation and clip:
+/// the shape that has to fit in its piece (`None` for a fill or an empty text).
+pub(crate) fn drawing(
+    layer: &EditLayer,
+    assets: &mut Assets,
+) -> Result<Option<image::RgbaImage>, EditError> {
+    Ok(match &layer.kind {
+        Kind::Fill { .. } => None,
+        Kind::Zone {
+            color,
+            width,
+            height,
+            shape,
+            edge,
+            ..
+        } => Some(render_zone(*width, *height, *shape, *edge, *color)),
+        Kind::Image {
+            file,
+            width,
+            remove_background,
+            recolor,
+            ..
+        } => {
+            let src = assets.image(file)?;
+            let (w, h) = image_size(&src, *width);
+            let prep = Prep {
+                remove_background: *remove_background,
+                recolor: *recolor,
+            };
+            Some((*assets.scaled(file, prep, w, h)?).clone())
+        }
+        Kind::Text {
+            text, font, size, ..
+        } => {
+            let f = assets.font(font)?;
+            render_text(&f, text, *size)
+        }
+    })
 }
 
 /// Centre of a layer whose image grew unevenly (a shadow on one side), rotated with it.
