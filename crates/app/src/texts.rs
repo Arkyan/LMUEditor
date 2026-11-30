@@ -384,13 +384,20 @@ pub fn templates_found(n: usize) -> String {
 
 // --- Claude tab
 pub const TAB_CLAUDE: &str = "Claude";
-pub const CHAT_TITLE: &str = "Discussion avec Claude";
 pub const CHAT_CLEAR: &str = "Nouvelle discussion (Claude oublie celle-ci)";
-pub const CHAT_HINT: &str = "Demande à Claude… (Entrée : envoyer, Maj+Entrée : à la ligne)";
-pub const CHAT_SEND: &str = "Envoyer";
-pub const CHAT_STOP: &str = "Arrêter";
+pub const CHAT_HINT: &str = "Demande à Claude…";
+pub const CHAT_SEND: &str = "Envoyer (Entrée ; Maj+Entrée pour aller à la ligne)";
+pub const CHAT_STOP: &str = "Arrêter la réponse";
 pub const CHAT_WORKING: &str = "Claude travaille…";
-pub const CHAT_EMPTY: &str = "Claude voit ce qui est ouvert et peut changer la livrée : « mets le toit en noir mat », « regarde mon épingle », « agrandis le logo de la portière au maximum », « découpe l'image de base en calques ». Chaque changement s'annule avec Ctrl+Z.\n\nIl passe par Claude Code installé sur ce PC, avec ton abonnement Claude.";
+pub const CHAT_EMPTY_TITLE: &str = "Demande à Claude";
+pub const CHAT_EMPTY_HELP: &str =
+    "Il voit ce qui est ouvert et modifie la livrée. Ctrl+Z annule ses changements.";
+/// Requests offered in an empty conversation: a click writes one in the field.
+pub const CHAT_EXAMPLES: &[&str] = &[
+    "Mets le toit en noir mat",
+    "Regarde mon épingle et dis-moi ce qu'il y a dessous",
+    "Agrandis le logo de la portière au maximum",
+];
 pub const CHAT_INTERRUPTED: &str = "Interrompu.";
 pub const CHAT_NOT_LOGGED_IN: &str = "Claude Code n'est pas connecté à ton compte Claude. Dans un terminal (PowerShell), lance « claude auth login » et suis la page qui s'ouvre, puis renvoie ton message ici.";
 pub const CHAT_NO_COMMANDS: &str = "Les commandes de Claude Code (/login, /model…) ne marchent que dans son terminal. Pour te connecter : « claude auth login » dans PowerShell.";

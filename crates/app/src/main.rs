@@ -2498,13 +2498,14 @@ impl EditorApp {
             pin_count.filter(|n| *n > 0),
         ));
         tabs.push((SideTab::Claude, theme::icon::CHAT, texts::TAB_CLAUDE, None));
-        ui.columns(tabs.len(), |cols| {
-            for (col, (tab, icon, label, count)) in cols.iter_mut().zip(tabs) {
-                if widgets::tab(col, icon, label, count, self.tab == tab) {
-                    self.tab = tab;
-                }
-            }
-        });
+        let bar: Vec<widgets::Tab> = tabs
+            .iter()
+            .map(|&(_, icon, label, count)| widgets::Tab { icon, label, count })
+            .collect();
+        let current = tabs.iter().position(|t| t.0 == self.tab).unwrap_or(0);
+        if let Some(i) = widgets::tab_bar(ui, &bar, current) {
+            self.tab = tabs[i].0;
+        }
         let mut livery_action = livery_panel::LiveryAction::None;
         let mut chat_action = chat_panel::ChatAction::None;
         let chat_unavailable = match &self.mcp_status {

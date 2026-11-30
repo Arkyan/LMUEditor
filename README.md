@@ -156,7 +156,9 @@ l'éditeur (le serveur HTTP `http://127.0.0.1:47821/mcp`, sans rien installer), 
 `%LOCALAPPDATA%\LMUEditor\claude`.
 
 Une discussion par livrée : elle est gardée dans son dossier (`discussion.json`) et reprise à la
-réouverture, Claude se souvenant de la conversation. Le bouton `+` en démarre une nouvelle.
+réouverture, Claude se souvenant de la conversation. Le bouton `+` du champ de saisie en démarre
+une nouvelle. Quand le panneau est trop étroit pour les quatre noms d'onglets, seul l'onglet
+ouvert garde le sien, les autres se réduisent à leur icône (leur nom au survol).
 
 ## Brancher Claude (MCP)
 
