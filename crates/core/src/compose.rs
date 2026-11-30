@@ -3,6 +3,9 @@
 //! v0 composes every layer in "normal" mode (straight-alpha "over"), bottom to top, with the
 //! same integer arithmetic as Pillow's `alpha_composite`, so a Python composite of the
 //! reference layers can be compared with it. Only the area that changed is recomposed.
+//!
+//! With a livery, the order is the skill's: the template's full-size layers (base paint,
+//! mask), the livery's base image, the livery's own layers, then the template's stickers.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -10,6 +13,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use crate::cache::LayerCache;
+use crate::edit::Raster;
 use crate::pieces::Pieces;
 use crate::psd::{LayerInfo, PsdError, RgbaImage};
 pub use crate::pyramid::{Pyramid, Rect, TILE};
@@ -21,6 +25,19 @@ pub fn default_visibility(layers: &[LayerInfo]) -> Vec<bool> {
         .iter()
         .map(|l| l.has_pixels && !l.hidden && !is_wire(l))
         .collect()
+}
+
+/// Template layers that only guide the painter and stay out of an exported livery
+/// (the skill's list): wireframe, `Levels`, `Mask…`, `Region…`.
+pub fn is_guide(l: &LayerInfo) -> bool {
+    let n = l.name.trim().to_ascii_lowercase();
+    is_wire(l) || n.starts_with("levels") || n.starts_with("mask") || n.starts_with("region")
+}
+
+/// A layer covering the whole texture: it goes under the livery (base paint, mask).
+pub fn is_full_size(l: &LayerInfo, size: u32) -> bool {
+    let s = size as i32;
+    l.bbox[0] <= 0 && l.bbox[1] <= 0 && l.bbox[2] >= s && l.bbox[3] >= s
 }
 
 /// The template's UV wireframe layer (`Wire`, `Wireframe`, `UVW`).
@@ -37,6 +54,185 @@ pub struct Composite {
     pub image: Pyramid,
     decoded: HashMap<usize, Arc<RgbaImage>>,
     top: Option<TopImage>,
+    /// The livery's layers, bottom to top.
+    edits: Vec<Arc<Raster>>,
+    /// Pieces, for the fills among `edits`.
+    pieces: Option<Arc<Pieces>>,
+}
+
+/// What a composite is made of, without the lock: enough to export it from another thread.
+#[derive(Clone)]
+pub struct Frozen {
+    pub size: u32,
+    pub visible: Vec<bool>,
+    decoded: HashMap<usize, Arc<RgbaImage>>,
+    top: Option<TopImage>,
+    edits: Vec<Arc<Raster>>,
+    pieces: Option<Arc<Pieces>>,
+}
+
+/// The parts of one composition, in drawing order.
+struct Parts<'a> {
+    size: usize,
+    under: Stack<'a>,
+    top: Option<&'a TopImage>,
+    edits: &'a [Arc<Raster>],
+    over: Stack<'a>,
+    labels: Option<&'a [u16]>,
+}
+
+impl Parts<'_> {
+    /// Composes row `y` from texture x = `x0` into `row` (cleared first).
+    fn row(&self, row: &mut [u8], x0: usize, y: usize) {
+        let size = self.size;
+        let x1 = x0 + row.len() / 4;
+        row.fill(0);
+        for (info, img) in &self.under {
+            blend_row(row, x0 as i32, y as i32, info, img);
+        }
+        if let Some(t) = self.top {
+            let src = &t.image.pixels[(y * size + x0) * 4..(y * size + x1) * 4];
+            let labels = t
+                .pieces
+                .as_ref()
+                .map(|p| &p.labels[y * size + x0..y * size + x1]);
+            for (i, (d, s)) in row
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(src.as_chunks::<4>().0)
+                .enumerate()
+            {
+                if labels.is_none_or(|l| l[i] != 0) {
+                    over(d, s);
+                }
+            }
+        }
+        for r in self.edits {
+            blend_raster(row, x0, y, r, self.labels, size);
+        }
+        for (info, img) in &self.over {
+            blend_row(row, x0 as i32, y as i32, info, img);
+        }
+    }
+}
+
+/// Blends one row of a livery layer.
+fn blend_raster(
+    row: &mut [u8],
+    x0: usize,
+    y: usize,
+    r: &Raster,
+    labels: Option<&[u16]>,
+    size: usize,
+) {
+    let x1 = x0 + row.len() / 4;
+    match r {
+        Raster::Pixels {
+            x0: rx,
+            y0: ry,
+            w,
+            h,
+            pixels,
+        } => {
+            let (yi, rx, ry) = (y as i32, *rx, *ry);
+            if yi < ry || yi >= ry + *h as i32 {
+                return;
+            }
+            let sx = rx.max(x0 as i32);
+            let ex = (rx + *w as i32).min(x1 as i32);
+            let line = (yi - ry) as usize * *w as usize;
+            for x in sx..ex {
+                let s = &pixels[(line + (x - rx) as usize) * 4..][..4];
+                over(&mut row[(x as usize - x0) * 4..][..4], s);
+            }
+        }
+        Raster::Fill { rgba, rect, piece } => {
+            let Some(labels) = labels else { return };
+            if y < rect[1] as usize || y >= rect[3] as usize {
+                return;
+            }
+            let sx = (rect[0] as usize).max(x0);
+            let ex = (rect[2] as usize).min(x1);
+            for x in sx..ex {
+                let l = labels[y * size + x];
+                if piece.map_or(l != 0, |p| l == p) {
+                    over(&mut row[(x - x0) * 4..][..4], rgba);
+                }
+            }
+        }
+    }
+}
+
+/// Template layers to blend, with their pixels.
+type Stack<'a> = Vec<(&'a LayerInfo, &'a RgbaImage)>;
+
+/// Splits the visible layers into what goes under the livery and its stickers on top.
+/// Without a livery everything is "under", in the PSD's order (v0's composite).
+fn split<'a>(
+    layers: &'a [LayerInfo],
+    decoded: &'a HashMap<usize, Arc<RgbaImage>>,
+    visible: impl Fn(usize) -> bool,
+    size: u32,
+    livery: bool,
+) -> (Stack<'a>, Stack<'a>) {
+    let mut under = Vec::new();
+    let mut over = Vec::new();
+    for (i, l) in layers.iter().enumerate() {
+        if !visible(i) {
+            continue;
+        }
+        let Some(img) = decoded.get(&i) else { continue };
+        if !livery || is_full_size(l, size) {
+            under.push((l, img.as_ref()));
+        } else {
+            over.push((l, img.as_ref()));
+        }
+    }
+    (under, over)
+}
+
+impl Frozen {
+    /// The livery as the game gets it: RGB, `size` × `size`, without the guide layers.
+    pub fn export_rgb(&self, layers: &[LayerInfo]) -> Vec<u8> {
+        let size = self.size as usize;
+        let (under, over) = split(
+            layers,
+            &self.decoded,
+            |i| self.visible[i] && !is_guide(&layers[i]),
+            self.size,
+            true,
+        );
+        let parts = Parts {
+            size,
+            under,
+            top: self.top.as_ref().filter(|t| t.visible),
+            edits: &self.edits,
+            over,
+            labels: self.pieces.as_ref().map(|p| p.labels.as_slice()),
+        };
+        let mut rgb = vec![0u8; size * size * 3];
+        rgb.par_chunks_mut(size * 3).enumerate().for_each_init(
+            || vec![0u8; size * 4],
+            |rgba, (y, out)| {
+                parts.row(rgba, 0, y);
+                for (o, p) in out
+                    .as_chunks_mut::<3>()
+                    .0
+                    .iter_mut()
+                    .zip(rgba.as_chunks::<4>().0)
+                {
+                    o.copy_from_slice(&p[..3]);
+                }
+            },
+        );
+        rgb
+    }
+
+    /// The livery's own layers.
+    pub fn edits(&self) -> &[Arc<Raster>] {
+        &self.edits
+    }
 }
 
 /// An image drawn over the layers: a livery on its template.
@@ -58,6 +254,8 @@ impl Composite {
             image: Pyramid::new(size),
             decoded: HashMap::new(),
             top: None,
+            edits: Vec::new(),
+            pieces: None,
         };
         c.recompose(cache, [0, 0, size, size])?;
         Ok(c)
@@ -133,6 +331,50 @@ impl Composite {
         }
     }
 
+    /// Replaces the livery's layers and recomposes what they changed; returns that area.
+    pub fn set_edits(
+        &mut self,
+        cache: &LayerCache,
+        edits: Vec<Arc<Raster>>,
+        pieces: Option<Arc<Pieces>>,
+    ) -> Result<Option<Rect>, PsdError> {
+        // From the first layer that differs, everything above may look different.
+        let first = self
+            .edits
+            .iter()
+            .zip(&edits)
+            .position(|(a, b)| !Arc::ptr_eq(a, b) && a != b)
+            .unwrap_or(self.edits.len().min(edits.len()));
+        let mut dirty: Option<Rect> = None;
+        for r in self.edits[first..].iter().chain(&edits[first..]) {
+            if let Some(b) = r.bbox(self.size) {
+                dirty = Some(dirty.map_or(b, |d| union(d, b)));
+            }
+        }
+        // Livery layers move the template's stickers above them: all of it changes.
+        if self.edits.is_empty() != edits.is_empty() && self.top.is_none() {
+            dirty = Some([0, 0, self.size, self.size]);
+        }
+        self.edits = edits;
+        self.pieces = pieces;
+        if let Some(r) = dirty {
+            self.recompose(cache, r)?;
+        }
+        Ok(dirty)
+    }
+
+    /// Everything needed to export, detached from the lock.
+    pub fn freeze(&self) -> Frozen {
+        Frozen {
+            size: self.size,
+            visible: self.visible.clone(),
+            decoded: self.decoded.clone(),
+            top: self.top.clone(),
+            edits: self.edits.clone(),
+            pieces: self.pieces.clone(),
+        }
+    }
+
     /// The top image is set and shown.
     pub fn top_visible(&self) -> bool {
         self.top.as_ref().is_some_and(|t| t.visible)
@@ -178,43 +420,31 @@ impl Composite {
     /// Recomposes `rect` of level 0, then the matching area of every mip level.
     pub fn recompose(&mut self, cache: &LayerCache, rect: Rect) -> Result<(), PsdError> {
         self.sync_decoded(cache)?;
-        let stack: Vec<(&LayerInfo, &RgbaImage)> = (0..self.visible.len())
-            .filter(|&i| self.visible[i])
-            .filter_map(|i| Some((&cache.layers[i], self.decoded.get(&i)?.as_ref())))
-            .collect();
         let size = self.size as usize;
         let [x0, y0, x1, y1] = rect.map(|v| v as usize);
         let top = self.top.as_ref().filter(|t| t.visible);
+        let livery = top.is_some() || !self.edits.is_empty();
+        let (under, over) = split(
+            &cache.layers,
+            &self.decoded,
+            |i| self.visible[i],
+            self.size,
+            livery,
+        );
+        let parts = Parts {
+            size,
+            under,
+            top,
+            edits: &self.edits,
+            over,
+            labels: self.pieces.as_ref().map(|p| p.labels.as_slice()),
+        };
         self.image.levels[0]
             .par_chunks_mut(size * 4)
             .enumerate()
             .skip(y0)
             .take(y1 - y0)
-            .for_each(|(y, row)| {
-                let row = &mut row[x0 * 4..x1 * 4];
-                row.fill(0);
-                for (info, img) in &stack {
-                    blend_row(row, x0 as i32, y as i32, info, img);
-                }
-                if let Some(t) = top {
-                    let src = &t.image.pixels[(y * size + x0) * 4..(y * size + x1) * 4];
-                    let labels = t
-                        .pieces
-                        .as_ref()
-                        .map(|p| &p.labels[y * size + x0..y * size + x1]);
-                    for (i, (d, s)) in row
-                        .as_chunks_mut::<4>()
-                        .0
-                        .iter_mut()
-                        .zip(src.as_chunks::<4>().0)
-                        .enumerate()
-                    {
-                        if labels.is_none_or(|l| l[i] != 0) {
-                            over(d, s);
-                        }
-                    }
-                }
-            });
+            .for_each(|(y, row)| parts.row(&mut row[x0 * 4..x1 * 4], x0, y));
         self.image.rebuild_mips(rect);
         Ok(())
     }
