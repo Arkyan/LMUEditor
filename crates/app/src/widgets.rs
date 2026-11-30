@@ -1,8 +1,9 @@
-﻿//! Small custom-painted widgets shared by the panels: icon buttons, toggles, tabs, tags,
+//! Small custom-painted widgets shared by the panels: icon buttons, toggles, tabs, tags,
 //! section headers and property rows. One look, defined once.
 
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Rect, Response, RichText, Sense, Stroke, Vec2,
+    self, Align2, Color32, CornerRadius, Rect, Response, RichText, Role, Sense, Stroke, Vec2,
+    WidgetInfo,
 };
 
 use crate::theme;
@@ -38,20 +39,45 @@ pub fn icon_button(ui: &mut egui::Ui, c: char, tooltip: &str) -> Response {
         theme::icons(16.0),
         color,
     );
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, tooltip));
     resp.on_hover_text(tooltip)
+}
+
+/// Width of a labelled toggle.
+pub fn toggle_width(painter: &egui::Painter, label: &str) -> f32 {
+    let galley = painter.layout_no_wrap(label.to_owned(), theme::body(13.0), theme::TEXT);
+    10.0 + 16.0 + 7.0 + galley.size().x + 12.0
+}
+
+/// One line of text, cut with an ellipsis at `max_width`.
+pub fn elided(
+    painter: &egui::Painter,
+    text: &str,
+    font: egui::FontId,
+    color: Color32,
+    max_width: f32,
+) -> std::sync::Arc<egui::Galley> {
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(max_width);
+    painter.layout_job(job)
 }
 
 /// Toggle with an icon and a label (toolbar): tinted when on.
 pub fn toggle(ui: &mut egui::Ui, c: char, label: &str, on: &mut bool, tooltip: &str) -> Response {
     let enabled = ui.is_enabled();
-    let galley = ui
-        .painter()
-        .layout_no_wrap(label.to_owned(), theme::body(13.0), theme::TEXT);
-    let w = 10.0 + 16.0 + 7.0 + galley.size().x + 12.0;
+    // No label: a square icon toggle (narrow toolbar).
+    let compact = label.is_empty();
+    let w = if compact {
+        CONTROL_H
+    } else {
+        toggle_width(ui.painter(), label)
+    };
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, CONTROL_H), Sense::click());
     if resp.clicked() && enabled {
         *on = !*on;
     }
+    let (state, name) = (*on, if compact { tooltip } else { label });
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, enabled, state, name));
     let (fill, fg) = match (*on, resp.hovered() && enabled, enabled) {
         (_, _, false) => (Color32::TRANSPARENT, theme::TEXT_FAINT),
         (true, _, _) => (theme::ACCENT_BG, theme::ACCENT),
@@ -60,6 +86,16 @@ pub fn toggle(ui: &mut egui::Ui, c: char, label: &str, on: &mut bool, tooltip: &
     };
     let p = ui.painter();
     p.rect_filled(rect, theme::RADIUS, fill);
+    if compact {
+        p.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            c,
+            theme::icons(15.0),
+            fg,
+        );
+        return resp.on_hover_text(tooltip);
+    }
     p.text(
         egui::pos2(rect.left() + 10.0 + 8.0, rect.center().y),
         Align2::CENTER_CENTER,
@@ -87,6 +123,7 @@ pub fn button(ui: &mut egui::Ui, c: Option<char>, label: &str, primary: bool) ->
     let icon_w = if c.is_some() { 16.0 + 7.0 } else { 0.0 };
     let w = 12.0 + icon_w + galley.size().x + 12.0;
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, CONTROL_H), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
     let hovered = resp.hovered() && enabled;
     let (fill, fg) = match (primary, hovered, enabled) {
         (_, _, false) => (theme::SURFACE, theme::TEXT_FAINT),
@@ -123,10 +160,48 @@ pub fn button(ui: &mut egui::Ui, c: Option<char>, label: &str, primary: bool) ->
     resp
 }
 
+/// Button of a destructive action: red label, red tint when hovered.
+pub fn danger_button(ui: &mut egui::Ui, c: Option<char>, label: &str) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::body(13.0), theme::TEXT);
+    let icon_w = if c.is_some() { 16.0 + 7.0 } else { 0.0 };
+    let w = 12.0 + icon_w + galley.size().x + 12.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, CONTROL_H), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, label));
+    let (fill, fg) = if resp.hovered() {
+        (theme::DANGER, theme::BG)
+    } else {
+        (theme::SURFACE, theme::DANGER)
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, theme::RADIUS, fill);
+    let mut x = rect.left() + 12.0;
+    if let Some(c) = c {
+        p.text(
+            egui::pos2(x + 8.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            c,
+            theme::icons(15.0),
+            fg,
+        );
+        x += icon_w;
+    }
+    p.text(
+        egui::pos2(x, rect.center().y - 0.5),
+        Align2::LEFT_CENTER,
+        label,
+        theme::semibold(13.0),
+        fg,
+    );
+    resp
+}
+
 /// Underlined tab with an icon and an optional count. Returns true when clicked.
 pub fn tab(ui: &mut egui::Ui, c: char, label: &str, count: Option<usize>, selected: bool) -> bool {
     let (rect, resp) =
         ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
     let fg = if selected || resp.hovered() {
         theme::TEXT
     } else {
@@ -272,6 +347,7 @@ pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> Respons
             Vec2::splat(20.0),
         );
         let clear = ui.interact(r, resp.id.with("clear"), Sense::click());
+        clear.widget_info(|| WidgetInfo::labeled(Role::Button, true, crate::texts::CLEAR));
         ui.painter().text(
             r.center(),
             Align2::CENTER_CENTER,

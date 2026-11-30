@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod home;
 mod info_panel;
 mod layers_panel;
 mod pins_panel;
@@ -19,7 +20,8 @@ use eframe::egui::{self, Align, Align2, Layout, Margin, Rect, RichText, Sense, V
 use eframe::{egui_wgpu, wgpu};
 use layers_panel::LayerAction;
 use lmueditor_core::compose::{Composite, TopImage, default_visibility};
-use lmueditor_core::livery::{self, Livery, LiveryError};
+use lmueditor_core::library::{self, LiveryProject};
+use lmueditor_core::livery::{self, Livery};
 use lmueditor_core::overlays::{self, Overlay};
 use lmueditor_core::pieces::Pieces;
 use lmueditor_core::pins::Pins;
@@ -104,7 +106,16 @@ struct OpenLivery {
     visible: bool,
 }
 
-type LiveryResult = (PathBuf, livery::Stamp, Result<Livery, LiveryError>);
+type LiveryResult = (PathBuf, livery::Stamp, Result<Livery, String>);
+
+/// The livery of the library being worked on.
+struct Doc {
+    /// Its folder: `<library>/<car>/<name>`.
+    dir: PathBuf,
+    project: LiveryProject,
+    /// Something changed since the last save.
+    dirty: bool,
+}
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum SideTab {
@@ -130,6 +141,12 @@ struct EditorApp {
     livery_checked: Option<Instant>,
     /// Livery to show as soon as the template being opened is ready.
     livery_pending: Option<PathBuf>,
+    /// The livery about to load was saved hidden.
+    livery_start_hidden: bool,
+    home: home::Home,
+    doc: Option<Doc>,
+    /// Livery of the library whose template is being opened.
+    doc_pending: Option<library::Entry>,
     tab: SideTab,
     project: Option<Project>,
     composite: Option<Arc<RwLock<Composite>>>,
@@ -196,7 +213,8 @@ impl EditorApp {
                 .map_err(|e| texts::mcp_error(&e.to_string())),
         );
         app.templates.reload(app.settings.game.templates.as_deref());
-        // `LMUEditor <template.psd> [livery.tga]`
+        app.home.reload(&app.settings.library_dir());
+        // `LMUEditor <template.psd> [livery.tga]`, or `LMUEditor <livery folder>`
         app.open_files(std::env::args_os().skip(1).map(PathBuf::from).collect());
         app
     }
@@ -205,6 +223,9 @@ impl EditorApp {
         if self.loading.is_some() {
             return;
         }
+        // The livery being left is saved first.
+        self.save_doc();
+        self.doc_pending = None;
         self.error = None;
         self.browser_open = false;
         let (tx, rx) = channel();
@@ -307,7 +328,12 @@ impl EditorApp {
                         view: None,
                         livery: None,
                         livery_materials: None,
+                        document: None,
                     });
+                }
+                self.doc = None;
+                if let Some(entry) = self.doc_pending.take() {
+                    self.enter_doc(ctx, entry, path.clone());
                 }
                 self.tab = SideTab::Layers;
                 // The opened template now has a cache: refresh the markers.
@@ -319,6 +345,7 @@ impl EditorApp {
             }
             Err(e) => {
                 self.livery_pending = None;
+                self.doc_pending = None;
                 tracing::warn!(path = %shown, error = %e, "open failed");
                 self.error = Some(texts::open_error(&shown, &e));
             }
@@ -334,6 +361,146 @@ impl EditorApp {
             .pick_file()
         {
             self.open(path);
+        }
+    }
+
+    // ------------------------------------------------------------------ library
+
+    /// Opens a livery of the library: its template first, then what its project says.
+    fn open_doc(&mut self, dir: PathBuf) {
+        if self.loading.is_some() {
+            return;
+        }
+        let entry = match library::load(&dir) {
+            Ok(e) => e,
+            Err(e) => {
+                self.error = Some(texts::library_error(&e.to_string()));
+                return;
+            }
+        };
+        let Some(template) = entry
+            .project
+            .resolve_template(self.settings.game.templates.as_deref())
+        else {
+            self.error = Some(texts::TEMPLATE_MISSING.to_owned());
+            return;
+        };
+        self.open(template);
+        self.doc_pending = Some(entry);
+    }
+
+    /// Applies a livery of the library to its template, which just opened.
+    fn enter_doc(&mut self, ctx: &egui::Context, entry: library::Entry, template: PathBuf) {
+        let livery = entry.livery_path();
+        let has_thumbnail = entry.thumbnail().is_some();
+        let library::Entry { dir, mut project } = entry;
+        let default = self
+            .project
+            .as_ref()
+            .map(|p| default_visibility(p.layers()))
+            .unwrap_or_default();
+        let visible = project.visibility(&default);
+        if visible != default {
+            self.set_visibility(ctx, visible);
+        }
+        self.pins = Some(Pins::in_project(project.pins.clone()));
+        self.livery_start_hidden = project.livery_hidden && livery.is_some();
+        // The template may have moved since the last save.
+        let moved = project.template.path != template;
+        project.template.path = template;
+        tracing::info!(dir = %dir.display(), "livery opened");
+        self.doc = Some(Doc {
+            dir,
+            project,
+            // A first save gives every livery its thumbnail.
+            dirty: moved || !has_thumbnail,
+        });
+        // An image given along with the livery (command line, drop) wins over its own.
+        if self.livery_pending.is_none() {
+            self.livery_pending = livery;
+        }
+    }
+
+    /// Writes the open livery (project file and thumbnail) if it has unsaved changes.
+    fn save_doc(&mut self) {
+        let (Some(doc), Some(project), Some(composite)) =
+            (&mut self.doc, &self.project, &self.composite)
+        else {
+            return;
+        };
+        if !doc.dirty {
+            return;
+        }
+        let Ok(c) = composite.read() else { return };
+        doc.project
+            .set_visibility(&default_visibility(project.layers()), &c.visible);
+        if let Some(p) = &self.pins {
+            doc.project.pins = p.pins.clone();
+        }
+        doc.project.livery_hidden = self.livery.as_ref().is_some_and(|l| !l.visible);
+        let saved = library::save(&doc.dir, &mut doc.project).and_then(|()| {
+            // Thumbnail: what is on screen, from the mip level of that size.
+            let levels = c.image.levels.len();
+            let level = (0..levels)
+                .find(|&l| c.image.level_size(l) <= library::THUMBNAIL_SIZE)
+                .unwrap_or(levels - 1);
+            library::save_thumbnail(&doc.dir, c.image.level_size(level), &c.image.levels[level])
+        });
+        match saved {
+            Ok(()) => {
+                doc.dirty = false;
+                tracing::info!(dir = %doc.dir.display(), "livery saved");
+                self.info = texts::saved_in(&doc.dir.display().to_string());
+            }
+            Err(e) => {
+                tracing::warn!(dir = %doc.dir.display(), error = %e, "livery not saved");
+                self.error = Some(texts::save_error(&e.to_string()));
+            }
+        }
+    }
+
+    /// Back to the home screen: the open livery is saved, the template closed.
+    fn go_home(&mut self) {
+        if self.loading.is_some() {
+            return;
+        }
+        self.save_doc();
+        if self.doc.as_ref().is_some_and(|d| d.dirty) {
+            // Not saved (the error is shown): stay rather than lose the changes.
+            return;
+        }
+        self.doc = None;
+        self.project = None;
+        self.composite = None;
+        self.pieces = None;
+        self.pieces_error = None;
+        self.profile = None;
+        self.profile_error = None;
+        self.pins = None;
+        self.selected = None;
+        self.selected_pin = None;
+        self.editing_pin = None;
+        self.hovered_pin = None;
+        self.livery = None;
+        self.livery_loading = None;
+        self.livery_pending = None;
+        self.viewer = Default::default();
+        self.layers = Default::default();
+        self.browser_open = false;
+        self.help_open = false;
+        self.info.clear();
+        if let Ok(mut shared) = self.shared.write() {
+            shared.project = None;
+        }
+        self.home.reload(&self.settings.library_dir());
+    }
+
+    fn handle_home(&mut self, action: home::HomeAction) {
+        match action {
+            home::HomeAction::None => {}
+            home::HomeAction::Open(dir) => self.open_doc(dir),
+            home::HomeAction::BrowseTemplates => self.browser_open = true,
+            home::HomeAction::Settings => self.settings_window.open = true,
         }
     }
 
@@ -387,10 +554,23 @@ impl EditorApp {
         }
         self.error = None;
         let size = project.header.width;
+        // A livery of the library keeps its image in its own folder.
+        let import_into = self.doc.as_ref().map(|d| d.dir.clone());
         let (tx, rx) = channel();
         std::thread::spawn(move || {
+            let path = match &import_into {
+                Some(dir) => match library::import_livery(dir, &path) {
+                    Ok(file) => dir.join(file),
+                    Err(e) => {
+                        let stamp = livery::stamp(&path);
+                        let _ = tx.send((path, stamp, Err(e.to_string())));
+                        return;
+                    }
+                },
+                None => path,
+            };
             let stamp = livery::stamp(&path);
-            let result = Livery::load(&path, size);
+            let result = Livery::load(&path, size).map_err(|e| e.to_string());
             let _ = tx.send((path, stamp, result));
         });
         self.livery_loading = Some(rx);
@@ -409,7 +589,7 @@ impl EditorApp {
             Ok(l) => l,
             Err(e) => {
                 tracing::warn!(path = %shown, error = %e, "livery not loaded");
-                self.error = Some(texts::livery_error(&shown, &e.to_string()));
+                self.error = Some(texts::livery_error(&shown, &e));
                 // Keep what is on screen, and do not retry until the file changes again.
                 if let Some(l) = &mut self.livery
                     && l.path == path
@@ -423,11 +603,12 @@ impl EditorApp {
             return;
         };
         // A reload keeps the livery shown or hidden as it was.
-        let visible = self
-            .livery
-            .as_ref()
-            .filter(|l| l.path == path)
-            .is_none_or(|l| l.visible);
+        let reloaded = self.livery.as_ref().filter(|l| l.path == path);
+        let is_reload = reloaded.is_some();
+        let visible = match reloaded {
+            Some(l) => l.visible,
+            None => !std::mem::take(&mut self.livery_start_hidden),
+        };
         let top = TopImage {
             image: Arc::new(loaded.image),
             pieces: self.pieces.clone(),
@@ -442,6 +623,16 @@ impl EditorApp {
             self.viewer.update(ctx, &c.image, &tiles);
         }
         tracing::info!(path = %shown, region = loaded.region_path.is_some(), "livery shown");
+        if let Some(doc) = &mut self.doc
+            && let Ok(file) = path.strip_prefix(&doc.dir)
+        {
+            let file = file.to_string_lossy().into_owned();
+            // A new image, or the same file rebuilt: the project and its thumbnail follow.
+            if is_reload || doc.project.livery.as_deref() != Some(file.as_str()) {
+                doc.project.livery = Some(file);
+                doc.dirty = true;
+            }
+        }
         self.livery = Some(OpenLivery {
             name: livery_name(&path),
             path,
@@ -453,6 +644,9 @@ impl EditorApp {
     }
 
     fn set_livery_visible(&mut self, ctx: &egui::Context, visible: bool) {
+        if let Some(doc) = &mut self.doc {
+            doc.dirty = true;
+        }
         let (Some(project), Some(composite), Some(l)) =
             (&self.project, &self.composite, &mut self.livery)
         else {
@@ -485,6 +679,11 @@ impl EditorApp {
             }
         }
         self.livery = None;
+        if let Some(doc) = &mut self.doc {
+            // The file stays in the folder; the livery just no longer shows it.
+            doc.project.livery = None;
+            doc.dirty = true;
+        }
         self.refresh_available();
     }
 
@@ -536,6 +735,24 @@ impl EditorApp {
 
     /// Opens files given together: the template first, then the livery that goes on it.
     fn open_files(&mut self, paths: Vec<PathBuf>) {
+        // A livery folder of the library, or its project file.
+        let doc = paths.iter().find_map(|p| {
+            if p.join(library::PROJECT_FILE).is_file() {
+                Some(p.clone())
+            } else if p.file_name().is_some_and(|n| n == library::PROJECT_FILE) {
+                p.parent().map(Path::to_path_buf)
+            } else {
+                None
+            }
+        });
+        if let Some(dir) = doc {
+            self.open_doc(dir);
+            // An image given with it is imported into the livery.
+            if let Some(image) = paths.into_iter().find(|p| livery::is_livery_file(p)) {
+                self.open_livery(image);
+            }
+            return;
+        }
         let (liveries, templates): (Vec<_>, Vec<_>) =
             paths.into_iter().partition(|p| livery::is_livery_file(p));
         if let Some(path) = templates.into_iter().next() {
@@ -555,6 +772,9 @@ impl EditorApp {
             Ok(Some(rect)) => {
                 let tiles = c.image.tiles_in(rect);
                 self.viewer.update(ctx, &c.image, &tiles);
+                if let Some(doc) = &mut self.doc {
+                    doc.dirty = true;
+                }
             }
             Ok(None) => {}
             Err(e) => self.error = Some(e.to_string()),
@@ -589,9 +809,21 @@ impl EditorApp {
         {
             state.pins = p.pins.clone();
         }
+        let document = self.doc.as_ref().map(|d| lmueditor_mcp::Document {
+            name: d.project.name.clone(),
+            dir: d.dir.clone(),
+        });
+        if state.document != document {
+            state.document = document;
+        }
     }
 
     fn save_pins(&mut self) {
+        if let Some(doc) = &mut self.doc {
+            // The pins of a livery are saved with it.
+            doc.dirty = true;
+            return;
+        }
         if let Some(p) = &self.pins
             && let Err(e) = p.save()
         {
@@ -738,15 +970,87 @@ impl EditorApp {
 
     // ------------------------------------------------------------------ toolbar
 
+    /// How much of the toolbar fits in the window: 0 = every label, 1 = view toggles as
+    /// icons, 2 = every control as an icon and no tag next to the name.
+    fn toolbar_level(&self, ui: &egui::Ui, name: &str, tags: &[String], clickable: bool) -> u8 {
+        if self.project.is_none() {
+            return 0;
+        }
+        let p = ui.painter();
+        let toggle = |text: &str| widgets::toggle_width(p, text) + 2.0;
+        const ICON: f32 = 32.0;
+        const DIVIDER: f32 = 19.0;
+        let doc = self.doc.is_some();
+        let livery = match (&self.livery, doc) {
+            (Some(_), _) => toggle(texts::LIVERY) + ICON,
+            (None, true) => toggle(texts::IMPORT_LIVERY),
+            (None, false) => toggle(texts::OPEN_LIVERY),
+        };
+        let overlays = [
+            texts::OVERLAY_WIRE,
+            texts::OVERLAY_MATERIALS,
+            texts::OVERLAY_OUTLINES,
+            texts::OVERLAY_PINS,
+        ]
+        .iter()
+        .map(|t| toggle(t))
+        .sum::<f32>();
+        // Home, name, save state, the two dividers, then the right side: zoom and buttons.
+        let right = 3.0 * ICON + 56.0 + DIVIDER + 2.0 * ICON + if doc { ICON } else { 0.0 };
+        let fixed = ICON + 4.0 + 2.0 * DIVIDER + right + 12.0;
+        let save = if doc { SAVE_W + 8.0 } else { 0.0 };
+        let title = title_width(p, name, tags, clickable);
+        let available = ui.available_width();
+        if fixed + title + save + livery + overlays <= available {
+            0
+        } else if fixed + title + save + livery + 4.0 * ICON <= available {
+            1
+        } else {
+            2
+        }
+    }
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
+        let mut go_home = false;
+        let mut save = false;
+        // The name shown: the livery of the library (with its car), else the template.
+        let (icon, name, mut tags, clickable) = match (&self.doc, &self.project) {
+            (Some(doc), _) => {
+                let t = doc.project.template_entry();
+                let tags = std::iter::once(doc.project.car.clone())
+                    .chain(t.tags)
+                    .collect();
+                (theme::icon::BRUSH, doc.project.name.clone(), tags, false)
+            }
+            (None, Some(p)) => {
+                let (name, tags) = templates_panel::TemplatesPanel::describe(&p.psd_path);
+                (theme::icon::CAR, name, tags, true)
+            }
+            (None, None) => (
+                theme::icon::CAR,
+                texts::APP_NAME.to_owned(),
+                Vec::new(),
+                false,
+            ),
+        };
+        let level = self.toolbar_level(ui, &name, &tags, clickable);
+        if level == 2 {
+            tags.clear();
+        }
+        // Labels are dropped (icons keep their tooltips) when the bar is too narrow.
+        let label = |text: &'static str, from: u8| if level >= from { "" } else { text };
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let described = self
-                .project
-                .as_ref()
-                .map(|p| templates_panel::TemplatesPanel::describe(&p.psd_path));
-            if template_button(ui, described.as_ref()).clicked() && self.project.is_some() {
+            if self.project.is_some() {
+                go_home = widgets::icon_button(ui, theme::icon::HOME, texts::HOME).clicked();
+                ui.add_space(2.0);
+            }
+            if title_button(ui, icon, &name, &tags, clickable).clicked() {
                 self.browser_open = true;
+            }
+            if let Some(doc) = &self.doc {
+                ui.add_space(6.0);
+                save = save_control(ui, doc.dirty, level == 2);
             }
 
             if self.project.is_some() {
@@ -759,15 +1063,13 @@ impl EditorApp {
                 {
                     None => {
                         let mut off = false;
-                        if widgets::toggle(
-                            ui,
-                            theme::icon::BRUSH,
-                            texts::OPEN_LIVERY,
-                            &mut off,
-                            texts::OPEN_LIVERY_HINT,
-                        )
-                        .clicked()
-                        {
+                        let (text, hint) = if self.doc.is_some() {
+                            (texts::IMPORT_LIVERY, texts::IMPORT_LIVERY_HINT)
+                        } else {
+                            (texts::OPEN_LIVERY, texts::OPEN_LIVERY_HINT)
+                        };
+                        let text = label(text, 2);
+                        if widgets::toggle(ui, theme::icon::IMAGE, text, &mut off, hint).clicked() {
                             self.pick_livery();
                         }
                     }
@@ -776,16 +1078,19 @@ impl EditorApp {
                         widgets::toggle(
                             ui,
                             theme::icon::BRUSH,
-                            texts::LIVERY,
+                            label(texts::LIVERY, 2),
                             &mut on,
                             &texts::livery_tip(&path),
                         );
                         if on != visible {
                             self.set_livery_visible(&ctx, on);
                         }
-                        if widgets::icon_button(ui, theme::icon::CLOSE, texts::CLOSE_LIVERY)
-                            .clicked()
-                        {
+                        let close = if self.doc.is_some() {
+                            texts::REMOVE_LIVERY
+                        } else {
+                            texts::CLOSE_LIVERY
+                        };
+                        if widgets::icon_button(ui, theme::icon::CLOSE, close).clicked() {
                             self.close_livery(&ctx);
                         }
                     }
@@ -802,7 +1107,7 @@ impl EditorApp {
                     widgets::toggle(
                         ui,
                         theme::icon::WIRE,
-                        texts::OVERLAY_WIRE,
+                        label(texts::OVERLAY_WIRE, 1),
                         &mut shown.wire,
                         texts::TIP_WIRE,
                     )
@@ -811,7 +1116,7 @@ impl EditorApp {
                     widgets::toggle(
                         ui,
                         theme::icon::MATERIALS,
-                        texts::OVERLAY_MATERIALS,
+                        label(texts::OVERLAY_MATERIALS, 1),
                         &mut shown.materials,
                         texts::TIP_MATERIALS,
                     )
@@ -820,7 +1125,7 @@ impl EditorApp {
                     widgets::toggle(
                         ui,
                         theme::icon::OUTLINES,
-                        texts::OVERLAY_OUTLINES,
+                        label(texts::OVERLAY_OUTLINES, 1),
                         &mut shown.pieces,
                         texts::TIP_OUTLINES,
                     )
@@ -828,7 +1133,7 @@ impl EditorApp {
                 widgets::toggle(
                     ui,
                     theme::icon::PIN,
-                    texts::OVERLAY_PINS,
+                    label(texts::OVERLAY_PINS, 1),
                     &mut shown.pins,
                     texts::TIP_PINS,
                 );
@@ -843,6 +1148,12 @@ impl EditorApp {
                 self.help_button = Some(help.rect);
                 if help.clicked() {
                     self.help_open = !self.help_open;
+                }
+                if let Some(doc) = &self.doc
+                    && widgets::icon_button(ui, theme::icon::FOLDER_OPEN, texts::OPEN_DOC_FOLDER)
+                        .clicked()
+                {
+                    home::reveal(&doc.dir);
                 }
                 if self.project.is_some() {
                     divider(ui);
@@ -866,6 +1177,12 @@ impl EditorApp {
                 }
             });
         });
+        if save {
+            self.save_doc();
+        }
+        if go_home {
+            self.go_home();
+        }
     }
 
     fn status_bar(&self, ui: &mut egui::Ui) {
@@ -1071,27 +1388,128 @@ fn divider(ui: &mut egui::Ui) {
     );
 }
 
-/// The template name in the toolbar; opens the browser.
-fn template_button(ui: &mut egui::Ui, described: Option<&(String, Vec<String>)>) -> egui::Response {
-    let painter = ui.painter().clone();
-    let name = described.map_or(texts::APP_NAME, |d| d.0.as_str());
-    let tags: &[String] = described.map_or(&[], |d| d.1.as_slice());
-    let galley = painter.layout_no_wrap(name.to_owned(), theme::semibold(14.0), theme::TEXT);
+/// "Enregistrer" while the livery has unsaved changes, "Enregistrée" otherwise. Same width in
+/// both states, so the toolbar does not move. Returns true when a save is asked.
+fn save_control(ui: &mut egui::Ui, dirty: bool, compact: bool) -> bool {
+    let w = if compact { 30.0 } else { SAVE_W };
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(w, 30.0),
+        if dirty {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    resp.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            dirty,
+            if dirty { texts::SAVE } else { texts::SAVED },
+        )
+    });
+    let p = ui.painter();
+    let (icon, label, icon_color, text_color) = if dirty {
+        p.rect_filled(
+            rect,
+            theme::RADIUS,
+            if resp.hovered() {
+                theme::SURFACE_HI
+            } else {
+                theme::SURFACE
+            },
+        );
+        (theme::icon::SAVE, texts::SAVE, theme::ACCENT, theme::TEXT)
+    } else {
+        (
+            theme::icon::CHECK,
+            texts::SAVED,
+            theme::OK,
+            theme::TEXT_FAINT,
+        )
+    };
+    let icon_at = if compact {
+        rect.center()
+    } else {
+        egui::pos2(rect.left() + 12.0 + 8.0, rect.center().y)
+    };
+    p.text(
+        icon_at,
+        Align2::CENTER_CENTER,
+        icon,
+        theme::icons(14.0),
+        icon_color,
+    );
+    if !compact {
+        p.text(
+            egui::pos2(rect.left() + 12.0 + 16.0 + 7.0, rect.center().y - 0.5),
+            Align2::LEFT_CENTER,
+            label,
+            theme::body(13.0),
+            text_color,
+        );
+    }
+    let tip = if dirty {
+        texts::SAVE_HINT
+    } else {
+        texts::SAVED
+    };
+    resp.on_hover_text(tip).clicked() && dirty
+}
+
+/// Width of the save control with its label.
+const SAVE_W: f32 = 118.0;
+/// A long name is cut in the toolbar.
+const TITLE_MAX_NAME_W: f32 = 260.0;
+
+fn title_name(painter: &egui::Painter, name: &str) -> Arc<egui::Galley> {
+    widgets::elided(
+        painter,
+        name,
+        theme::semibold(14.0),
+        theme::TEXT,
+        TITLE_MAX_NAME_W,
+    )
+}
+
+fn title_width(painter: &egui::Painter, name: &str, tags: &[String], clickable: bool) -> f32 {
     let tags_w: f32 = tags
         .iter()
-        .map(|t| widgets::tag_width(&painter, t) + 4.0)
+        .map(|t| widgets::tag_width(painter, t) + 4.0)
         .sum();
-    let chevron_w = if described.is_some() { 20.0 } else { 0.0 };
-    let w = 10.0 + 18.0 + 8.0 + galley.size().x + 8.0 + tags_w + chevron_w + 6.0;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
-    if resp.hovered() && described.is_some() {
+    let chevron_w = if clickable { 20.0 } else { 0.0 };
+    10.0 + 18.0 + 8.0 + title_name(painter, name).size().x + 8.0 + tags_w + chevron_w + 6.0
+}
+
+/// The name in the toolbar: the template (a click opens the browser) or the livery.
+fn title_button(
+    ui: &mut egui::Ui,
+    icon: char,
+    name: &str,
+    tags: &[String],
+    clickable: bool,
+) -> egui::Response {
+    let painter = ui.painter().clone();
+    let galley = title_name(&painter, name);
+    let w = title_width(&painter, name, tags, clickable);
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(w, 32.0),
+        if clickable {
+            Sense::click()
+        } else {
+            Sense::hover()
+        },
+    );
+    if clickable {
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
+    }
+    if resp.hovered() && clickable {
         painter.rect_filled(rect, theme::RADIUS, theme::SURFACE);
     }
     let mut x = rect.left() + 10.0;
     painter.text(
         egui::pos2(x + 9.0, rect.center().y),
         Align2::CENTER_CENTER,
-        theme::icon::CAR,
+        icon,
         theme::icons(16.0),
         theme::ACCENT,
     );
@@ -1108,7 +1526,7 @@ fn template_button(ui: &mut egui::Ui, described: Option<&(String, Vec<String>)>)
         widgets::paint_tag(&painter, tag, t, theme::TEXT_WEAK);
         x += tw + 4.0;
     }
-    if described.is_some() {
+    if clickable {
         painter.text(
             egui::pos2(x + 8.0, rect.center().y),
             Align2::CENTER_CENTER,
@@ -1123,7 +1541,11 @@ fn template_button(ui: &mut egui::Ui, described: Option<&(String, Vec<String>)>)
 
 impl eframe::App for EditorApp {
     fn on_exit(&mut self) {
-        self.save_pins();
+        if self.doc.is_some() {
+            self.save_doc();
+        } else {
+            self.save_pins();
+        }
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -1135,6 +1557,19 @@ impl eframe::App for EditorApp {
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             self.pick_and_open();
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S)) {
+            self.save_doc();
+        }
+        if self.project.is_none()
+            && self.loading.is_none()
+            && !self.home.dialog_open()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::N))
+        {
+            self.home.new_livery();
+        }
+        if let Some(e) = self.home.error.take() {
+            self.error = Some(e);
         }
         self.poll_livery(&ctx);
         self.watch_livery();
@@ -1164,9 +1599,15 @@ impl eframe::App for EditorApp {
             .exact_size(26.0)
             .show(ui, |ui| self.status_bar(ui));
 
-        if let SettingsChange::Folders(folders) = self.settings_window.ui(&ctx, &self.settings.game)
+        if let SettingsChange::Folders { game, library } =
+            self.settings_window.ui(&ctx, &self.settings)
         {
-            self.settings.game = folders;
+            let library_changed = self.settings.library != library;
+            self.settings.game = game;
+            self.settings.library = library;
+            if library_changed && self.doc.is_none() {
+                self.home.reload(&self.settings.library_dir());
+            }
             if let Err(e) = self.settings.save() {
                 tracing::warn!(error = %e, "settings not saved");
                 self.error = Some(format!("{} : {e}", texts::SETTINGS_SAVE_FAILED));
@@ -1227,23 +1668,15 @@ impl eframe::App for EditorApp {
 
         let mut clicked = None;
         let mut pin_events = Vec::new();
-        let mut browser_action = BrowserAction::None;
+        let mut home_action = home::HomeAction::None;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG))
             .show(ui, |ui| {
                 if self.loading.is_some() {
                     loading_state(ui);
                 } else if self.viewer.is_empty() {
-                    // Start screen: the template browser, centred.
-                    let area = ui.available_rect_before_wrap();
-                    let width = (area.width() - 48.0).min(660.0);
-                    let column = Rect::from_min_max(
-                        egui::pos2(area.center().x - width / 2.0, area.top() + 40.0),
-                        egui::pos2(area.center().x + width / 2.0, area.bottom() - 24.0),
-                    );
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
-                        browser_action = self.templates.ui(ui, None, false);
-                    });
+                    // Home: the liveries of the library.
+                    home_action = self.home.ui(ui);
                 } else {
                     let marks: Vec<viewer::PinMark> = self
                         .pins
@@ -1267,7 +1700,9 @@ impl eframe::App for EditorApp {
                     pin_events = info.pin_events;
                 }
             });
-        self.handle_browser(browser_action);
+        self.handle_home(home_action);
+        let dialog_action = self.home.dialogs(&ctx, &mut self.templates);
+        self.handle_home(dialog_action);
         if let Some((x, y)) = clicked {
             let id = self.pieces.as_ref().and_then(|p| p.piece_at(x, y));
             tracing::debug!(x, y, piece = ?id, "click");
@@ -1315,4 +1750,144 @@ fn loading_state(ui: &mut egui::Ui) {
                 .color(theme::TEXT_WEAK),
         );
     });
+}
+
+/// The whole app driven without a window (see the tests of `home`).
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use lmueditor_core::game::GameFolders;
+
+    /// Steps until the template (and the livery image) opening in the background is there.
+    fn wait_until_open(h: &mut Harness<'static, EditorApp>) {
+        for _ in 0..1000 {
+            h.step();
+            let app = h.state();
+            if app.loading.is_none() && app.livery_loading.is_none() && app.livery_pending.is_none()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.run_steps(2);
+    }
+
+    fn click(h: &mut Harness<'static, EditorApp>, label: &str) {
+        h.get_by_role_and_label(egui::Role::Button, label).click();
+        h.run_steps(2);
+    }
+
+    #[test]
+    fn a_livery_is_opened_changed_saved_and_found_again() {
+        let templates =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../reference/LiveryTemplates");
+        let psd = templates.join("Template_GT3_BMWM4LMGT3_2025.psd");
+        if !psd.is_file() {
+            eprintln!("skipped: {} not found", psd.display());
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("lmueditor-app-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lib = root.join("lib");
+        let dir = library::create(&lib, "Essai", &psd).unwrap().dir;
+        // A livery image to import: plain red, with a region map that is all sticker.
+        let skin = root.join("v1.png");
+        image::RgbImage::from_pixel(8, 8, image::Rgb([255, 0, 0]))
+            .save(&skin)
+            .unwrap();
+        image::RgbImage::from_pixel(8, 8, image::Rgb([0, 0, 255]))
+            .save(root.join("v1_region.png"))
+            .unwrap();
+
+        let settings = Settings {
+            game: GameFolders {
+                templates: Some(templates.clone()),
+                liveries: None,
+            },
+            library: Some(lib.clone()),
+        };
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1400.0, 900.0))
+            .allow_missing_glyphs()
+            // The editor's canvas and layer rows have no accessible name yet.
+            .with_accessibility_check(false)
+            .with_context_setup(theme::apply)
+            .build_eframe(|_| {
+                let mut app = EditorApp {
+                    settings,
+                    ..Default::default()
+                };
+                app.templates.reload(Some(&templates));
+                app.home.reload(&lib);
+                app
+            });
+        h.run_steps(2);
+
+        // Home -> the livery: its template opens, Claude is told which livery it is.
+        click(&mut h, "Essai");
+        wait_until_open(&mut h);
+        let app = h.state();
+        assert_eq!(app.doc.as_ref().map(|d| d.dir.clone()), Some(dir.clone()));
+        assert!(app.project.is_some() && app.pins.as_ref().is_some_and(|p| p.pins.is_empty()));
+        let document = app
+            .shared
+            .read()
+            .unwrap()
+            .project
+            .as_ref()
+            .unwrap()
+            .document
+            .clone();
+        assert_eq!(
+            document.map(|d| (d.name, d.dir)),
+            Some(("Essai".to_owned(), dir.clone()))
+        );
+
+        // A pin and an imported image: the image is copied into the livery's folder.
+        h.state_mut()
+            .handle_pin_events(vec![viewer::PinEvent::Add(2000, 2000)]);
+        // Its comment popup is left as it is (Escape would drop a new pin without comment).
+        h.state_mut().editing_pin = None;
+        h.state_mut().open_livery(skin);
+        wait_until_open(&mut h);
+        let app = h.state();
+        assert!(app.doc.as_ref().is_some_and(|d| d.dirty));
+        assert_eq!(
+            app.livery.as_ref().map(|l| l.path.clone()),
+            Some(dir.join("customskin.png"))
+        );
+        assert!(dir.join("customskin_region.png").is_file());
+        assert!(app.livery_materials().is_some());
+
+        // Ctrl+S writes the project and its thumbnail.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        h.run_steps(2);
+        assert!(h.state().doc.as_ref().is_some_and(|d| !d.dirty));
+        let saved = library::load(&dir).unwrap();
+        assert_eq!(saved.project.pins.len(), 1);
+        assert_eq!(saved.project.livery.as_deref(), Some("customskin.png"));
+        assert!(saved.thumbnail().is_some());
+
+        // Hidden livery, then home: saved on the way out, the template is closed.
+        h.key_press(egui::Key::L);
+        h.run_steps(2);
+        assert!(h.state().doc.as_ref().is_some_and(|d| d.dirty));
+        click(&mut h, texts::HOME);
+        let app = h.state();
+        assert!(app.doc.is_none() && app.project.is_none() && app.viewer.is_empty());
+        assert!(app.shared.read().unwrap().project.is_none());
+        assert!(library::load(&dir).unwrap().project.livery_hidden);
+
+        // Opened again: the pin, the image and its hidden state are back, nothing to save.
+        click(&mut h, "Essai");
+        wait_until_open(&mut h);
+        let app = h.state();
+        assert_eq!(app.pins.as_ref().map(|p| p.pins.len()), Some(1));
+        assert_eq!(app.livery.as_ref().map(|l| l.visible), Some(false));
+        assert!(app.doc.as_ref().is_some_and(|d| !d.dirty));
+        assert!(app.error.is_none(), "{:?}", app.error);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 }

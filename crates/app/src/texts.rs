@@ -50,7 +50,7 @@ pub const ZOOM_IN: &str = "Zoomer";
 pub const ZOOM_OUT: &str = "Dézoomer";
 pub const ZOOM_FIT: &str = "Ajuster à la fenêtre (F)";
 pub const HELP: &str = "Raccourcis";
-pub const MENU_SETTINGS: &str = "Dossiers du jeu";
+pub const MENU_SETTINGS: &str = "Dossiers";
 
 /// Shortcut list of the help popup: (keys, what they do).
 pub const SHORTCUTS: &[(&str, &str)] = &[
@@ -62,14 +62,106 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("1", "Zoom 100 %"),
     ("W  M  P  E", "Lignes, matières, contours, épingles"),
     ("L", "Afficher / masquer la livrée"),
-    ("Glisser un fichier", "Ouvrir un PSD ou une livrée"),
+    (
+        "Glisser un fichier",
+        "Ouvrir un PSD, importer une image de livrée",
+    ),
     ("Alt + clic sur un œil", "Isoler un calque"),
     ("Suppr", "Supprimer l'épingle sélectionnée"),
+    ("Ctrl + S", "Enregistrer la livrée"),
+    ("Ctrl + N", "Nouvelle livrée (depuis l'accueil)"),
     ("Ctrl + O", "Ouvrir un PSD"),
 ];
 
 pub fn zoom(pixel_zoom: f32) -> String {
     format!("{:.0} %", pixel_zoom * 100.0)
+}
+
+// --- Home: the library of liveries
+pub const HOME: &str = "Accueil : mes livrées (la livrée ouverte est enregistrée)";
+pub const MY_LIVERIES: &str = "Mes livrées";
+pub const NEW_LIVERY: &str = "Nouvelle livrée";
+pub const BROWSE_TEMPLATES: &str = "Templates";
+pub const BROWSE_TEMPLATES_HINT: &str = "Regarder un template seul, sans créer de livrée";
+pub const SEARCH_LIVERY_HINT: &str = "Rechercher une livrée ou une voiture";
+pub const NO_LIVERY: &str = "Aucune livrée pour l'instant";
+pub const NO_LIVERY_HELP: &str =
+    "Choisis une voiture, donne un nom : la livrée est rangée dans son propre dossier.";
+pub const NO_LIVERY_MATCH: &str = "Aucune livrée ne correspond.";
+pub const OPEN: &str = "Ouvrir";
+pub const RENAME: &str = "Renommer";
+pub const DUPLICATE: &str = "Dupliquer";
+pub const SHOW_IN_EXPLORER: &str = "Afficher dans l'Explorateur";
+pub const OPEN_LIBRARY_FOLDER: &str = "Ouvrir le dossier de mes livrées";
+pub const CANCEL: &str = "Annuler";
+pub const CREATE: &str = "Créer";
+pub const LIVERY_NAME: &str = "Nom";
+pub const LIVERY_NAME_HINT: &str = "Nom de la livrée";
+pub const LIVERY_CAR: &str = "Voiture";
+pub const RENAME_TITLE: &str = "Renommer la livrée";
+pub const DUPLICATE_TITLE: &str = "Dupliquer la livrée";
+pub const DELETE_TITLE: &str = "Supprimer la livrée";
+pub const SAVE: &str = "Enregistrer";
+pub const SAVE_HINT: &str = "Enregistrer la livrée dans son dossier (Ctrl+S)";
+pub const SAVED: &str = "Enregistrée";
+pub const IMPORT_LIVERY: &str = "Importer une image";
+pub const IMPORT_LIVERY_HINT: &str = "Copier un customskin.tga (ou PNG) dans le dossier de la livrée et l'afficher. On peut aussi glisser le fichier sur la fenêtre.";
+pub const REMOVE_LIVERY: &str = "Retirer l'image (le fichier reste dans le dossier)";
+pub const OPEN_DOC_FOLDER: &str = "Ouvrir le dossier de la livrée";
+pub const TEMPLATE_MISSING: &str =
+    "Le template de cette livrée est introuvable : vérifie le dossier des templates.";
+pub const LIBRARY_DIR: &str = "Mes livrées";
+pub const LIBRARY_DIR_HELP: &str =
+    "Là où LMUEditor range tes livrées : un dossier par voiture, puis un dossier par livrée.";
+
+pub fn card_actions(name: &str) -> String {
+    format!("Actions pour {name}")
+}
+
+pub fn delete_question(name: &str) -> String {
+    format!("« {name} » et tout son dossier partent à la corbeille.")
+}
+
+pub fn copy_name(name: &str) -> String {
+    format!("{name} (copie)")
+}
+
+pub fn livery_count(n: usize) -> String {
+    match n {
+        0 => "aucune livrée".to_owned(),
+        1 => "1 livrée".to_owned(),
+        n => format!("{n} livrées"),
+    }
+}
+
+pub fn library_default(dir: &str, n: usize) -> String {
+    format!("Dossier par défaut : {dir} ({})", livery_count(n))
+}
+
+/// "30 nov. 2026"
+pub fn short_date(year: u32, month: u32, day: u32) -> String {
+    const MONTHS: [&str; 12] = [
+        "janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.",
+        "déc.",
+    ];
+    let m = MONTHS[(month as usize).clamp(1, 12) - 1];
+    format!("{day} {m} {year}")
+}
+
+pub fn modified_on(year: u32, month: u32, day: u32) -> String {
+    format!("Modifiée le {}", short_date(year, month, day))
+}
+
+pub fn library_error(e: &str) -> String {
+    format!("Opération impossible : {e}")
+}
+
+pub fn saved_in(dir: &str) -> String {
+    format!("Livrée enregistrée dans {dir}")
+}
+
+pub fn save_error(e: &str) -> String {
+    format!("Livrée non enregistrée : {e}")
 }
 
 // --- Template browser
@@ -92,7 +184,7 @@ pub const CHOOSE_FOLDER: &str = "Choisir le dossier";
 pub const DIR_MISSING: &str = "Dossier introuvable";
 
 // --- Game folders dialog
-pub const SETTINGS_TITLE: &str = "Dossiers du jeu";
+pub const SETTINGS_TITLE: &str = "Dossiers";
 pub const TEMPLATES_DIR: &str = "Templates de livrées";
 pub const TEMPLATES_DIR_HELP: &str = r"Le dossier Support\LiveryTemplates du jeu, ou une copie : ses voitures apparaissent dans la liste.";
 pub const LIVERIES_DIR: &str = r"Livrées perso (UserData\Liveries)";

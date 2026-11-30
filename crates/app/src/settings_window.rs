@@ -1,8 +1,10 @@
-//! "Dossiers du jeu" dialog: the game's templates folder and its Liveries folder.
+//! "Dossiers" dialog: the library of liveries, the game's templates folder and its Liveries
+//! folder.
 
 use std::path::PathBuf;
 
 use eframe::egui::{self, RichText};
+use lmueditor_core::Settings;
 use lmueditor_core::game::{self, GameFolders};
 
 use crate::{texts, theme, widgets};
@@ -10,8 +12,11 @@ use crate::{texts, theme, widgets};
 /// What the dialog asks the app to do after this frame.
 pub enum SettingsChange {
     None,
-    /// Folders changed: save the settings and reload the template list.
-    Folders(GameFolders),
+    /// Folders changed: save the settings, reload the template list and the library.
+    Folders {
+        game: GameFolders,
+        library: Option<PathBuf>,
+    },
 }
 
 #[derive(Default)]
@@ -21,7 +26,7 @@ pub struct SettingsWindow {
 }
 
 impl SettingsWindow {
-    pub fn ui(&mut self, ctx: &egui::Context, current: &GameFolders) -> SettingsChange {
+    pub fn ui(&mut self, ctx: &egui::Context, current: &Settings) -> SettingsChange {
         let mut change = SettingsChange::None;
         if !self.open {
             return change;
@@ -31,7 +36,8 @@ impl SettingsWindow {
             .backdrop_color(egui::Color32::from_black_alpha(150))
             .show(ctx, |ui| {
                 ui.set_width(600.0);
-                let mut folders = current.clone();
+                let mut folders = current.game.clone();
+                let mut library = current.library.clone();
                 let mut edited = false;
                 let mut close = false;
 
@@ -44,6 +50,11 @@ impl SettingsWindow {
                     });
                 });
                 ui.add_space(10.0);
+
+                field_title(ui, texts::LIBRARY_DIR, texts::LIBRARY_DIR_HELP);
+                edited |= folder_row(ui, "library", &mut library);
+                state_line(ui, library_state(library.as_ref()));
+                ui.add_space(16.0);
 
                 field_title(ui, texts::TEMPLATES_DIR, texts::TEMPLATES_DIR_HELP);
                 edited |= folder_row(ui, "templates", &mut folders.templates);
@@ -86,7 +97,10 @@ impl SettingsWindow {
                 });
 
                 if edited {
-                    change = SettingsChange::Folders(folders);
+                    change = SettingsChange::Folders {
+                        game: folders,
+                        library,
+                    };
                 }
                 close
             });
@@ -149,6 +163,20 @@ fn state_line(ui: &mut egui::Ui, (color, text): (egui::Color32, String)) {
         ui.painter().circle_filled(r.center(), 3.0, color);
         ui.label(RichText::new(text).size(12.0).color(theme::TEXT_WEAK));
     });
+}
+
+fn library_state(dir: Option<&PathBuf>) -> (egui::Color32, String) {
+    let folder = dir
+        .cloned()
+        .unwrap_or_else(lmueditor_core::library::default_dir);
+    let n = lmueditor_core::library::list(&folder).len();
+    match dir {
+        None => (
+            theme::OK,
+            texts::library_default(&folder.display().to_string(), n),
+        ),
+        Some(_) => (theme::OK, texts::livery_count(n)),
+    }
 }
 
 fn templates_state(dir: Option<&PathBuf>) -> (egui::Color32, String) {

@@ -11,6 +11,8 @@ publish = false
 lmueditor-core = { path = "crates/core" }
 eframe = "0.37"
 rfd = "0.18"
+trash = "5"
+egui_kittest = { version = "0.37", features = ["wgpu", "eframe"] }
 thiserror = "2"
 flate2 = "1"
 zstd = "0.14"

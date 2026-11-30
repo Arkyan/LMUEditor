@@ -71,7 +71,15 @@ impl TemplatesPanel {
             });
         });
         ui.add_space(10.0);
+        match self.list(ui, current, busy) {
+            BrowserAction::None => action,
+            chosen => chosen,
+        }
+    }
 
+    /// Search field, class filter and the list of cars. A click returns `Open`.
+    pub fn list(&mut self, ui: &mut egui::Ui, current: Option<&Path>, busy: bool) -> BrowserAction {
+        let mut action = BrowserAction::None;
         if self.dir.is_none() || self.error {
             ui.add_space(40.0);
             ui.vertical_centered(|ui| {
@@ -192,6 +200,13 @@ fn row(ui: &mut egui::Ui, e: &TemplateEntry, selected: bool, busy: bool) -> bool
         Vec2::new(ui.available_width(), ROW_H),
         if busy { Sense::hover() } else { Sense::click() },
     );
+    resp.widget_info(|| {
+        let label = std::iter::once(e.name.as_str())
+            .chain(e.tags.iter().map(String::as_str))
+            .collect::<Vec<_>>()
+            .join(" ");
+        egui::WidgetInfo::selected(egui::Role::Button, !busy, selected, label)
+    });
     let painter = ui.painter_at(rect);
     widgets::row_background(&painter, rect, selected, resp.hovered() && !busy);
 
