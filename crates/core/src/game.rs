@@ -83,6 +83,10 @@ pub struct TemplateEntry {
     /// File name without `Template_`, the class and `.psd`, underscores as spaces:
     /// `BMWM4LMGT3 2025`.
     pub car: String,
+    /// Readable car name: `BMW M4 LMGT3`.
+    pub name: String,
+    /// Variant tags from the file name: `2025`, `ELMS`, `EVO`.
+    pub tags: Vec<String>,
     pub size_bytes: u64,
 }
 
@@ -110,13 +114,71 @@ impl TemplateEntry {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(" ");
+        let (name, tags) = readable_name(&car);
         TemplateEntry {
             path,
             class,
             car,
+            name,
+            tags,
             size_bytes,
         }
     }
+}
+
+/// Model names as written in the game's template file names.
+const MODEL_NAMES: &[(&str, &str)] = &[
+    ("AstonMartinVantage", "Aston Martin Vantage"),
+    ("AstonMartinValkyrie", "Aston Martin Valkyrie"),
+    ("AlpineA424", "Alpine A424"),
+    ("BMWM4LMGT3", "BMW M4 LMGT3"),
+    ("BMWMHybrid", "BMW M Hybrid V8"),
+    ("CadillacVSeries", "Cadillac V-Series.R"),
+    ("CorvetteZ06LMGT3", "Corvette Z06 LMGT3"),
+    ("CorvetteC8R", "Corvette C8.R"),
+    ("Ferrari296LMGT3", "Ferrari 296 LMGT3"),
+    ("Ferrari488", "Ferrari 488 GTE"),
+    ("Ferrari499P", "Ferrari 499P"),
+    ("FordMustangLMGT3", "Ford Mustang LMGT3"),
+    ("FordMustang", "Ford Mustang"),
+    ("GenesisGMR001", "Genesis GMR-001"),
+    ("GlickenhausSCG007", "Glickenhaus SCG 007"),
+    ("IsottaFraschiniTipo6", "Isotta Fraschini Tipo 6"),
+    ("LamborghiniHuracan", "Lamborghini Huracán"),
+    ("LamborghiniSC63", "Lamborghini SC63"),
+    ("LexusRCF", "Lexus RC F"),
+    ("McLaren720EVO", "McLaren 720S Evo"),
+    ("MercedesAMG", "Mercedes-AMG"),
+    ("Peugeot9x8", "Peugeot 9X8"),
+    ("Porsche911LMGT3R", "Porsche 911 LMGT3 R"),
+    ("Porsche963", "Porsche 963"),
+    ("PorscheRSR", "Porsche 911 RSR"),
+    ("ToyotaGR010", "Toyota GR010"),
+    ("ToyotaTR010", "Toyota TR010"),
+    ("Vanwall680", "Vanwall 680"),
+    ("Oreca07", "Oreca 07"),
+    ("G61Evo", "G61 Evo"),
+    ("JSP325", "JS P325"),
+];
+
+/// `BMWM4LMGT3 2025` -> (`BMW M4 LMGT3`, [`2025`]). Years, `ELMS` and `EVO` become tags; known
+/// model names are spelled out; anything else is kept as written.
+fn readable_name(car: &str) -> (String, Vec<String>) {
+    let mut name = Vec::new();
+    let mut tags = Vec::new();
+    for token in car.split(' ').filter(|t| !t.is_empty()) {
+        let is_year = token.len() == 4 && token.bytes().all(|b| b.is_ascii_digit());
+        if is_year || token.eq_ignore_ascii_case("ELMS") || token.eq_ignore_ascii_case("EVO") {
+            tags.push(token.to_ascii_uppercase());
+        } else {
+            let spelled = MODEL_NAMES
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(token))
+                .map_or(token, |(_, v)| v);
+            name.push(spelled.to_owned());
+        }
+    }
+    (name.join(" "), tags)
 }
 
 fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
@@ -159,6 +221,19 @@ mod tests {
         assert_eq!(e.car, "McLaren720EVO 2025 ELMS");
         let e = TemplateEntry::from_path("my_livery.psd".into(), 1);
         assert_eq!((e.class, e.car.as_str()), (CarClass::Other, "my livery"));
+        // Readable names and variant tags.
+        let e = TemplateEntry::from_path("x/Template_GT3_BMWM4LMGT3_2025.psd".into(), 1);
+        assert_eq!(e.name, "BMW M4 LMGT3");
+        assert_eq!(e.tags, ["2025"]);
+        let e = TemplateEntry::from_path("Template_GT3_FordMustang_EVO_LMGT3.psd".into(), 1);
+        assert_eq!(e.name, "Ford Mustang LMGT3");
+        assert_eq!(e.tags, ["EVO"]);
+        let e = TemplateEntry::from_path("Template_LMP2_Oreca07_ELMS_2025.psd".into(), 1);
+        assert_eq!(e.name, "Oreca 07");
+        assert_eq!(e.tags, ["ELMS", "2025"]);
+        let e = TemplateEntry::from_path("Template_LMP3_Ligier_JSP325.psd".into(), 1);
+        assert_eq!(e.name, "Ligier JS P325");
+        assert!(e.tags.is_empty());
     }
 
     #[test]
