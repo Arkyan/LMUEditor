@@ -2,6 +2,7 @@
 //! the car profile), and the template; plus the tooltip shown on a piece in the view.
 
 use eframe::egui::{self, Pos2, RichText, Vec2};
+use lmueditor_core::LayerInfo;
 use lmueditor_core::compose::Composite;
 use lmueditor_core::pieces::{Material, Mirror, Pieces};
 use lmueditor_core::profile::{self, LoadedProfile};
@@ -23,6 +24,7 @@ pub struct InfoContext<'a> {
     pub profile: Option<&'a LoadedProfile>,
     pub profile_error: Option<&'a str>,
     pub composite: &'a Composite,
+    pub layers: &'a [LayerInfo],
     pub hover: Option<(u32, u32)>,
     pub selected: Option<u16>,
 }
@@ -51,6 +53,7 @@ pub fn ui(ui: &mut egui::Ui, cx: &InfoContext) -> InfoAction {
                             texts::FIELD_NAME,
                             texts::FIELD_MATERIAL,
                             texts::FIELD_COLOR,
+                            texts::FIELD_LAYERS_HERE,
                             texts::FIELD_MIRROR_POINT,
                         ] {
                             row(k, dash());
@@ -90,6 +93,20 @@ pub fn ui(ui: &mut egui::Ui, cx: &InfoContext) -> InfoAction {
                         match cx.composite.image.pixel(x, y) {
                             Some([r, g, b, _]) => mono(format!("#{r:02X}{g:02X}{b:02X}")),
                             None => dash(),
+                        },
+                    );
+                    let here: Vec<String> = cx
+                        .composite
+                        .layers_at(cx.layers, x, y)
+                        .into_iter()
+                        .map(|(i, _)| cx.layers[i].name.clone())
+                        .collect();
+                    row(
+                        texts::FIELD_LAYERS_HERE,
+                        if here.is_empty() {
+                            dash()
+                        } else {
+                            RichText::new(here.join(" › "))
                         },
                     );
                     row(

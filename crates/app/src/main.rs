@@ -11,6 +11,7 @@ mod viewer;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
 use eframe::egui::{self, Align, Layout, Margin, RichText, Vec2};
@@ -58,6 +59,9 @@ fn main() -> eframe::Result {
     )
 }
 
+/// Address of the MCP endpoint, or why it could not start.
+type McpStatus = Result<String, String>;
+
 /// A template opened in the background: layers decoded (or read from cache) and composed.
 struct Opened {
     project: Project,
@@ -87,8 +91,12 @@ struct EditorApp {
     templates: templates_panel::TemplatesPanel,
     tab: SideTab,
     project: Option<Project>,
-    composite: Option<Composite>,
-    pieces: Option<Pieces>,
+    composite: Option<Arc<RwLock<Composite>>>,
+    pieces: Option<Arc<Pieces>>,
+    /// State read by the MCP server (Claude).
+    shared: lmueditor_mcp::Shared,
+    /// "Claude (MCP) : 127.0.0.1:47821", or why it could not start.
+    mcp_status: Option<McpStatus>,
     pieces_error: Option<String>,
     profile: Option<LoadedProfile>,
     profile_error: Option<String>,
@@ -141,6 +149,12 @@ impl EditorApp {
             settings: Settings::load(),
             ..Self::default()
         };
+        let port = lmueditor_mcp::port();
+        app.mcp_status = Some(
+            lmueditor_mcp::serve_http(app.shared.clone(), port)
+                .map(|s| texts::mcp_listening(&s.addr.to_string()))
+                .map_err(|e| texts::mcp_error(&e.to_string())),
+        );
         app.templates.reload(app.settings.game.templates.as_deref());
         if let Some(path) = std::env::args_os().nth(1) {
             app.open(PathBuf::from(path));
@@ -192,7 +206,7 @@ impl EditorApp {
                 self.layers = Default::default();
                 self.selected = None;
                 let (pieces, error) = match o.pieces {
-                    Ok(p) => (Some(p), None),
+                    Ok(p) => (Some(Arc::new(p)), None),
                     Err(e) => (None, Some(texts::pieces_error(&e))),
                 };
                 self.viewer.available = Vec::new();
@@ -233,7 +247,25 @@ impl EditorApp {
                     }
                 }
                 self.project = Some(o.project);
-                self.composite = Some(o.composite);
+                let composite = Arc::new(RwLock::new(o.composite));
+                self.composite = Some(composite.clone());
+                if let (Ok(mut shared), Some(project)) = (self.shared.write(), &self.project) {
+                    shared.project = Some(lmueditor_mcp::ProjectState {
+                        psd_path: project.psd_path.clone(),
+                        size: project.header.width,
+                        cache: project.cache.clone(),
+                        composite,
+                        pieces: self.pieces.clone(),
+                        profile: self.profile.clone(),
+                        pins: self
+                            .pins
+                            .as_ref()
+                            .map(|p| p.pins.clone())
+                            .unwrap_or_default(),
+                        selection: None,
+                        view: None,
+                    });
+                }
                 self.tab = SideTab::Layers;
                 // The opened template now has a cache: refresh the markers.
                 self.templates
@@ -259,9 +291,10 @@ impl EditorApp {
     }
 
     fn set_visibility(&mut self, ctx: &egui::Context, visible: Vec<bool>) {
-        let (Some(p), Some(c)) = (&self.project, &mut self.composite) else {
+        let (Some(p), Some(c)) = (&self.project, &self.composite) else {
             return;
         };
+        let Ok(mut c) = c.write() else { return };
         match c.set_all_visible(&p.cache, visible) {
             Ok(Some(rect)) => {
                 let tiles = c.image.tiles_in(rect);
@@ -269,6 +302,33 @@ impl EditorApp {
             }
             Ok(None) => {}
             Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    /// Copies what the user is pointing at into the state read by Claude. Skipped for a frame
+    /// if a tool is reading (render_region), so the UI never waits for it.
+    fn sync_shared(&mut self) {
+        let Ok(mut shared) = self.shared.try_write() else {
+            return;
+        };
+        let Some(state) = shared.project.as_mut() else {
+            return;
+        };
+        state.selection = self.selected;
+        state.view =
+            self.viewer
+                .visible_texture_rect()
+                .map(|[x0, y0, x1, y1]| lmueditor_mcp::View {
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    zoom: self.pixel_zoom,
+                });
+        if let Some(p) = &self.pins
+            && state.pins != p.pins
+        {
+            state.pins = p.pins.clone();
         }
     }
 
@@ -468,7 +528,10 @@ impl EditorApp {
                 ui.label(RichText::new(err).color(theme::DANGER));
                 return;
             }
-            if let (Some((x, y)), Some(c)) = (self.viewer.hover, &self.composite) {
+            if let (Some((x, y)), Some(c)) = (
+                self.viewer.hover,
+                self.composite.as_ref().and_then(|c| c.read().ok()),
+            ) {
                 ui.label(RichText::new(format!("x {x:>4}   y {y:>4}")).font(theme::mono(12.0)));
                 if let Some(id) = self.pieces.as_ref().and_then(|p| p.piece_at(x, y)) {
                     ui.label(RichText::new(texts::piece_short(id)).font(theme::semibold(12.5)));
@@ -495,6 +558,16 @@ impl EditorApp {
                 ui.label(RichText::new(&self.info).small().color(theme::TEXT_WEAK));
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                match &self.mcp_status {
+                    Some(Ok(s)) => {
+                        ui.label(RichText::new(s).small().color(theme::TEXT_FAINT));
+                    }
+                    Some(Err(e)) => {
+                        ui.label(RichText::new(e).small().color(theme::DANGER));
+                    }
+                    None => {}
+                }
+                ui.add_space(10.0);
                 if self.project.is_some() {
                     ui.label(RichText::new(texts::zoom(self.pixel_zoom)).font(theme::mono(12.0)));
                     ui.add_space(8.0);
@@ -540,8 +613,8 @@ impl EditorApp {
         match (self.tab, &self.project, &self.composite) {
             (SideTab::Layers, Some(p), Some(c)) => {
                 let prof = self.profile.as_ref().map(|lp| &lp.profile);
-                if let LayerAction::SetVisible(v) = self.layers.ui(ui, p.layers(), &c.visible, prof)
-                {
+                let visible = c.read().map(|c| c.visible.clone()).unwrap_or_default();
+                if let LayerAction::SetVisible(v) = self.layers.ui(ui, p.layers(), &visible, prof) {
                     let ctx = ui.ctx().clone();
                     self.set_visibility(&ctx, v);
                 }
@@ -648,7 +721,8 @@ impl eframe::App for EditorApp {
 
         let mut info_action = info_panel::InfoAction::None;
         if self.loading.is_none()
-            && let Some(c) = &self.composite
+            && let (Some(c), Some(project)) = (&self.composite, &self.project)
+            && let Ok(c) = c.read()
         {
             egui::Panel::right("info")
                 .frame(
@@ -663,11 +737,12 @@ impl eframe::App for EditorApp {
                     info_action = info_panel::ui(
                         ui,
                         &info_panel::InfoContext {
-                            pieces: self.pieces.as_ref(),
+                            pieces: self.pieces.as_deref(),
                             pieces_error: self.pieces_error.as_deref(),
                             profile: self.profile.as_ref(),
                             profile_error: self.profile_error.as_deref(),
-                            composite: c,
+                            composite: &c,
+                            layers: project.layers(),
                             hover: self.viewer.hover,
                             selected: self.selected,
                         },
@@ -734,6 +809,7 @@ impl eframe::App for EditorApp {
             self.delete_pin(&id);
         }
         self.build_overlays(&ctx);
+        self.sync_shared();
 
         // Piece under the cursor: number, name and traps next to the pointer.
         if let (Some((x, y)), Some(p)) = (self.viewer.hover, &self.pieces)

@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 lmueditor-core.workspace = true
+lmueditor-mcp = { path = "../mcp" }
 eframe.workspace = true
 rfd.workspace = true
 tracing.workspace = true

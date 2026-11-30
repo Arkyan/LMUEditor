@@ -244,6 +244,19 @@ impl Viewer {
         )
     }
 
+    /// Texture area visible in the view (x0, y0, x1, y1), clamped to the texture.
+    pub fn visible_texture_rect(&self) -> Option<[u32; 4]> {
+        let rect = self.last_rect?;
+        if self.base.is_none() || self.zoom <= 0.0 {
+            return None;
+        }
+        let a = self.to_texture(rect, rect.min);
+        let b = self.to_texture(rect, rect.max);
+        let s = self.size as f32;
+        let c = |v: f32| v.clamp(0.0, s) as u32;
+        Some([c(a.x), c(a.y), c(b.x.ceil()), c(b.y.ceil())])
+    }
+
     /// Frames a point with some room around it.
     pub fn frame_point(&mut self, x: u32, y: u32) {
         let r = 160;

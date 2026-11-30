@@ -42,6 +42,15 @@ pub const MIRROR_CENTERED: &str = "centrée (sur l'axe)";
 pub const MIRROR_NONE: &str = "pas de symétrique";
 pub const FRAME_PIECE: &str = "Cadrer";
 pub const FIELD_NAME: &str = "Nom";
+pub const FIELD_LAYERS_HERE: &str = "Calques";
+
+pub fn mcp_listening(addr: &str) -> String {
+    format!("Claude (MCP) : {addr}")
+}
+
+pub fn mcp_error(e: &str) -> String {
+    format!("Claude (MCP) indisponible : {e}")
+}
 pub const TRAPS: &str = "Pièges connus";
 pub const FIELD_PROFILE: &str = "Profil";
 pub const FIELD_PROFILE_FILE: &str = "Fichier";
