@@ -135,7 +135,7 @@ matières que sur les pièces). Ils s'annulent avec `Ctrl+Z`, et Claude en pose 
 **Dossiers** : le bouton à côté de « Ajouter » crée un dossier (le calque sélectionné y
 va) et le nomme aussitôt ; un double-clic le renomme. Un calque glissé sur un dossier y entre,
 glissé entre les calques d'un dossier il en fait partie, glissé ailleurs il en sort ; le clic
-droit sur un calque le range dans un dossier. Un dossier se replie (chevron), se masque (son œil
+droit sur un calque le range dans un dossier. Un dossier se replie (chevron ; ouvert ou fermé, il le reste à la réouverture), se masque (son œil
 masque ses calques, à l'écran comme à l'export), se glisse avec tous ses calques, et se supprime
 par clic droit, avec ou sans ses calques. Un découpage range ses calques dans « Aplats »,
 « Zones » et « Logos et motifs ». Claude crée, renomme, masque, déplace et supprime des dossiers
@@ -199,7 +199,7 @@ chemin. Claude Code y est lancé sans terminal ni accès aux fichiers, avec les 
 l'éditeur (le serveur HTTP `http://127.0.0.1:47821/mcp`, sans rien installer), depuis
 `%LOCALAPPDATA%\LMUEditor\claude`.
 
-Le trombone (ou une image glissée sur l'onglet) joint une image au message : Claude la voit, et
+Le trombone, une image collée (`Ctrl+V` : une capture, une image copiée) ou glissée sur l'onglet joint une image au message : Claude la voit, et
 peut la poser sur la livrée comme logo. Les rendus de la texture que Claude regarde pour vérifier
 son travail s'affichent dans la discussion, sous l'outil qui les a faits. Le menu à côté choisit
 le modèle (Opus, Sonnet, Haiku, ou celui de Claude Code par défaut) ; le choix est gardé.

@@ -483,12 +483,14 @@ pub const CHAT_NO_COMMANDS: &str = "Les commandes de Claude Code (/login, /model
 pub const CHAT_NO_CLAUDE: &str = "Claude Code est introuvable sur ce PC. Installe-le (claude.com/claude-code), lance « claude » une fois dans un terminal pour te connecter, puis réessaie. Un autre emplacement se donne dans la variable LMUEDITOR_CLAUDE.";
 pub const CHAT_NO_EDITOR: &str = "Claude n'a pas pu joindre les outils de l'éditeur (serveur MCP) : il ne peut pas agir sur la livrée.";
 
-pub const CHAT_ATTACH: &str = "Joindre une image (logo, capture) : Claude la voit et peut la poser sur la livrée. On peut aussi la glisser sur l'onglet.";
+pub const CHAT_ATTACH: &str = "Joindre une image (logo, capture) : Claude la voit et peut la poser sur la livrée. On peut aussi la coller (Ctrl+V) ou la glisser sur l'onglet.";
 pub const CHAT_MODEL: &str = "Modèle";
 pub const CHAT_MODEL_DEFAULT: &str = "Par défaut";
 pub const CHAT_MODEL_HINT: &str = "Le modèle de Claude pour cette discussion : Opus pour le plus soigné, Sonnet plus rapide, Haiku le plus rapide. Par défaut : celui de Claude Code.";
 
 /// What a message says of an image attached to it.
+pub const PASTED_IMAGE: &str = "image collée";
+
 pub fn chat_attached(path: &str) -> String {
     format!("\n[Image jointe : {path}]")
 }

@@ -511,7 +511,12 @@ impl EditorApp {
             shown: !project.livery_hidden,
             saved_layers: project.layers.clone(),
             saved_folders: project.folders.clone(),
-            edit: editing::Editing::new(&dir),
+            edit: {
+                let mut e = editing::Editing::new(&dir);
+                // The folders as the list was left: open or closed.
+                e.closed = project.closed_folders.iter().copied().collect();
+                e
+            },
             dir,
             project,
             // A first save gives every livery its thumbnail.
@@ -969,6 +974,28 @@ impl EditorApp {
         if livery::stamp(&l.path) != l.stamp {
             let path = l.path.clone();
             self.open_livery(path);
+        }
+    }
+
+    /// Images pasted (Ctrl+V of an image, a screenshot): on the Claude tab, they go with the
+    /// next message.
+    fn handle_pasted_images(&mut self, ctx: &egui::Context) {
+        let pasted: Vec<Arc<egui::ColorImage>> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::PasteImage(img) => Some(img.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        if pasted.is_empty() || self.tab != SideTab::Claude || self.project.is_none() {
+            return;
+        }
+        for img in pasted {
+            if let Err(e) = self.chat.attach_image(&img) {
+                self.error = Some(texts::chat_attach_error(texts::PASTED_IMAGE, &e));
+            }
         }
     }
 
@@ -3437,6 +3464,7 @@ impl eframe::App for EditorApp {
         self.poll_livery(&ctx);
         self.watch_livery();
         self.handle_dropped_files(&ctx);
+        self.handle_pasted_images(&ctx);
         if self.livery.is_some() || self.livery_loading.is_some() {
             // Keep ticking so a rebuilt livery shows up without touching the mouse.
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -3672,6 +3700,19 @@ impl eframe::App for EditorApp {
         // Layers deleted or moved: their folders follow.
         if let Some(doc) = &mut self.doc {
             folders::tidy(&mut doc.project.layers, &mut doc.project.folders);
+            // Folders opened or closed: kept with the livery (not a change to undo).
+            let mut closed: Vec<u32> = doc
+                .edit
+                .closed
+                .iter()
+                .copied()
+                .filter(|id| doc.project.folders.iter().any(|f| f.id == *id))
+                .collect();
+            closed.sort_unstable();
+            if closed != doc.project.closed_folders {
+                doc.project.closed_folders = closed;
+                doc.dirty = true;
+            }
         }
         if let Some(now) = self.snapshot()
             && let Some(doc) = &mut self.doc
@@ -4983,6 +5024,39 @@ mod tests {
             .frame([bb[0], bb[1], bb[0] + 520, bb[1] + 420]);
         h.run_steps(4);
         shot(&mut h, "tour_10_path");
+        // A folder closed stays closed once the livery is reopened.
+        let sponsors = h
+            .state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .project
+            .folders
+            .iter()
+            .find(|f| f.name == "Sponsors")
+            .unwrap()
+            .id;
+        h.state_mut()
+            .doc
+            .as_mut()
+            .unwrap()
+            .edit
+            .closed
+            .insert(sponsors);
+        h.run_steps(2);
+        h.state_mut().go_home();
+        h.run_steps(2);
+        click(&mut h, "Raccoon Racing");
+        wait_until_open(&mut h);
+        assert!(
+            h.state()
+                .doc
+                .as_ref()
+                .unwrap()
+                .edit
+                .closed
+                .contains(&sponsors)
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

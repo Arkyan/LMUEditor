@@ -523,6 +523,28 @@ impl Chat {
         }
     }
 
+    /// Adds a pasted image (a screenshot, an image copied from a page) to the next message: kept
+    /// as a PNG file, so Claude can also put it on the livery.
+    pub fn attach_image(&mut self, img: &egui::ColorImage) -> Result<PathBuf, String> {
+        let [w, h] = img.size;
+        let rgba: Vec<u8> = img
+            .pixels
+            .iter()
+            .flat_map(|c| c.to_srgba_unmultiplied())
+            .collect();
+        let buf = image::RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or("image vide")?;
+        let dir = work_dir().join("collages");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let path = dir.join(format!("image-collée-{stamp}.png"));
+        buf.save(&path).map_err(|e| e.to_string())?;
+        self.attach([path.clone()]);
+        self.scroll = true;
+        Ok(path)
+    }
+
     /// Asks Claude to stop the answer under way (the conversation goes on).
     pub fn stop(&mut self) {
         if !self.busy {
@@ -970,6 +992,21 @@ mod tests {
         chat.set_model(Some("sonnet".into()));
         assert_eq!(chat.model(), Some("sonnet"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pasted_image_goes_with_the_next_message() {
+        let local = std::env::temp_dir().join(format!("lmueditor-paste-{}", std::process::id()));
+        // SAFETY: tests of this module do not read LOCALAPPDATA concurrently with this one.
+        unsafe { std::env::set_var("LOCALAPPDATA", &local) };
+        let mut chat = Chat::default();
+        let img = egui::ColorImage::filled([3, 2], egui::Color32::from_rgb(200, 10, 10));
+        let path = chat.attach_image(&img).unwrap();
+        assert_eq!(chat.attachments, std::slice::from_ref(&path));
+        let back = image::open(&path).unwrap().into_rgba8();
+        assert_eq!(back.dimensions(), (3, 2));
+        assert_eq!(back.get_pixel(0, 0).0, [200, 10, 10, 255]);
+        let _ = std::fs::remove_dir_all(&local);
     }
 
     #[test]
