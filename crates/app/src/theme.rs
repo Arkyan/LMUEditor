@@ -31,9 +31,8 @@ pub const OK: Color32 = Color32::from_rgb(0x3e, 0xcf, 0x8e);
 /// Pins on the texture.
 pub const PIN: Color32 = Color32::from_rgb(0xff, 0xb0, 0x20);
 
-/// Selected piece (accent) and its mirror, as RGB for highlight textures.
+/// Selected piece, as RGB for its highlight texture.
 pub const SELECTION_RGB: [u8; 3] = [0x5b, 0x9b, 0xff];
-pub const MIRROR_RGB: [u8; 3] = [0x2e, 0xc4, 0xa6];
 
 pub const RADIUS: u8 = 6;
 
@@ -82,7 +81,6 @@ pub mod icon {
     pub const WIRE: char = '\u{F0E2}';
     pub const MATERIALS: char = '\u{E790}';
     pub const OUTLINES: char = '\u{E799}';
-    pub const AXIS: char = '\u{E8AB}';
     pub const TARGET: char = '\u{E81D}';
 }
 

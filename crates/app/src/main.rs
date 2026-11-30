@@ -20,7 +20,7 @@ use eframe::{egui_wgpu, wgpu};
 use layers_panel::LayerAction;
 use lmueditor_core::compose::{Composite, default_visibility};
 use lmueditor_core::overlays::{self, Overlay};
-use lmueditor_core::pieces::{Mirror, Pieces};
+use lmueditor_core::pieces::Pieces;
 use lmueditor_core::pins::Pins;
 use lmueditor_core::profile::{self, LoadedProfile};
 use lmueditor_core::{Project, PsdError, Settings};
@@ -228,7 +228,6 @@ impl EditorApp {
                         self.viewer.available.push(Overlay::Materials);
                     }
                 }
-                self.viewer.axis_y = pieces.as_ref().map(|p| p.axis2 as f32 / 2.0);
                 self.viewer.shown = Default::default();
                 self.pieces = pieces;
                 self.pieces_error = error;
@@ -432,28 +431,15 @@ impl EditorApp {
         }
     }
 
-    /// Selects a piece (or nothing) and highlights it; its mirror gets a "Symétrique" tag.
+    /// Selects a piece (or nothing) and highlights it.
     fn select(&mut self, ctx: &egui::Context, id: Option<u16>) {
         self.selected = id;
-        let mut items = Vec::new();
-        if let (Some(p), Some(id)) = (&self.pieces, id) {
-            if let Some((bbox, w, h, rgba)) = overlays::highlight(p, id, theme::SELECTION_RGB) {
-                items.push((bbox, w, h, rgba, None, theme::SELECTION_RGB));
-            }
-            let prof = self.profile.as_ref().map(|lp| &lp.profile);
-            if let Some((Mirror::Pair(m), _)) = profile::mirror_of(p, prof, id)
-                && let Some((bbox, w, h, rgba)) = overlays::highlight(p, m, theme::MIRROR_RGB)
-            {
-                items.push((
-                    bbox,
-                    w,
-                    h,
-                    rgba,
-                    Some(texts::MIRROR_TAG.to_owned()),
-                    theme::MIRROR_RGB,
-                ));
-            }
-        }
+        let items = match (&self.pieces, id) {
+            (Some(p), Some(id)) => overlays::highlight(p, id, theme::SELECTION_RGB)
+                .into_iter()
+                .collect(),
+            _ => Vec::new(),
+        };
         self.viewer.set_highlights(ctx, items);
     }
 
@@ -508,11 +494,10 @@ impl EditorApp {
             if self.project.is_some() {
                 divider(ui);
                 let has = |o: Overlay| self.viewer.available.contains(&o);
-                let (wire, materials, outlines, axis) = (
+                let (wire, materials, outlines) = (
                     has(Overlay::Wire),
                     has(Overlay::Materials),
                     has(Overlay::Pieces),
-                    self.viewer.axis_y.is_some(),
                 );
                 let shown = &mut self.viewer.shown;
                 ui.add_enabled_ui(wire, |ui| {
@@ -540,15 +525,6 @@ impl EditorApp {
                         texts::OVERLAY_OUTLINES,
                         &mut shown.pieces,
                         texts::TIP_OUTLINES,
-                    )
-                });
-                ui.add_enabled_ui(axis, |ui| {
-                    widgets::toggle(
-                        ui,
-                        theme::icon::AXIS,
-                        texts::OVERLAY_AXIS,
-                        &mut shown.axis,
-                        texts::TIP_AXIS,
                     )
                 });
                 widgets::toggle(
@@ -933,12 +909,6 @@ impl eframe::App for EditorApp {
         match info_action {
             info_panel::InfoAction::None => {}
             info_panel::InfoAction::Frame(bbox) => self.viewer.frame(bbox),
-            info_panel::InfoAction::Select(id) => {
-                self.select(&ctx, Some(id));
-                if let Some(pc) = self.pieces.as_ref().and_then(|p| p.piece(id)) {
-                    self.viewer.frame(pc.bbox);
-                }
-            }
         }
 
         let mut clicked = None;

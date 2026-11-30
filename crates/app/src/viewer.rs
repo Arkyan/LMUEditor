@@ -1,8 +1,8 @@
 //! Texture viewer: the composite drawn as 512 px GPU tiles, with the mip level picked from the
-//! zoom, plus overlays (wireframe, materials, piece outlines, axis, pins) and the highlight of
-//! the selected piece and its mirror. The overlay switches live in the app's toolbar.
+//! zoom, plus overlays (wireframe, materials, piece outlines, pins) and the highlight of the
+//! selected piece. The overlay switches live in the app's toolbar.
 //! Wheel = zoom around the cursor, drag = move, click = select a piece, right-click = pin,
-//! double-click or F = fit, 1 = 100 %, W / M / P / A / E = overlays.
+//! double-click or F = fit, 1 = 100 %, W / M / P / E = overlays.
 
 use std::collections::HashMap;
 
@@ -10,7 +10,7 @@ use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureOptions, Vec
 use lmueditor_core::overlays::Overlay;
 use lmueditor_core::pyramid::{Pyramid, TILE};
 
-use crate::{texts, theme};
+use crate::theme;
 
 const MAX_ZOOM: f32 = 64.0; // screen pixels per texel
 const TEX_OPTIONS: TextureOptions = TextureOptions {
@@ -19,8 +19,8 @@ const TEX_OPTIONS: TextureOptions = TextureOptions {
     wrap_mode: egui::TextureWrapMode::ClampToEdge,
     mipmap_mode: None,
 };
-/// A piece highlight to show: box, width, height, RGBA, optional tag, tag colour.
-pub type HighlightItem = ([u32; 4], u32, u32, Vec<u8>, Option<String>, [u8; 3]);
+/// A piece highlight to show: box, width, height, RGBA.
+pub type HighlightItem = ([u32; 4], u32, u32, Vec<u8>);
 
 /// GPU tiles of one pyramid: `tiles[level][ty * n + tx]`.
 struct TileSet {
@@ -67,8 +67,6 @@ impl TileSet {
 struct Highlight {
     bbox: [u32; 4],
     texture: egui::TextureHandle,
-    label: Option<String>,
-    color: Color32,
 }
 
 /// Which overlays are on.
@@ -77,7 +75,6 @@ pub struct Shown {
     pub wire: bool,
     pub materials: bool,
     pub pieces: bool,
-    pub axis: bool,
     pub pins: bool,
 }
 
@@ -87,7 +84,6 @@ impl Default for Shown {
             wire: false,
             materials: false,
             pieces: false,
-            axis: false,
             pins: true,
         }
     }
@@ -136,8 +132,6 @@ pub struct Viewer {
     /// Overlays that exist for this template (no wireframe layer: no "Lignes" button).
     pub available: Vec<Overlay>,
     highlights: Vec<Highlight>,
-    /// y of the symmetry axis on the texture.
-    pub axis_y: Option<f32>,
     /// Texture coordinate at the centre of the view.
     center: Vec2,
     /// Points per texel (0 = not placed yet: fit on next frame).
@@ -200,20 +194,18 @@ impl Viewer {
         self.overlays.insert(o, TileSet::new(ctx, p, name));
     }
 
-    /// Replaces the highlights: (box, width, height, RGBA, tag, tag colour).
+    /// Replaces the highlights: (box, width, height, RGBA).
     pub fn set_highlights(&mut self, ctx: &egui::Context, items: Vec<HighlightItem>) {
         self.highlights = items
             .into_iter()
             .enumerate()
-            .map(|(i, (bbox, w, h, rgba, label, c))| Highlight {
+            .map(|(i, (bbox, w, h, rgba))| Highlight {
                 bbox,
                 texture: ctx.load_texture(
                     format!("highlight-{i}"),
                     egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba),
                     TEX_OPTIONS,
                 ),
-                label,
-                color: Color32::from_rgb(c[0], c[1], c[2]),
             })
             .collect();
     }
@@ -378,9 +370,6 @@ impl Viewer {
                 if i.key_pressed(egui::Key::P) && self.available.contains(&Overlay::Pieces) {
                     self.shown.pieces ^= true;
                 }
-                if i.key_pressed(egui::Key::A) && self.axis_y.is_some() {
-                    self.shown.axis ^= true;
-                }
                 if i.key_pressed(egui::Key::E) {
                     self.shown.pins ^= true;
                 }
@@ -487,32 +476,7 @@ impl Viewer {
             }
         }
 
-        // Symmetry axis.
-        if self.shown.axis
-            && let Some(ay) = self.axis_y
-        {
-            let y = self.to_screen(rect, Vec2::new(0.0, ay)).y;
-            let (x0, x1) = (
-                tex_rect.left().max(rect.left()),
-                tex_rect.right().min(rect.right()),
-            );
-            let dash = Stroke::new(1.5, Color32::from_white_alpha(200));
-            let mut x = x0;
-            while x < x1 {
-                painter.line_segment([Pos2::new(x, y), Pos2::new((x + 10.0).min(x1), y)], dash);
-                x += 16.0;
-            }
-            let galley =
-                painter.layout_no_wrap(texts::axis_label(ay), theme::mono(11.0), theme::TEXT);
-            let pill = Rect::from_min_size(
-                Pos2::new(x0 + 8.0, y - galley.size().y - 10.0),
-                galley.size() + Vec2::new(10.0, 4.0),
-            );
-            painter.rect_filled(pill, 4.0, theme::PANEL.gamma_multiply(0.92));
-            painter.galley(pill.min + Vec2::new(5.0, 2.0), galley, theme::TEXT);
-        }
-
-        // Selected piece and its mirror.
+        // Selected piece.
         for h in &self.highlights {
             let [x0, y0, x1, y1] = h.bbox;
             let r = Rect::from_min_max(
@@ -526,19 +490,6 @@ impl Viewer {
                 Color32::WHITE,
             );
         }
-        for h in &self.highlights {
-            let Some(label) = &h.label else { continue };
-            let [x0, y0, x1, y1] = h.bbox;
-            let c = self.to_screen(
-                rect,
-                Vec2::new((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0),
-            );
-            let galley = painter.layout_no_wrap(label.clone(), theme::semibold(12.0), theme::BG);
-            let pill = Rect::from_center_size(c, galley.size() + Vec2::new(16.0, 7.0));
-            painter.rect_filled(pill, pill.height() / 2.0, h.color);
-            painter.galley(pill.center() - galley.size() / 2.0, galley, theme::BG);
-        }
-
         // Pixel grid when a texel is big enough to aim at.
         if pixel_zoom >= 16.0 {
             let a = self.to_texture(rect, rect.min);

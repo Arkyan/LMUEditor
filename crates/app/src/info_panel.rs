@@ -1,12 +1,12 @@
-//! Inspector (right-hand panel): what is under the cursor, the selected piece with its name and
-//! traps from the car profile, and the template; plus the tooltip shown on a piece in the view.
+//! Inspector (right-hand panel): what is under the cursor, the selected piece and the template;
+//! plus the name shown next to the cursor over a piece.
 //! Pieces are shown by name: their numbers stay internal (Claude and the car sheets use them).
 
 use eframe::egui::{self, Pos2, RichText, Vec2};
 use lmueditor_core::LayerInfo;
 use lmueditor_core::compose::Composite;
-use lmueditor_core::pieces::{Material, Mirror, Pieces};
-use lmueditor_core::profile::{self, LoadedProfile, Profile};
+use lmueditor_core::pieces::{Material, Pieces};
+use lmueditor_core::profile::{LoadedProfile, Profile};
 
 use crate::{texts, theme, widgets};
 
@@ -14,8 +14,6 @@ pub enum InfoAction {
     None,
     /// Frame this box in the view.
     Frame([u32; 4]),
-    /// Select this piece (and frame it).
-    Select(u16),
 }
 
 /// What the panel shows.
@@ -79,7 +77,6 @@ fn under_cursor(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
             texts::FIELD_MATERIAL,
             texts::FIELD_COLOR,
             texts::FIELD_LAYERS_HERE,
-            texts::FIELD_MIRROR_POINT,
         ] {
             widgets::prop(ui, k, dash());
         }
@@ -150,14 +147,6 @@ fn under_cursor(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
             RichText::new(here.join("  ›  "))
         },
     );
-    widgets::prop(
-        ui,
-        texts::FIELD_MIRROR_POINT,
-        match cx.pieces.and_then(|p| p.mirror_point(x, y)) {
-            Some((mx, my)) => mono(format!("{mx}, {my}")),
-            None => dash(),
-        },
-    );
 }
 
 fn selected_piece(
@@ -176,8 +165,7 @@ fn selected_piece(
         ui.label(RichText::new(texts::CLICK_A_PIECE).color(theme::TEXT_FAINT));
         return;
     };
-    let entry = prof.and_then(|pr| pr.piece(piece.id));
-    match entry.and_then(|e| e.name.as_deref()) {
+    match piece_name(prof, piece.id).as_deref() {
         Some(name) => ui.label(RichText::new(name).font(theme::semibold(14.5))),
         None => ui.label(
             RichText::new(texts::UNNAMED_PIECE)
@@ -199,43 +187,6 @@ fn selected_piece(
         texts::FIELD_AREA,
         RichText::new(texts::pixels(piece.area)),
     );
-    let (mirror, declared) = profile::mirror_of(p, prof, piece.id).unwrap_or((Mirror::None, false));
-    let mirror_color = egui::Color32::from_rgb(
-        theme::MIRROR_RGB[0],
-        theme::MIRROR_RGB[1],
-        theme::MIRROR_RGB[2],
-    );
-    let text = match mirror {
-        Mirror::Centered => RichText::new(texts::MIRROR_CENTERED),
-        Mirror::Pair(m) => RichText::new(texts::mirror_pair(
-            piece_name(prof, m).as_deref(),
-            (!declared).then_some(piece.mirror_share),
-        ))
-        .color(mirror_color),
-        Mirror::PartOf(m) => RichText::new(texts::mirror_part_of(piece_name(prof, m).as_deref())),
-        Mirror::None => RichText::new(texts::MIRROR_NONE).color(theme::TEXT_WEAK),
-    };
-    widgets::prop(ui, texts::FIELD_MIRROR, text);
-
-    if let Some(e) = entry
-        && !e.notes.is_empty()
-    {
-        ui.add_space(10.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            ui.label(widgets::icon(theme::icon::WARNING, 12.0, theme::PIN));
-            ui.label(
-                RichText::new(texts::TRAPS)
-                    .font(theme::body(12.5))
-                    .color(theme::TEXT_WEAK),
-            );
-        });
-        ui.add_space(2.0);
-        for note in &e.notes {
-            note_line(ui, note);
-        }
-    }
-
     ui.add_space(10.0);
     ui.label(
         RichText::new(texts::MATERIALS)
@@ -251,16 +202,9 @@ fn selected_piece(
     }
 
     ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        if widgets::button(ui, Some(theme::icon::FIT), texts::FRAME_PIECE, false).clicked() {
-            *action = InfoAction::Frame(piece.bbox);
-        }
-        if let Mirror::Pair(m) | Mirror::PartOf(m) = mirror
-            && widgets::button(ui, Some(theme::icon::AXIS), texts::GO_TO_MIRROR, false).clicked()
-        {
-            *action = InfoAction::Select(m);
-        }
-    });
+    if widgets::button(ui, Some(theme::icon::FIT), texts::FRAME_PIECE, false).clicked() {
+        *action = InfoAction::Frame(piece.bbox);
+    }
 }
 
 fn template(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
@@ -290,30 +234,13 @@ fn template(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
             prof.map_or(0, |pr| pr.pieces.len()),
         )),
     );
-    widgets::prop(
-        ui,
-        texts::FIELD_AXIS,
-        RichText::new(texts::axis_value(p.axis2, p.axis_score)),
-    );
-    if let Some(expected) = prof.and_then(|pr| pr.axis2)
-        && expected != p.axis2
-    {
-        widgets::prop(
-            ui,
-            texts::FIELD_AXIS_CHECK,
-            RichText::new(texts::axis_mismatch(expected, p.axis2)).color(theme::DANGER),
-        );
-    }
 }
 
-/// Tooltip next to the cursor over a piece described in the profile: its name and traps.
+/// Name of the piece under the cursor, next to the pointer (pieces named in the profile only).
 pub fn piece_tooltip(ctx: &egui::Context, at: Pos2, profile: Option<&LoadedProfile>, id: u16) {
-    let Some(entry) = profile.and_then(|p| p.profile.piece(id)) else {
+    let Some(name) = piece_name(profile.map(|p| &p.profile), id) else {
         return;
     };
-    if entry.name.is_none() && entry.notes.is_empty() {
-        return;
-    }
     egui::Area::new(egui::Id::unique("piece-tooltip"))
         .order(egui::Order::Tooltip)
         .fixed_pos(at + Vec2::new(18.0, 18.0))
@@ -321,28 +248,12 @@ pub fn piece_tooltip(ctx: &egui::Context, at: Pos2, profile: Option<&LoadedProfi
         .constrain(true)
         .show(ctx, |ui| {
             theme::popup_frame()
-                .inner_margin(egui::Margin::symmetric(12, 9))
+                .corner_radius(theme::RADIUS)
+                .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
-                    ui.set_max_width(340.0);
-                    ui.spacing_mut().item_spacing.y = 4.0;
-                    if let Some(name) = &entry.name {
-                        ui.label(RichText::new(name).font(theme::semibold(13.0)));
-                    }
-                    for note in &entry.notes {
-                        note_line(ui, note);
-                    }
+                    ui.label(RichText::new(name).size(12.5));
                 });
         });
-}
-
-/// One trap: an amber dot and wrapped text.
-fn note_line(ui: &mut egui::Ui, note: &str) {
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        let (r, _) = ui.allocate_exact_size(Vec2::new(6.0, 17.0), egui::Sense::hover());
-        ui.painter().circle_filled(r.center(), 2.5, theme::PIN);
-        ui.add(egui::Label::new(RichText::new(note).size(12.5).color(theme::TEXT)).wrap());
-    });
 }
 
 fn material_bar(ui: &mut egui::Ui, m: Material, share: f32) {

@@ -19,12 +19,10 @@ pub const CHOOSE_TEMPLATE_HINT: &str = "Changer de template";
 pub const OVERLAY_WIRE: &str = "Lignes";
 pub const OVERLAY_MATERIALS: &str = "Matières";
 pub const OVERLAY_OUTLINES: &str = "Contours";
-pub const OVERLAY_AXIS: &str = "Axe";
 pub const OVERLAY_PINS: &str = "Épingles";
 pub const TIP_WIRE: &str = "Lignes du maillage de la voiture (W)";
 pub const TIP_MATERIALS: &str = "Matières : carbone en rouge, autre en vert, sticker en bleu (M)";
 pub const TIP_OUTLINES: &str = "Contours des pièces (P)";
-pub const TIP_AXIS: &str = "Axe de symétrie gauche / droite (A)";
 pub const TIP_PINS: &str = "Épingles (E)";
 pub const ZOOM_IN: &str = "Zoomer";
 pub const ZOOM_OUT: &str = "Dézoomer";
@@ -40,7 +38,7 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Glisser", "Déplacer la vue"),
     ("Double-clic, F", "Ajuster à la fenêtre"),
     ("1", "Zoom 100 %"),
-    ("W  M  P  A  E", "Lignes, matières, contours, axe, épingles"),
+    ("W  M  P  E", "Lignes, matières, contours, épingles"),
     ("Alt + clic sur un œil", "Isoler un calque"),
     ("Suppr", "Supprimer l'épingle sélectionnée"),
     ("Ctrl + O", "Ouvrir un PSD"),
@@ -157,39 +155,15 @@ pub const FIELD_COLOR: &str = "Couleur";
 pub const FIELD_PIECE: &str = "Pièce";
 pub const FIELD_MATERIAL: &str = "Matière";
 pub const FIELD_LAYERS_HERE: &str = "Calques";
-pub const FIELD_MIRROR_POINT: &str = "Point miroir";
 pub const FIELD_AREA: &str = "Surface";
-pub const FIELD_MIRROR: &str = "Symétrique";
 pub const FIELD_PIECES: &str = "Pièces";
-pub const FIELD_AXIS: &str = "Axe";
-pub const FIELD_AXIS_CHECK: &str = "Attention";
 pub const FIELD_PROFILE: &str = "Profil";
 pub const FIELD_PROFILE_FILE: &str = "Fichier";
 pub const OUTSIDE_PIECES: &str = "hors pièce";
 pub const UNNAMED_PIECE: &str = "Pièce sans nom";
 pub const MATERIALS: &str = "Matières";
-pub const TRAPS: &str = "Pièges connus";
-pub const MIRROR_CENTERED: &str = "centrée sur l'axe";
-pub const MIRROR_NONE: &str = "aucune";
-pub const MIRROR_TAG: &str = "Symétrique";
 pub const FRAME_PIECE: &str = "Cadrer";
-pub const GO_TO_MIRROR: &str = "Voir la symétrique";
 pub const NO_PROFILE: &str = "aucun pour ce template";
-
-pub fn mirror_pair(name: Option<&str>, share: Option<f32>) -> String {
-    let who = name.unwrap_or("oui");
-    match share {
-        Some(s) => format!("{who} · {:.0} %", s * 100.0),
-        None => who.to_owned(),
-    }
-}
-
-pub fn mirror_part_of(name: Option<&str>) -> String {
-    match name {
-        Some(n) => format!("dans une partie de « {n} »"),
-        None => "dans une partie d'une autre pièce".to_owned(),
-    }
-}
 
 pub fn pixels(n: u64) -> String {
     // 1833186 -> "1 833 186 px" (narrow no-break spaces)
@@ -212,22 +186,6 @@ pub fn material(m: lmueditor_core::pieces::Material) -> &'static str {
         Material::Other => "autre matière",
         Material::Sticker => "sticker",
     }
-}
-
-pub fn axis_label(y: f32) -> String {
-    format!("axe y = {y:.0}")
-}
-
-pub fn axis_value(axis2: u32, score: f64) -> String {
-    format!(
-        "y = {} · {:.0} % symétrique",
-        axis2 as f32 / 2.0,
-        score * 100.0
-    )
-}
-
-pub fn axis_mismatch(expected: u32, computed: u32) -> String {
-    format!("axe du profil {expected}, calculé {computed}")
 }
 
 pub fn pieces_named(total: usize, named: usize) -> String {
