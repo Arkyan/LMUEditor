@@ -453,8 +453,17 @@ fn livery_layers_and_export() {
         let livery = Livery::load(&skill, 4096).unwrap();
         c.set_edits(&p.cache, Vec::new(), Some(pieces.clone()))
             .unwrap();
+        // The layers its script excluded (and the two it recoloured) are found from the image.
+        let missing = c.stickers_missing_from(&p.cache, &livery.image);
+        for i in [51, 52, 8, 67, 95, 96, 98, 99, 101, 112, 113, 107, 108] {
+            assert!(
+                missing.contains(&i),
+                "layer {i} not found missing: {missing:?}"
+            );
+        }
+        assert!(missing.len() <= 20, "{missing:?}");
         let mut shown = visible.clone();
-        for i in [51, 52, 8, 67, 95, 96, 98, 99, 101, 112, 113] {
+        for i in missing {
             shown[i] = false;
         }
         c.set_all_visible(&p.cache, shown).unwrap();

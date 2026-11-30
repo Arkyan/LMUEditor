@@ -229,6 +229,16 @@ impl Frozen {
         rgb
     }
 
+    /// The same composite with these livery layers, the base image shown: what is exported
+    /// even while the livery is hidden on screen.
+    pub fn with_livery(mut self, edits: Vec<Arc<Raster>>) -> Self {
+        self.edits = edits;
+        if let Some(t) = &mut self.top {
+            t.visible = true;
+        }
+        self
+    }
+
     /// The livery's own layers.
     pub fn edits(&self) -> &[Arc<Raster>] {
         &self.edits
@@ -361,6 +371,47 @@ impl Composite {
             self.recompose(cache, r)?;
         }
         Ok(dirty)
+    }
+
+    /// Template stickers a finished livery image leaves out or recolours: shown layers (not
+    /// full-size, not guides) whose opaque texels mostly differ from the image. The skill's
+    /// scripts exclude such layers; drawn over the image they would come back.
+    pub fn stickers_missing_from(&self, cache: &LayerCache, image: &RgbaImage) -> Vec<usize> {
+        let size = self.size as i32;
+        let mut missing: Vec<usize> = (0..self.visible.len())
+            .into_par_iter()
+            .filter(|&i| {
+                let l = &cache.layers[i];
+                if !self.visible[i] || is_guide(l) || is_full_size(l, self.size) {
+                    return false;
+                }
+                let Some(img) = self.decoded.get(&i) else {
+                    return false;
+                };
+                let [x0, y0, ..] = l.bbox;
+                let (mut seen, mut differ) = (0u32, 0u32);
+                for (k, p) in img.pixels.as_chunks::<4>().0.iter().enumerate().step_by(3) {
+                    if p[3] < 255 {
+                        continue;
+                    }
+                    let (x, y) = (
+                        x0 + (k as u32 % img.width) as i32,
+                        y0 + (k as u32 / img.width) as i32,
+                    );
+                    if x < 0 || y < 0 || x >= size || y >= size {
+                        continue;
+                    }
+                    let q = &image.pixels[(y as usize * size as usize + x as usize) * 4..][..3];
+                    seen += 1;
+                    if p[..3].iter().zip(q).any(|(a, b)| a.abs_diff(*b) > 24) {
+                        differ += 1;
+                    }
+                }
+                seen >= 20 && differ * 4 > seen
+            })
+            .collect();
+        missing.sort_unstable();
+        missing
     }
 
     /// Everything needed to export, detached from the lock.
