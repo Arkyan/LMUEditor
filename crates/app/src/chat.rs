@@ -342,6 +342,12 @@ impl Chat {
         self.input.clear();
         self.items.push(Item::User { text: text.clone() });
         self.scroll = true;
+        // Claude Code's commands (/login...) only work in its own terminal.
+        if text.starts_with('/') && !text.contains(char::is_whitespace) {
+            self.notice(texts::CHAT_NO_COMMANDS, false);
+            self.save();
+            return;
+        }
         if self.running.is_none() {
             match self.start(ctx, port) {
                 Ok(r) => self.running = Some(r),
@@ -517,7 +523,14 @@ impl Chat {
                         .or_else(|| v["subtype"].as_str())
                         .unwrap_or_default()
                         .to_owned();
-                    self.notice(&texts::chat_error(&why), true);
+                    if why.to_lowercase().contains("not logged in") {
+                        self.notice(texts::CHAT_NOT_LOGGED_IN, true);
+                        // Started before the sign-in: the next message starts it again.
+                        self.running = None;
+                        self.session = None;
+                    } else {
+                        self.notice(&texts::chat_error(&why), true);
+                    }
                 }
                 // Tools left without an answer (interrupted): not running any more.
                 for item in &mut self.items {
@@ -699,6 +712,37 @@ mod tests {
         );
         assert!(matches!(chat.items.last(), Some(Item::Assistant { .. })));
         chat.close();
+    }
+
+    #[test]
+    fn signing_in_and_commands_are_explained() {
+        let mut chat = Chat {
+            busy: true,
+            session: Some("s".into()),
+            ..Chat::default()
+        };
+        lines(
+            &mut chat,
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}"#,
+        );
+        assert_eq!(
+            chat.items.last(),
+            Some(&Item::Notice {
+                text: texts::CHAT_NOT_LOGGED_IN.into(),
+                error: true
+            })
+        );
+        assert!(chat.session.is_none());
+        chat.input = "/login".into();
+        chat.send(&eframe::egui::Context::default(), 1);
+        assert_eq!(
+            chat.items.last(),
+            Some(&Item::Notice {
+                text: texts::CHAT_NO_COMMANDS.into(),
+                error: false
+            })
+        );
+        assert!(!chat.busy);
     }
 
     #[test]

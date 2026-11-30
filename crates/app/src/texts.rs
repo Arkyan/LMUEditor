@@ -392,6 +392,8 @@ pub const CHAT_STOP: &str = "Arrêter";
 pub const CHAT_WORKING: &str = "Claude travaille…";
 pub const CHAT_EMPTY: &str = "Claude voit ce qui est ouvert et peut changer la livrée : « mets le toit en noir mat », « regarde mon épingle », « agrandis le logo de la portière au maximum », « découpe l'image de base en calques ». Chaque changement s'annule avec Ctrl+Z.\n\nIl passe par Claude Code installé sur ce PC, avec ton abonnement Claude.";
 pub const CHAT_INTERRUPTED: &str = "Interrompu.";
+pub const CHAT_NOT_LOGGED_IN: &str = "Claude Code n'est pas connecté à ton compte Claude. Dans un terminal (PowerShell), lance « claude auth login » et suis la page qui s'ouvre, puis renvoie ton message ici.";
+pub const CHAT_NO_COMMANDS: &str = "Les commandes de Claude Code (/login, /model…) ne marchent que dans son terminal. Pour te connecter : « claude auth login » dans PowerShell.";
 pub const CHAT_NO_CLAUDE: &str = "Claude Code est introuvable sur ce PC. Installe-le (claude.com/claude-code), lance « claude » une fois dans un terminal pour te connecter, puis réessaie. Un autre emplacement se donne dans la variable LMUEDITOR_CLAUDE.";
 pub const CHAT_NO_EDITOR: &str = "Claude n'a pas pu joindre les outils de l'éditeur (serveur MCP) : il ne peut pas agir sur la livrée.";
 
