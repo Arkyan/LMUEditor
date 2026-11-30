@@ -57,21 +57,61 @@ pub struct LayerCache {
     pub reused: bool,
 }
 
-/// Cache directory for a PSD: next to it if writable, else under the local app data folder.
+/// Cache directory for a PSD: next to it, except inside the game's folder (nothing is ever
+/// written there in v0) or where it cannot be created: then under the local app data folder.
 pub fn cache_dir(psd: &Path) -> PathBuf {
-    let name = psd.file_name().map(|n| n.to_owned()).unwrap_or_default();
-    let beside = psd
-        .parent()
-        .unwrap_or(Path::new("."))
-        .join(".lmucache")
-        .join(&name);
-    if fs::create_dir_all(&beside).is_ok() {
+    let beside = beside_dir(psd);
+    if !in_game_folder(psd) && fs::create_dir_all(&beside).is_ok() {
         return beside;
     }
+    app_data_dir(psd)
+}
+
+/// True if the PSD's cache is complete and matches the PSD as it is now.
+pub fn is_fresh(psd: &Path) -> bool {
+    let Ok(stamp) = Stamp::of(psd) else {
+        return false;
+    };
+    [beside_dir(psd), app_data_dir(psd)]
+        .iter()
+        .any(|d| read_manifest(d, &stamp).is_some())
+}
+
+fn beside_dir(psd: &Path) -> PathBuf {
+    let name = psd.file_name().map(|n| n.to_owned()).unwrap_or_default();
+    psd.parent()
+        .unwrap_or(Path::new("."))
+        .join(".lmucache")
+        .join(name)
+}
+
+fn app_data_dir(psd: &Path) -> PathBuf {
+    let name = psd
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    // FNV-1a of the full path: two PSDs with the same name in different folders stay apart.
+    let full = psd.canonicalize().unwrap_or_else(|_| psd.to_path_buf());
+    let hash = full
+        .to_string_lossy()
+        .to_lowercase()
+        .bytes()
+        .fold(0xcbf29ce484222325u64, |h, b| {
+            (h ^ b as u64).wrapping_mul(0x100000001b3)
+        });
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .unwrap_or_else(std::env::temp_dir);
-    base.join("LMUEditor").join("cache").join(name)
+    base.join("LMUEditor")
+        .join("cache")
+        .join(format!("{name}-{hash:016x}"))
+}
+
+/// Inside an installed game: some ancestor folder is "Le Mans Ultimate".
+pub fn in_game_folder(path: &Path) -> bool {
+    path.ancestors()
+        .filter_map(Path::file_name)
+        .any(|n| n.to_string_lossy().eq_ignore_ascii_case("Le Mans Ultimate"))
 }
 
 impl LayerCache {
@@ -159,4 +199,26 @@ fn read_manifest(dir: &Path, stamp: &Stamp) -> Option<Manifest> {
         .filter(|l| l.has_pixels)
         .all(|l| layer_path(dir, l.index).is_file());
     (m.format == FORMAT && &m.psd == stamp && complete).then_some(m)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn never_caches_inside_the_game_folder() {
+        let psd =
+            Path::new("C:/Steam/steamapps/common/Le Mans Ultimate/Support/LiveryTemplates/T.psd");
+        assert!(in_game_folder(psd));
+        assert!(!cache_dir(psd).starts_with("C:/Steam"));
+        assert!(!in_game_folder(Path::new("D:/work/LiveryTemplates/T.psd")));
+    }
+
+    #[test]
+    fn same_name_in_two_folders_gets_two_app_data_dirs() {
+        assert_ne!(
+            app_data_dir(Path::new("C:/a/T.psd")),
+            app_data_dir(Path::new("C:/b/T.psd"))
+        );
+    }
 }
