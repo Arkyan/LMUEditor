@@ -81,7 +81,8 @@ pub struct NoArgs {}
 /// Fields of a livery layer. Every field is optional in update_layer.
 #[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LayerArgs {
-    /// add_layer: "fill", "image" or "text".
+    /// add_layer: "fill", "zone" (rectangle or ellipse), "band" (a zone along the car, on its
+    /// axis, with pinstripes), "image" or "text".
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     /// Name shown in the editor's layer list ("TOTAL left door").
@@ -132,6 +133,48 @@ pub struct LayerArgs {
     /// goes at the bottom).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub above: Option<u32>,
+    /// Fill: a named part of the piece from the car profile ("Toit"), "" for the whole piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<String>,
+    /// Zone: "rectangle" (default) or "ellipse".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<String>,
+    /// Zone: height in texture pixels (its width is `width`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<f32>,
+    /// Zone: pinstripes along its long sides, this wide (0 = none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_width: Option<f32>,
+    /// Zone: space between the zone and its pinstripes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_gap: Option<f32>,
+    /// Zone: pinstripe colour, "#rrggbb".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_color: Option<String>,
+    /// Image: make its plain background transparent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remove_background: Option<bool>,
+    /// Image: draw it all in this colour, "#rrggbb" ("" = its own colours).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recolor: Option<String>,
+    /// Image or text: a contour this wide (0 = none), like a sticker's white border.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outline_color: Option<String>,
+    /// Image or text: a drop shadow offset by (shadow_dx, shadow_dy); opacity 0 = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_dx: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_dy: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_opacity: Option<f32>,
+    /// Material written into the region map where the layer draws: "paint" (also over the
+    /// template's carbon), "carbon", "other" (chrome, matte...), "sticker", or "unchanged".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -584,7 +627,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Adds a layer to the livery: type fill (colour over a piece, or every piece with piece 0 or none), image (a logo file, placed by its centre and width) or text (text, font, size, colour). Images and texts go by default on the roomiest point of `piece` and are cut at its edges. Returns the new layer and its id."
+        description = "Adds a layer to the livery: type fill (colour over a piece, every piece with piece 0, or a named part of it), zone (a rectangle or ellipse of colour, width x height, with optional pinstripes), band (a long zone on the car's axis), image (a logo file, placed by its centre and width; its background can be removed, it can be recoloured, outlined, shadowed) or text (text, font, size, colour, outline, shadow). Zones, images and texts go by default on the roomiest point of `piece` and are cut at its edges. material sets what the region map says there. Returns the new layer and its id."
     )]
     async fn add_layer(
         &self,
