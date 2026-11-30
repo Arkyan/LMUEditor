@@ -17,6 +17,12 @@ Le dossier de compilation est hors de OneDrive (`.cargo/config.toml`). Au premie
 « Dossiers du jeu » (en haut à droite) indique le dossier des templates (`Support\LiveryTemplates`
 du jeu ou une copie) et celui des livrées (`UserData\Liveries`, seulement mémorisé en v0).
 
+Une livrée s'ouvre par-dessus le template : bouton « Ouvrir une livrée », glisser-déposer du
+fichier sur la fenêtre, ou en argument (`LMUEditor.exe <template.psd> <customskin.tga>`). TGA,
+PNG, JPEG et BMP sont acceptés ; si `<nom>_region.tga` est à côté, la vue « Matières » et
+l'inspecteur prennent les matières de la livrée. `L` l'affiche ou la masque, et elle se recharge
+toute seule quand le fichier change sur le disque. La livrée n'est jamais modifiée.
+
 | Où | Quoi |
 | --- | --- |
 | `%LOCALAPPDATA%\LMUEditor\cache` | calques décodés et pièces (cache, se reconstruit tout seul) |
