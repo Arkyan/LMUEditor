@@ -18,6 +18,8 @@ pub enum EditorAction {
     Down,
     /// Make the copy on the other side a layer of its own.
     DetachMirror,
+    /// Grow (or shrink) the layer to the largest size that fits its piece.
+    Fit,
     /// Choose a piece on the texture.
     Pick(Pick),
 }
@@ -49,6 +51,13 @@ fn field(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
         );
         add(ui);
     });
+}
+
+/// The button that gives the layer the largest size its piece allows.
+fn fit_button(ui: &mut egui::Ui, action: &mut EditorAction) {
+    if widgets::icon_button(ui, theme::icon::GROW, texts::FIT_LARGEST).clicked() {
+        *action = EditorAction::Fit;
+    }
 }
 
 fn number(ui: &mut egui::Ui, v: &mut f32, speed: f64, suffix: &str, range: (f32, f32)) {
@@ -419,6 +428,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
                 number(ui, width, 1.0, "", (1.0, 8192.0));
                 ui.label(RichText::new("×").color(theme::TEXT_WEAK));
                 number(ui, height, 1.0, "", (1.0, 8192.0));
+                fit_button(ui, &mut action);
             });
             field(ui, texts::FIELD_EDGE, |ui| {
                 optional(
@@ -458,6 +468,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
             });
             field(ui, texts::FIELD_WIDTH, |ui| {
                 number(ui, width, 1.0, " px", (4.0, 8192.0));
+                fit_button(ui, &mut action);
             });
             field(ui, texts::FIELD_BACKGROUND, |ui| {
                 ui.checkbox(
@@ -511,6 +522,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
             });
             field(ui, texts::FIELD_FONT_SIZE, |ui| {
                 number(ui, size, 1.0, " px", (4.0, 2048.0));
+                fit_button(ui, &mut action);
             });
             field(ui, texts::FIELD_COLOR, |ui| color(ui, c, palette));
             outline_field(ui, outline, palette);

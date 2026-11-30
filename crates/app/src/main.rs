@@ -26,6 +26,7 @@ use eframe::{egui_wgpu, wgpu};
 use layers_panel::LayerAction;
 use lmueditor_core::compose::{Composite, TopImage, default_visibility};
 use lmueditor_core::edit::{self, EditLayer, Kind};
+use lmueditor_core::fit;
 use lmueditor_core::library::{self, LiveryProject};
 use lmueditor_core::livery::{self, Livery};
 use lmueditor_core::overlays::{self, Overlay};
@@ -1187,6 +1188,11 @@ impl EditorApp {
     fn handle_editor_action(&mut self, action: layer_editor::EditorAction) {
         use layer_editor::EditorAction as A;
         let profile = self.profile.as_ref().map(|p| &p.profile);
+        // What the template draws over the livery: a layer grown to fit keeps off it.
+        let covered = match (&action, &self.composite, &self.project) {
+            (A::Fit, Some(c), Some(project)) => c.read().ok().map(|c| c.covered(project.layers())),
+            _ => None,
+        };
         let Some(doc) = &mut self.doc else { return };
         let Some(id) = doc.edit.selected else { return };
         let layers = &mut doc.project.layers;
@@ -1210,6 +1216,19 @@ impl EditorApp {
                 }
                 doc.edit.selected = Some(copy.id);
                 layers.insert(i + 1, copy);
+            }
+            A::Fit => {
+                let Some(pieces) = &self.pieces else { return };
+                match fit::largest(
+                    &layers[i],
+                    pieces,
+                    covered.as_deref(),
+                    fit::MARGIN,
+                    &mut doc.edit.assets,
+                ) {
+                    Ok(l) => layers[i] = l,
+                    Err(e) => self.error = Some(texts::fit_error(&e)),
+                }
             }
             A::DetachMirror => {
                 let Some(pieces) = &self.pieces else { return };
@@ -3635,6 +3654,70 @@ mod tests {
         );
         assert!(bad.is_err());
         assert!(layers(&h)[0].mirror.is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_logo_grown_to_the_largest_size_of_its_piece() {
+        let Some((mut h, root, dir)) = editor_on_bmw("fit") else {
+            return;
+        };
+        h.state_mut().tab = SideTab::Livery;
+        let logo = root.join("wide.png");
+        image::RgbaImage::from_pixel(300, 100, image::Rgba([0, 90, 160, 255]))
+            .save(&logo)
+            .unwrap();
+        let file = library::import_source(&dir, &logo).unwrap();
+        let mut layer = EditLayer {
+            id: 0,
+            name: "Sponsor".into(),
+            visible: true,
+            opacity: 1.0,
+            kind: Kind::Image {
+                file,
+                width: 200.0,
+                place: edit::Placement {
+                    x: 1818.0,
+                    y: 3522.0,
+                    rotation: 0.0,
+                    clip: edit::Clip::Piece(84),
+                    sticker: true,
+                },
+                remove_background: false,
+                recolor: None,
+                outline: None,
+                shadow: None,
+            },
+            material: None,
+            mirror: None,
+        };
+        h.state_mut().add_layer(layer.clone(), false);
+        h.run_steps(3);
+        click(&mut h, texts::FIT_LARGEST);
+        let grown = layers(&h).remove(0);
+        let Kind::Image { width, place, .. } = &grown.kind else {
+            unreachable!()
+        };
+        // Grown on the door, between the template's window strip and number plates.
+        assert!(*width > 300.0, "{width}");
+        assert!(place.y > 3200.0 && place.clip == edit::Clip::Piece(84));
+        assert!(h.state().error.is_none());
+        shot(&mut h, "fit_largest");
+        // One undo brings it back.
+        h.state_mut().doc.as_mut().unwrap().edit.selected = Some(grown.id);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(3);
+        assert_eq!(layers(&h)[0].kind, layer.kind);
+
+        // Off every piece: refused with the reason.
+        layer.placement_mut().unwrap().clip = edit::Clip::Pieces;
+        layer.placement_mut().unwrap().x = 2.0;
+        layer.placement_mut().unwrap().y = 2.0;
+        h.state_mut().add_layer(layer, false);
+        h.run_steps(3);
+        click(&mut h, texts::FIT_LARGEST);
+        let error = h.state().error.clone().unwrap_or_default();
+        assert!(error.contains("aucune pièce"), "{error}");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }

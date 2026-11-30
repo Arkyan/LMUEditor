@@ -99,6 +99,7 @@ pub mod icon {
     pub const ZONE: char = '\u{E739}';
     pub const ELLIPSE: char = '\u{EA3A}';
     pub const BAND: char = '\u{F16E}';
+    pub const GROW: char = '\u{E740}';
 }
 
 /// Installs fonts and style. Missing Windows fonts fall back to egui's own.

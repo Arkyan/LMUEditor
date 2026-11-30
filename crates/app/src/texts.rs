@@ -490,6 +490,21 @@ pub fn pins_file(path: &str) -> String {
     format!("Enregistrées dans {path}")
 }
 
+pub const FIT_LARGEST: &str = "Taille maximale : agrandit le calque autant que sa pièce le permet autour de sa position, avec une marge, sans passer sous un sticker du template";
+
+/// Why the largest size could not be found.
+pub fn fit_error(e: &lmueditor_core::fit::FitError) -> String {
+    use lmueditor_core::fit::FitError as F;
+    match e {
+        F::NotPlaced => "Ce calque n'a pas de taille à ajuster.".to_owned(),
+        F::NoPiece => "Taille maximale : le calque n'est sur aucune pièce.".to_owned(),
+        F::NoRoom => {
+            "Taille maximale : pas de place libre dans la pièce autour du calque.".to_owned()
+        }
+        F::Edit(e) => format!("Taille maximale impossible : {e}"),
+    }
+}
+
 pub fn pins_error(e: &str) -> String {
     format!("Épingles illisibles : {e}")
 }
