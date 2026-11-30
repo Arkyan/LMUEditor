@@ -347,3 +347,143 @@ fn livery_is_drawn_inside_the_pieces_only() {
         eprintln!("test livery not found at {}: skipped", skin.display());
     }
 }
+
+#[test]
+fn livery_layers_and_export() {
+    use lmueditor_core::compose::{Composite, TopImage, default_visibility};
+    use lmueditor_core::edit::{self, Assets, Clip, EditLayer, Kind, Placement};
+    use lmueditor_core::export;
+    use lmueditor_core::livery::Livery;
+    use lmueditor_core::pieces::{Material, Pieces};
+    use std::sync::Arc;
+    let Some(path) = common::template(PSD, ENV) else {
+        return;
+    };
+    let p = Project::open(&path).unwrap();
+    let pieces = Arc::new(Pieces::load(&p.cache, 4096).unwrap());
+    let visible = default_visibility(p.layers());
+    let mut c = Composite::new(&p.cache, 4096, visible.clone()).unwrap();
+    let dir = std::env::temp_dir().join(format!("lmueditor-export-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("sources")).unwrap();
+    image::RgbaImage::from_pixel(40, 20, image::Rgba([250, 200, 0, 255]))
+        .save(dir.join("sources/logo.png"))
+        .unwrap();
+
+    // Roof + left flank in blue, a yellow logo on it.
+    let layers = [
+        EditLayer {
+            id: 1,
+            name: "Toit".into(),
+            visible: true,
+            opacity: 1.0,
+            kind: Kind::Fill {
+                color: [20, 40, 200],
+                piece: Some(84),
+            },
+        },
+        EditLayer {
+            id: 2,
+            name: "Logo".into(),
+            visible: true,
+            opacity: 1.0,
+            kind: Kind::Image {
+                file: "sources/logo.png".into(),
+                width: 200.0,
+                place: Placement {
+                    x: 2545.0,
+                    y: 3465.0,
+                    rotation: 0.0,
+                    clip: Clip::Piece(84),
+                    sticker: true,
+                },
+            },
+        },
+    ];
+    let mut assets = Assets::new(&dir);
+    let rasters: Vec<Arc<edit::Raster>> = layers
+        .iter()
+        .map(|l| Arc::new(edit::rasterize(l, &pieces, &mut assets).unwrap().unwrap()))
+        .collect();
+    let dirty = c
+        .set_edits(&p.cache, rasters, Some(pieces.clone()))
+        .unwrap();
+    assert!(dirty.is_some());
+    // A texel of the flank away from the logo.
+    let (fx, fy) = (0..4096u32 * 4096)
+        .map(|i| (i % 4096, i / 4096))
+        .find(|&(x, y)| pieces.piece_at(x, y) == Some(84) && x.abs_diff(2545) > 300)
+        .unwrap();
+    assert_eq!(c.image.pixel(fx, fy), Some([20, 40, 200, 255])); // left flank
+    assert_eq!(c.image.pixel(2545, 3465), Some([250, 200, 0, 255])); // the logo
+    assert_eq!(c.image.pixel(2, 2), Some([0, 0, 0, 255])); // outside: the mask
+
+    let (skin, region) = export::export(
+        &dir,
+        &c.freeze(),
+        &p.cache,
+        &pieces,
+        None,
+        &visible,
+        &[false, true],
+    )
+    .unwrap();
+    assert_eq!(std::fs::metadata(&skin).unwrap().len(), 50_331_692);
+    let rgb = image::open(&skin).unwrap().into_rgb8();
+    assert_eq!(rgb.get_pixel(fx, fy).0, [20, 40, 200]);
+    assert_eq!(rgb.get_pixel(2545, 3465).0, [250, 200, 0]);
+    let reg = image::open(&region).unwrap().into_rgb8();
+    assert_eq!(reg.get_pixel(2545, 3465).0, [0, 0, 255]); // the logo is a sticker
+    assert_eq!(reg.get_pixel(fx, fy).0, [0, 0, 0]); // paint
+    // The template's carbon stays carbon.
+    let carbon = (0..4096u32 * 4096)
+        .find(|&i| pieces.materials[i as usize] == Material::Carbon as u8)
+        .unwrap();
+    assert_eq!(reg.get_pixel(carbon % 4096, carbon / 4096).0, [255, 0, 0]);
+
+    // The skill's livery as base image, without layers, the template layers its script
+    // excluded hidden: exporting gives it back (its stickers drawn again on themselves change
+    // at most their soft edges; two Goodyear logos it recoloured stay in the template's).
+    let skill = std::env::var_os("LMU_TEST_LIVERY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            "C:/Users/didry/.lmueditor-ref/livree_bmw_raccoon/customskin.tga".into()
+        });
+    if skill.is_file() {
+        let livery = Livery::load(&skill, 4096).unwrap();
+        c.set_edits(&p.cache, Vec::new(), Some(pieces.clone()))
+            .unwrap();
+        let mut shown = visible.clone();
+        for i in [51, 52, 8, 67, 95, 96, 98, 99, 101, 112, 113] {
+            shown[i] = false;
+        }
+        c.set_all_visible(&p.cache, shown).unwrap();
+        c.set_top(
+            &p.cache,
+            Some(TopImage {
+                image: Arc::new(livery.image.clone()),
+                pieces: Some(pieces.clone()),
+                visible: true,
+            }),
+        )
+        .unwrap();
+        let out = c.freeze().export_rgb(&p.cache.layers);
+        let mut differ = 0usize;
+        for (i, px) in out.as_chunks::<3>().0.iter().enumerate() {
+            if pieces.labels[i] == 0 {
+                continue;
+            }
+            let src = &livery.image.pixels[i * 4..i * 4 + 3];
+            if px.iter().zip(src).any(|(a, b)| a.abs_diff(*b) > 8) {
+                differ += 1;
+            }
+        }
+        let inside = pieces.labels.iter().filter(|&&l| l != 0).count();
+        // 0.6 % here; upside down or in the wrong order, most of it would differ.
+        assert!(
+            differ * 100 < inside,
+            "{differ} of {inside} texels differ from the skill's livery"
+        );
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}
