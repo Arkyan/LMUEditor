@@ -2,6 +2,8 @@
 
 pub mod cache;
 pub mod compose;
+pub mod edit;
+pub mod export;
 pub mod game;
 pub mod library;
 pub mod livery;
