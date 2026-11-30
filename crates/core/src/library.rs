@@ -417,6 +417,45 @@ pub fn import_livery(dir: &Path, source: &Path) -> Result<String, LibraryError> 
     Ok(format!("{SOURCES_DIR}/{BASE_STEM}.{ext}"))
 }
 
+/// Copies a file (a logo, a font) into the livery's `sources` folder and returns its path
+/// relative to the folder. Another file of the same name is not overwritten: the copy gets
+/// a free name. A file already in the livery's folder is used where it is.
+pub fn import_source(dir: &Path, source: &Path) -> Result<String, LibraryError> {
+    if let (Ok(d), Ok(s)) = (dir.canonicalize(), source.canonicalize())
+        && let Ok(rel) = s.strip_prefix(&d)
+    {
+        return Ok(rel.to_string_lossy().replace('\\', "/"));
+    }
+    let sources = dir.join(SOURCES_DIR);
+    std::fs::create_dir_all(&sources)?;
+    let stem = source
+        .file_stem()
+        .map(|s| safe_name(&s.to_string_lossy()))
+        .unwrap_or_else(|| "fichier".to_owned());
+    let ext = source
+        .extension()
+        .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()))
+        .unwrap_or_default();
+    let bytes = std::fs::read(source)?;
+    let mut n = 1;
+    loop {
+        let name = if n == 1 {
+            format!("{stem}{ext}")
+        } else {
+            format!("{stem} ({n}){ext}")
+        };
+        let target = sources.join(&name);
+        match std::fs::read(&target) {
+            Ok(existing) if existing == bytes => return Ok(format!("{SOURCES_DIR}/{name}")),
+            Ok(_) => n += 1,
+            Err(_) => {
+                std::fs::write(&target, &bytes)?;
+                return Ok(format!("{SOURCES_DIR}/{name}"));
+            }
+        }
+    }
+}
+
 /// Older projects kept their base image as `customskin.<ext>` at the root of the folder,
 /// where the export now goes: it moves to `sources/base.<ext>`. Returns true if it moved.
 pub fn migrate_base(dir: &Path, project: &mut LiveryProject) -> Result<bool, LibraryError> {
@@ -596,6 +635,25 @@ mod tests {
         );
         assert!(!a.dir.join("customskin.tga").exists());
         assert!(!migrate_base(&a.dir, &mut p).unwrap());
+
+        // Logos: copied into sources, a different file of the same name gets another name.
+        std::fs::write(out.join("badge.PNG"), b"one").unwrap();
+        assert_eq!(
+            import_source(&a.dir, &out.join("badge.PNG")).unwrap(),
+            "sources/badge.png"
+        );
+        assert_eq!(
+            import_source(&a.dir, &out.join("badge.PNG")).unwrap(),
+            "sources/badge.png"
+        );
+        let other = root.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("badge.png"), b"two").unwrap();
+        assert_eq!(
+            import_source(&a.dir, &other.join("badge.png")).unwrap(),
+            "sources/badge (2).png"
+        );
+        assert_eq!(std::fs::read(base.join("badge.png")).unwrap(), b"one");
 
         let renamed = rename(&a.dir, "Deuxième : la suite").unwrap();
         assert_eq!(renamed.project.name, "Deuxième : la suite");
