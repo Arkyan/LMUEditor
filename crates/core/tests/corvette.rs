@@ -61,3 +61,11 @@ fn pieces_match_reference() {
         );
     }
 }
+
+#[test]
+fn profile_matches_template() {
+    let Some(path) = common::template(PSD, ENV) else {
+        return;
+    };
+    common::assert_profile_consistent(&path);
+}

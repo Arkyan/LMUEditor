@@ -1,0 +1,204 @@
+# BMW M4 LMGT3 — profil écrit à la main depuis la fiche du skill
+# (references/cars/bmw_m4_lmgt3_2025.md). Numéros de pièces = étiquettes de ce template.
+# Côtés : bas de la texture (y > 2659) = côté GAUCHE de la voiture ; +x vers l'arrière.
+
+car = "BMW M4 LMGT3"
+template = "Template_GT3_BMWM4LMGT3_2025.psd"
+axis2 = 5318              # vérification : doit égaler la valeur calculée
+
+# --- Avant -------------------------------------------------------------------
+
+[pieces.38]
+name = "Nez, pare-chocs avant, dessus d'aileron, aile avant droite"
+notes = [
+  "Une seule pièce : dessus d'aileron arrière (x < 290, carbone), nez et pare-chocs (x 290-760), coins de pare-chocs et aile avant DROITE (x 260-740, y 880-1760)",
+  "Fait le tour du nez : côté droit = même image (pas de rotation 180°), comme les Goodyear 103/104",
+  "« Rectangle 6 » (calque 67) est dessiné par-dessus le panneau d'aile droit (x 307-615, y 930-1576) : l'exclure pour le peindre",
+  "Coins de pare-chocs : le winglet de la prise d'air cache tout ce qui y est posé (vue de côté)",
+]
+
+[pieces.105]
+name = "Dessus d'aile avant gauche"
+notes = [
+  "Cadre en U avec un trou au milieu : un logo centré dedans est invisible",
+  "Son reflet tombe dans une partie de 38 (aile avant droite), pas dans une pièce à part",
+]
+
+[pieces.109]
+name = "Petit élément d'aile avant gauche"
+notes = ["Couvert par la forme sombre du template « Shape 75 »"]
+
+[pieces.51]
+name = "Aile avant gauche, derrière la roue"
+notes = [
+  "Stockée dans la moitié HAUTE de la texture ; se lit normalement en rot 0 (+x = arrière, +y = bas)",
+  "Seule la zone x ≈ 1100-1290 est visible de côté",
+  "Côté droit = 31 + une partie de 38 : pas une paire calculée",
+]
+
+[pieces.41]
+name = "Bande d'aile avant gauche devant la portière"
+notes = ["Avec 51 = aile avant gauche (moitié haute de la texture)"]
+
+[pieces.31]
+name = "Aile avant droite, derrière la roue"
+notes = ["Miroir de 51 (déclaré dans le profil)"]
+
+[pieces.78]
+name = "Capot"
+notes = [
+  "Fente UV le long de l'axe (trous à y = 2659, x 1055-1477) et grandes ouïes de part et d'autre de la bande",
+  "Logos sur l'avant du capot (x ≈ 900), sans vérification d'îlot",
+]
+
+[pieces.4]
+name = "Prise d'air de capot (dessus)"
+notes = ["« Shape 37 » (calque 8) et du carbone sur sa partie basse : exclure le calque 8 et retirer le carbone pour la peindre"]
+
+[pieces.5]
+name = "Prise d'air de capot (dessus)"
+notes = ["« Shape 37 » (calque 8) et du carbone sur sa partie basse : exclure le calque 8 et retirer le carbone pour la peindre"]
+
+[pieces.83]
+name = "Triangle du centre du capot (haut)"
+
+[pieces.92]
+name = "Triangle du centre du capot (bas)"
+
+[pieces.96]
+name = "Panneau à ouïes d'aile avant gauche"
+
+[pieces.75]
+name = "Panneau à ouïes d'aile avant droite"
+
+[pieces.101]
+name = "Cadre de prise d'air d'aile gauche"
+
+[pieces.70]
+name = "Cadre de prise d'air d'aile droite"
+
+[pieces.81]
+name = "Auvent (sous le pare-brise)"
+
+[pieces.120]
+name = "Petite garniture"
+notes = ["« Shape 76 » du template dessus"]
+
+[pieces.121]
+name = "Petite garniture"
+
+# --- Toit et flancs ----------------------------------------------------------
+
+[pieces.84]
+name = "Toit + flanc gauche"
+notes = [
+  "Le toit (x 1846-2833, centré sur l'axe) fait partie de cette pièce : le séparer avant de peindre le flanc",
+  "Portière x 1385-2310, custode x 2310-3460",
+  "Côté droit = 59 : copie tournée de 180°",
+  "Custode : l'aile arrière n'est pas où on croit (épaule y 3150-3255, flanc y 3255-3465) ; juger depuis un 3/4 arrière",
+]
+
+[pieces.59]
+name = "Flanc droit"
+notes = ["Miroir de 84 (copie tournée de 180°)"]
+
+[pieces.122]
+name = "Bas de caisse gauche"
+notes = ["Lèvre basse en carbone dans le template et « Shape 71 » (calques 51/52) dessus : exclure 51/52 et retirer le carbone pour la peindre"]
+
+[pieces.53]
+name = "Bas de caisse droit"
+notes = ["Lèvre basse en carbone dans le template et « Shape 71 » (calques 51/52) dessus : exclure 51/52 et retirer le carbone pour la peindre"]
+
+[pieces.111]
+name = "Sortie d'air devant la roue arrière gauche"
+
+[pieces.57]
+name = "Sortie d'air devant la roue arrière droite"
+
+[pieces.50]
+name = "Rétroviseur gauche"
+
+[pieces.45]
+name = "Rétroviseur gauche"
+
+[pieces.26]
+name = "Rétroviseur droit"
+
+[pieces.30]
+name = "Rétroviseur droit"
+
+[pieces.37]
+name = "Rétroviseur droit"
+
+# --- Arrière -----------------------------------------------------------------
+
+[pieces.82]
+name = "Coffre + panneau arrière (plaque)"
+notes = [
+  "Deux parties UV : dessus et face haute x 3070-3480 (écrasement × 1,4), panneau bas x 2850-3030 (× 1,36)",
+  "Panneau bas = plaque arrière (rot −90, × 1,06 en x) : ce n'est pas une pièce derrière la lunette",
+]
+
+[pieces.66]
+name = "Pare-chocs arrière"
+notes = [
+  "Fait le tour de la voiture : côté droit = même image (pas de rotation 180°)",
+  "Face arrière ≈ x 3600-3740 ; panneaux derrière les roues x 3480-3700",
+]
+
+[pieces.80]
+name = "Dérive d'aileron droite, face extérieure"
+notes = [
+  "Extérieur = 80 / 93, intérieur en carbone = 86 / 90",
+  "Logo : rot 180 ; « vers la droite » vu sur la voiture = −x",
+]
+
+[pieces.93]
+name = "Dérive d'aileron gauche, face extérieure"
+notes = [
+  "Extérieur = 80 / 93, intérieur en carbone = 86 / 90",
+  "Logo : rot 0 ; axes de l'image = axes de la vue",
+]
+
+[pieces.86]
+name = "Dérive d'aileron droite, face intérieure"
+notes = [
+  "Extérieur = 80 / 93, intérieur en carbone = 86 / 90",
+  "Carbone dans le template, « Shape 68 » dessinée dessus",
+  "Invisible de l'extérieur : seulement depuis la vue « Retour »",
+]
+
+[pieces.90]
+name = "Dérive d'aileron gauche, face intérieure"
+notes = [
+  "Extérieur = 80 / 93, intérieur en carbone = 86 / 90",
+  "Carbone dans le template, « Shape 68 » dessinée dessus",
+  "Invisible de l'extérieur : seulement depuis la vue « Retour »",
+]
+
+[pieces.54]
+name = "Montant d'aileron"
+
+[pieces.72]
+name = "Montant d'aileron"
+
+[pieces.95]
+name = "Montant d'aileron"
+
+[pieces.116]
+name = "Montant d'aileron"
+
+# --- Paires déclarées à la main (priorité sur le calcul) ---------------------
+
+[[pairs]]
+left = 51
+right = 31
+
+# --- Calques notables du template --------------------------------------------
+
+[layers]
+lm_gt3_badges = [98, 99, 101]
+fia_aco = [95, 96, 97]
+goodyear_front_blue = [107, 108]
+right_wing_panel_cover = [67]

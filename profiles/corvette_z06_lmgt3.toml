@@ -1,0 +1,150 @@
+# Chevrolet Corvette Z06 LMGT3 — profil écrit à la main depuis la fiche du skill
+# (references/cars/corvette_z06_lmgt3_2025.md). Numéros de pièces = étiquettes de ce template.
+# Côtés : bas de la texture (y > 2621,5) = côté GAUCHE de la voiture ; +x vers l'arrière.
+# Les lignes au-dessus de y ≈ 1147 ne sont pas symétriques (face avant, aileron, carbone, cadre de lunette).
+
+car = "Chevrolet Corvette Z06 LMGT3"
+template = "Template_GT3_CorvetteZ06LMGT3_2025.psd"
+axis2 = 5243
+
+# --- Avant -------------------------------------------------------------------
+
+[pieces.8]
+name = "Face avant : nez, pare-chocs, coins jusqu'aux roues"
+notes = ["Une seule pièce pour les deux côtés, centre x = 1074 ; même échelle latérale que le capot (1,0, vérifié en jeu)"]
+
+[pieces.4]
+name = "Dessus du splitter avant"
+
+[pieces.43]
+name = "Côtés du capot, dessus d'ailes avant, dessus du nez"
+notes = [
+  "Contient aussi la coque du rétroviseur GAUCHE (x 298-578, y 3156-3464, moitié basse seulement)",
+  "Sa bande avant = lèvre basse sous le splitter (avec les bouts 68 / 90), pas le dessus du splitter (4)",
+  "Plaque numéro avant vers (480-740, 2900-3260)",
+]
+
+[pieces.68]
+name = "Lèvre avant, bout gauche"
+
+[pieces.90]
+name = "Lèvre avant, bout droit"
+
+[pieces.71]
+name = "Bandeau pare-soleil + centre du capot + toit"
+notes = [
+  "Une seule pièce ; avant du capot x ≈ 1050-1320 = ouverture d'aération (pas de logo)",
+  "Le toit n'est pas centré sur l'axe (2621,5 → 2627,5 à l'arrière) : côté droit = miroir exact du gauche",
+]
+
+[pieces.82]
+name = "Panneau de plaque arrière"
+notes = ["Posé dans le trou de 43 sur la texture"]
+
+[pieces.9]
+name = "Rétroviseur droit"
+
+[pieces.93]
+name = "Rétroviseur droit"
+
+# --- Toit, flancs -------------------------------------------------------------
+
+[pieces.99]
+name = "Portière + flanc gauche (derrière la roue avant)"
+
+[pieces.56]
+name = "Portière + flanc droit (derrière la roue avant)"
+
+[pieces.102]
+name = "Custode gauche (plaque numéro)"
+
+[pieces.54]
+name = "Custode droite (plaque numéro)"
+
+[pieces.97]
+name = "Petite lame sur la custode gauche"
+
+[pieces.74]
+name = "Petite lame sur la custode droite"
+
+[pieces.119]
+name = "Bas de caisse sous la portière"
+
+[pieces.124]
+name = "Bas de caisse sous la custode (avec ouïe)"
+
+[pieces.125]
+name = "Bas de caisse derrière la roue avant"
+
+[pieces.87]
+name = "Trappe à carburant"
+notes = ["Collée à l'axe sur la texture : une bande centrale la peint aussi ; la repeindre couleur de base"]
+
+[pieces.100]
+name = "Garniture fine"
+
+[pieces.101]
+name = "Garniture fine"
+
+[pieces.105]
+name = "Garniture fine"
+
+[pieces.120]
+name = "Invisible dans le Showroom (intérieur de passage de roue ?)"
+
+# --- Arrière -----------------------------------------------------------------
+
+[pieces.3]
+name = "Cadre de lunette / capot moteur (avant) + plan principal de l'aileron"
+notes = ["Logo Chevrolet (calque 64) vers (2198, 771), rot 90"]
+
+[pieces.65]
+name = "Plage arrière, lèvre, face arrière complète"
+notes = [
+  "Bloc de serrure (x 2406-2545) asymétrique sur le modèle 3D : le côté droit demande son propre réglage",
+  "La densité du coffre diffère du toit (≈ 1,19 à l'arrière)",
+  "Face arrière : ombrage cuit dans le modèle, le blanc paraît gris",
+]
+
+[pieces.81]
+name = "Entourage des ouïes du capot moteur"
+
+[pieces.27]
+name = "Barre basse du pare-chocs arrière (sous la plaque)"
+
+[pieces.108]
+name = "Aile arrière derrière la roue (Goodyear)"
+
+[pieces.111]
+name = "Dérive d'aileron gauche"
+notes = ["Dérives 111 / 115 non symétriques sur la texture : deux pièces séparées"]
+
+[pieces.115]
+name = "Dérive d'aileron droite"
+notes = ["Dérives 111 / 115 non symétriques sur la texture : deux pièces séparées"]
+
+[pieces.13]
+name = "Volet bas d'angle arrière (carbone)"
+
+[pieces.5]
+name = "Volet bas d'angle arrière (carbone)"
+
+[pieces.110]
+name = "Dessous / diffuseur"
+notes = ["Ressemble à un pare-chocs sur la texture mais c'est le DESSOUS : jamais de logo ici"]
+
+[pieces.112]
+name = "Dessous / diffuseur"
+notes = ["Vu d'en dessous et tourné : jamais de logo ici"]
+
+[pieces.113]
+name = "Dessous / diffuseur"
+notes = ["Vu d'en dessous et tourné : jamais de logo ici"]
+
+# --- Calques notables du template --------------------------------------------
+
+[layers]
+corvette_rear_lettering = [65]
+chevrolet_bowtie = [64]
+sun_strip_sticker = [63]
+roof_arrows = [18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]

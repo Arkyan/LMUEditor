@@ -124,3 +124,37 @@ pub fn reference_labels(car: &str) -> Option<Vec<u16>> {
             .collect(),
     )
 }
+
+/// The profile of a template agrees with it: same axis, existing pieces and layers.
+pub fn assert_profile_consistent(path: &std::path::Path) {
+    use lmueditor_core::Project;
+    use lmueditor_core::pieces::Pieces;
+    use lmueditor_core::profile;
+    let p = Project::open(path).unwrap();
+    let pieces = Pieces::load(&p.cache, p.header.width).unwrap();
+    let loaded = profile::find(path, std::path::Path::new("no-user-profiles"))
+        .unwrap()
+        .expect("a built-in profile for this template");
+    let prof = &loaded.profile;
+    assert_eq!(
+        prof.axis2,
+        Some(pieces.axis2),
+        "axis2 in {}",
+        loaded.file_name
+    );
+    for id in prof.pieces.keys() {
+        assert!(
+            pieces.piece(*id).is_some(),
+            "piece {id} of {} does not exist",
+            loaded.file_name
+        );
+    }
+    for pair in &prof.pairs {
+        assert!(pieces.piece(pair.left).is_some() && pieces.piece(pair.right).is_some());
+    }
+    for (role, indices) in &prof.layers {
+        for &i in indices {
+            assert!(i < p.layers().len(), "layer {i} ({role}) does not exist");
+        }
+    }
+}

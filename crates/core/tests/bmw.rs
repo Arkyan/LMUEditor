@@ -211,3 +211,53 @@ fn pieces_match_reference() {
     assert!(pieces.piece(86).unwrap().materials[Material::Carbon as usize] > 0.5);
     assert!(pieces.piece(90).unwrap().materials[Material::Carbon as usize] > 0.5);
 }
+
+#[test]
+fn profile_matches_template() {
+    use lmueditor_core::pieces::{Mirror, Pieces};
+    use lmueditor_core::profile;
+    let Some(path) = common::template(PSD, ENV) else {
+        return;
+    };
+    common::assert_profile_consistent(&path);
+    let p = Project::open(&path).unwrap();
+    let pieces = Pieces::load(&p.cache, 4096).unwrap();
+    let prof = profile::find(&path, std::path::Path::new("none"))
+        .unwrap()
+        .unwrap()
+        .profile;
+    // Step 5 check: the rear-wing endplates say which face is which.
+    for id in [80, 93, 86, 90] {
+        let entry = prof.piece(id).unwrap();
+        assert!(
+            entry
+                .notes
+                .iter()
+                .any(|n| n.contains("Extérieur = 80 / 93, intérieur en carbone = 86 / 90")),
+            "piece {id}"
+        );
+    }
+    assert_eq!(
+        prof.piece(84).unwrap().name.as_deref(),
+        Some("Toit + flanc gauche")
+    );
+    // Declared pair wins over the computed "no mirror".
+    assert_eq!(pieces.piece(51).unwrap().mirror, Mirror::None);
+    assert_eq!(
+        profile::mirror_of(&pieces, Some(&prof), 51),
+        Some((Mirror::Pair(31), true))
+    );
+    assert_eq!(
+        profile::mirror_of(&pieces, Some(&prof), 84),
+        Some((Mirror::Pair(59), false))
+    );
+    // Layer roles point at the layers named in the architecture document.
+    let l = p.layers();
+    for i in [95, 96, 97] {
+        assert!(l[i].name.starts_with("fia aco"), "{i}");
+    }
+    for i in [98, 99, 101] {
+        assert!(l[i].name.starts_with("2025_GT3_Numplate"), "{i}");
+    }
+    assert_eq!(l[67].name, "Rectangle 6");
+}
