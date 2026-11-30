@@ -30,6 +30,7 @@ use lmueditor_core::compose::{Composite, TopImage, default_visibility};
 use lmueditor_core::decompose::{self, Naming};
 use lmueditor_core::edit::{self, EditLayer, Kind};
 use lmueditor_core::fit;
+use lmueditor_core::folders;
 use lmueditor_core::library::{self, LiveryProject};
 use lmueditor_core::livery::{self, Livery};
 use lmueditor_core::overlays::{self, Overlay};
@@ -131,6 +132,8 @@ struct Doc {
     shown: bool,
     /// The layers as last saved.
     saved_layers: Vec<EditLayer>,
+    /// The folders as last saved.
+    saved_folders: Vec<folders::Folder>,
     edit: editing::Editing,
 }
 
@@ -150,6 +153,8 @@ struct Split {
     layers: Vec<EditLayer>,
     fills: usize,
     elements: usize,
+    /// Elements that stood twice, once each side: one layer with its copy across the axis.
+    mirrored: usize,
     fidelity: f32,
 }
 
@@ -185,6 +190,9 @@ struct EditorApp {
     livery_pending: Option<PathBuf>,
     /// The livery about to load was saved hidden.
     livery_start_hidden: bool,
+    /// The livery about to load is a base image brought back by an undo: the template layers
+    /// it shows are already the ones it had.
+    livery_keep_visibility: bool,
     home: home::Home,
     doc: Option<Doc>,
     /// Livery of the library whose template is being opened.
@@ -222,7 +230,12 @@ struct EditorApp {
     hovered_pin: Option<String>,
     viewer: viewer::Viewer,
     /// The livery's layers the materials view was built for.
-    materials_of: Option<Vec<EditLayer>>,
+    materials_of: Option<editing::Snapshot>,
+    /// The livery's region map as its export writes it, and the state it was made for: what
+    /// Claude's renders and probes see.
+    doc_materials: Option<(editing::Snapshot, Arc<Vec<u8>>)>,
+    /// That map being made in the background, for this state.
+    materials_job: Option<(editing::Snapshot, Receiver<Option<Vec<u8>>>)>,
     /// Template being opened in the background.
     loading: Option<Receiver<OpenResult>>,
     layers: layers_panel::LayersPanel,
@@ -495,6 +508,7 @@ impl EditorApp {
         self.doc = Some(Doc {
             shown: !project.livery_hidden,
             saved_layers: project.layers.clone(),
+            saved_folders: project.folders.clone(),
             edit: editing::Editing::new(&dir),
             dir,
             project,
@@ -536,6 +550,7 @@ impl EditorApp {
             Ok(()) => {
                 doc.dirty = false;
                 doc.saved_layers = doc.project.layers.clone();
+                doc.saved_folders = doc.project.folders.clone();
                 tracing::info!(dir = %doc.dir.display(), "livery saved");
                 self.info = texts::saved_in(&doc.dir.display().to_string());
             }
@@ -611,24 +626,85 @@ impl EditorApp {
     /// export writes (its logos as sticker, the materials chosen for its layers); else the
     /// shown livery image's, or the template's.
     fn materials_map(&self) -> Option<Vec<u8>> {
+        if self.doc.is_none() {
+            return self.livery_materials().map(|m| m.to_vec());
+        }
+        if let (Some((s, map)), Some(now)) = (&self.doc_materials, self.snapshot())
+            && *s == now
+        {
+            return Some(map.to_vec());
+        }
+        self.livery_region_map()?()
+    }
+
+    /// What makes the livery's region map (as its export writes it), to run here or on
+    /// another thread. `None` without a livery of the library.
+    fn livery_region_map(&self) -> Option<impl FnOnce() -> Option<Vec<u8>> + Send + 'static> {
         let (Some(doc), Some(project), Some(composite), Some(pieces)) =
             (&self.doc, &self.project, &self.composite, &self.pieces)
         else {
-            return self.livery_materials().map(|m| m.to_vec());
+            return None;
         };
-        let (rasters, uses) = doc.edit.rasters(&doc.project.layers);
+        let drawn = folders::drawn(&doc.project.layers, &doc.project.folders);
+        let (rasters, uses) = doc.edit.rasters(&drawn);
         let frozen = composite.read().ok()?.freeze().with_livery(rasters);
         let base = self.livery.as_ref().and_then(|l| l.materials.clone());
-        lmueditor_core::export::region_map(
-            &frozen,
-            &project.cache,
-            pieces,
-            base.as_deref().map(|m| m.as_slice()),
-            &default_visibility(project.layers()),
-            &uses,
-        )
-        .map_err(|e| tracing::warn!(error = %e, "materials of the livery"))
-        .ok()
+        let cache = project.cache.clone();
+        let pieces = pieces.clone();
+        let default = default_visibility(project.layers());
+        Some(move || {
+            lmueditor_core::export::region_map(
+                &frozen,
+                &cache,
+                &pieces,
+                base.as_deref().map(|m| m.as_slice()),
+                &default,
+                &uses,
+            )
+            .map_err(|e| tracing::warn!(error = %e, "materials of the livery"))
+            .ok()
+        })
+    }
+
+    /// Keeps the livery's region map up to date for Claude: made in the background after a
+    /// change of the user's, at once (`now`) after one of Claude's, so its next render sees it.
+    fn refresh_doc_materials(&mut self, now: bool) {
+        if let Some((s, rx)) = &self.materials_job
+            && let Ok(map) = rx.try_recv()
+        {
+            let s = s.clone();
+            self.materials_job = None;
+            if let Some(map) = map
+                && self.snapshot().as_ref() == Some(&s)
+            {
+                self.doc_materials = Some((s, Arc::new(map)));
+            }
+        }
+        let Some(snapshot) = self.snapshot() else {
+            self.doc_materials = None;
+            return;
+        };
+        if self
+            .doc_materials
+            .as_ref()
+            .is_some_and(|(s, _)| *s == snapshot)
+        {
+            return;
+        }
+        let Some(make) = self.livery_region_map() else {
+            return;
+        };
+        if now {
+            if let Some(map) = make() {
+                self.doc_materials = Some((snapshot, Arc::new(map)));
+            }
+        } else if self.materials_job.is_none() {
+            let (tx, rx) = channel();
+            std::thread::spawn(move || {
+                let _ = tx.send(make());
+            });
+            self.materials_job = Some((snapshot, rx));
+        }
     }
 
     /// Overlays that exist for what is on screen (the livery can bring its own materials).
@@ -710,6 +786,7 @@ impl EditorApp {
             Err(e) => {
                 tracing::warn!(path = %shown, error = %e, "livery not loaded");
                 self.split_pending = false;
+                self.livery_keep_visibility = false;
                 self.error = Some(texts::livery_error(&shown, &e));
                 // Keep what is on screen, and do not retry until the file changes again.
                 if let Some(l) = &mut self.livery
@@ -738,13 +815,15 @@ impl EditorApp {
         };
         // A new image (not the same one rebuilt): unless the livery already says which template
         // layers it shows, hide the template stickers the image leaves out, as its script did.
-        let choices_saved = self.doc.as_ref().is_some_and(|d| {
-            (!d.project.shown_layers.is_empty() || !d.project.hidden_layers.is_empty())
-                && d.project
-                    .livery
-                    .as_deref()
-                    .is_some_and(|f| d.dir.join(f) == path)
-        });
+        let restored = std::mem::take(&mut self.livery_keep_visibility);
+        let choices_saved = restored
+            || self.doc.as_ref().is_some_and(|d| {
+                (!d.project.shown_layers.is_empty() || !d.project.hidden_layers.is_empty())
+                    && d.project
+                        .livery
+                        .as_deref()
+                        .is_some_and(|f| d.dir.join(f) == path)
+            });
         let mut hide = Vec::new();
         if let Ok(mut c) = composite.write() {
             if let Err(e) = c.set_top(&project.cache, Some(top)) {
@@ -776,6 +855,7 @@ impl EditorApp {
             }
         }
         tracing::info!(path = %shown, region = loaded.region_path.is_some(), "livery shown");
+        let mut initial = false;
         if let Some(doc) = &mut self.doc
             && let Ok(file) = path.strip_prefix(&doc.dir)
         {
@@ -784,6 +864,10 @@ impl EditorApp {
             if is_reload || doc.project.livery.as_deref() != Some(file.as_str()) {
                 doc.project.livery = Some(file);
                 doc.dirty = true;
+            } else {
+                // The livery's own image, shown as it opens (or as an undo brings it back): what
+                // it hides of the template is not a change to undo.
+                initial = true;
             }
         }
         self.livery = Some(OpenLivery {
@@ -795,6 +879,12 @@ impl EditorApp {
             visible,
         });
         self.refresh_available();
+        if initial
+            && let Some(now) = self.snapshot()
+            && let Some(doc) = &mut self.doc
+        {
+            doc.edit.start_from(now);
+        }
         if std::mem::take(&mut self.split_pending) && self.doc.is_some() {
             self.split_base();
         }
@@ -889,6 +979,11 @@ impl EditorApp {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
+        // On the Claude tab, images go with the next message.
+        if self.tab == SideTab::Claude && self.project.is_some() && !dropped.is_empty() {
+            self.chat.attach(dropped);
+            return;
+        }
         self.open_files(dropped);
     }
 
@@ -968,8 +1063,10 @@ impl EditorApp {
         else {
             return;
         };
+        // A hidden folder hides its layers.
+        let drawn = folders::drawn(&doc.project.layers, &doc.project.folders);
         match doc.edit.sync(
-            &doc.project.layers,
+            &drawn,
             doc.shown,
             pieces,
             self.profile.as_ref().map(|p| &p.profile),
@@ -984,13 +1081,6 @@ impl EditorApp {
             }
             Ok(None) => {}
             Err(e) => self.error = Some(e),
-        }
-        // The materials view follows the livery's layers.
-        if self.viewer.shown.materials
-            && self.viewer.has_overlay(Overlay::Materials)
-            && self.materials_of.as_ref() != Some(&doc.project.layers)
-        {
-            self.viewer.drop_overlay(Overlay::Materials);
         }
     }
 
@@ -1007,6 +1097,14 @@ impl EditorApp {
                 .and_then(|id| layers.iter().position(|l| l.id == id))
                 .map_or(layers.len(), |i| i + 1)
         };
+        // Above a layer of a folder: in that folder.
+        let folder = doc
+            .edit
+            .selected
+            .filter(|_| !at_bottom)
+            .and_then(|id| folders::folder_of(&doc.project.folders, id))
+            .map(|f| f.id);
+        folders::put(&mut doc.project.folders, layer.id, folder);
         doc.edit.selected = Some(layer.id);
         layers.insert(at, layer);
         doc.dirty = true;
@@ -1059,6 +1157,7 @@ impl EditorApp {
             },
             material: None,
             mirror: None,
+            material_only: false,
         };
         // The base colour goes under everything else.
         self.add_layer(layer, piece.is_none());
@@ -1066,6 +1165,61 @@ impl EditorApp {
 
     /// A rectangle, an ellipse, or a band along the car (on its axis, with pinstripes, as
     /// the skill's centre stripe).
+    /// The template's carbon of a piece becomes paint: an invisible fill of it set to paint.
+    fn remove_carbon(&mut self, piece: u16) {
+        let name = texts::no_carbon_name(
+            &info_panel::piece_name(self.profile.as_ref().map(|p| &p.profile), piece)
+                .unwrap_or_else(|| texts::piece_number(piece)),
+        );
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name,
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Fill {
+                    color: [0, 0, 0],
+                    piece: Some(piece),
+                    area: None,
+                },
+                material: Some(lmueditor_core::pieces::Material::Paint),
+                mirror: None,
+                material_only: true,
+            },
+            false,
+        );
+    }
+
+    /// A carbon eraser: an invisible zone set to paint, on the selected piece (else in view).
+    fn add_eraser(&mut self) {
+        let target = self.target_piece();
+        let Some(pieces) = &self.pieces else { return };
+        let (mut place, room) = editing::spot(pieces, target, self.viewer.visible_texture_rect());
+        place.sticker = false;
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name: texts::ERASER_NAME.to_owned(),
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Zone {
+                    color: [235, 64, 52],
+                    width: (room * 0.5).round(),
+                    height: (room * 0.3).round(),
+                    shape: edit::ZoneShape::Rectangle,
+                    edge: None,
+                    place,
+                },
+                material: Some(lmueditor_core::pieces::Material::Paint),
+                mirror: None,
+                material_only: true,
+            },
+            false,
+        );
+        // Its effect shows in the materials view.
+        self.viewer.shown.materials = true;
+    }
+
     fn add_zone(&mut self, kind: livery_panel::ZoneKind) {
         use livery_panel::ZoneKind as Z;
         let target = self.target_piece();
@@ -1124,6 +1278,7 @@ impl EditorApp {
                 },
                 material: None,
                 mirror: None,
+                material_only: false,
             },
             false,
         );
@@ -1180,6 +1335,7 @@ impl EditorApp {
                 },
                 material: None,
                 mirror: None,
+                material_only: false,
             },
             false,
         );
@@ -1207,6 +1363,7 @@ impl EditorApp {
                 },
                 material: None,
                 mirror: None,
+                material_only: false,
             },
             false,
         );
@@ -1237,7 +1394,8 @@ impl EditorApp {
             }
             A::AddFill => self.add_fill(),
             A::AddZone(k) => self.add_zone(k),
-            A::Move(id, to) => {
+            A::AddEraser => self.add_eraser(),
+            A::Move(id, to, folder) => {
                 if let Some(doc) = &mut self.doc
                     && let Some(from) = doc.project.layers.iter().position(|l| l.id == id)
                 {
@@ -1246,7 +1404,77 @@ impl EditorApp {
                     doc.project
                         .layers
                         .insert(to.min(doc.project.layers.len()), l);
+                    // Dropped among a folder's layers: in that folder; elsewhere: out of any.
+                    folders::put(&mut doc.project.folders, id, folder);
                     doc.edit.selected = Some(id);
+                }
+            }
+            A::NewFolder(layer) => {
+                if let Some(doc) = &mut self.doc {
+                    let id = folders::next_id(&doc.project.folders);
+                    let name = texts::folder_name(id);
+                    doc.project.folders.push(folders::Folder {
+                        id,
+                        name: name.clone(),
+                        visible: true,
+                        layers: Vec::new(),
+                    });
+                    if let Some(l) = layer {
+                        folders::put(&mut doc.project.folders, l, Some(id));
+                    }
+                    // Named at once.
+                    doc.edit.renaming = Some((id, name));
+                    doc.dirty = true;
+                }
+            }
+            A::ToggleFolder(id) => {
+                if let Some(doc) = &mut self.doc
+                    && let Some(f) = doc.project.folders.iter_mut().find(|f| f.id == id)
+                {
+                    f.visible = !f.visible;
+                    doc.dirty = true;
+                }
+            }
+            A::RenameFolder(id, name) => {
+                if let Some(doc) = &mut self.doc
+                    && let Some(f) = doc.project.folders.iter_mut().find(|f| f.id == id)
+                    && !name.is_empty()
+                    && f.name != name
+                {
+                    f.name = name;
+                    doc.dirty = true;
+                }
+            }
+            A::DeleteFolder(id, with_layers) => {
+                if let Some(doc) = &mut self.doc
+                    && let Some(i) = doc.project.folders.iter().position(|f| f.id == id)
+                {
+                    let f = doc.project.folders.remove(i);
+                    if with_layers {
+                        doc.project.layers.retain(|l| !f.layers.contains(&l.id));
+                        if doc.edit.selected.is_some_and(|s| f.layers.contains(&s)) {
+                            doc.edit.selected = None;
+                        }
+                    }
+                    doc.edit.closed.remove(&id);
+                    doc.dirty = true;
+                }
+            }
+            A::MoveFolder(id, to) => {
+                if let Some(doc) = &mut self.doc {
+                    folders::move_folder(&mut doc.project.layers, &doc.project.folders, id, to);
+                    doc.dirty = true;
+                }
+            }
+            A::PutInFolder(id, folder) => {
+                if let Some(doc) = &mut self.doc {
+                    folders::put_and_place(
+                        &mut doc.project.layers,
+                        &mut doc.project.folders,
+                        id,
+                        folder,
+                    );
+                    doc.dirty = true;
                 }
             }
             A::AddImage => self.add_image(),
@@ -1294,6 +1522,9 @@ impl EditorApp {
                     p.y += 24.0;
                 }
                 doc.edit.selected = Some(copy.id);
+                // In the folder of the original.
+                let folder = folders::folder_of(&doc.project.folders, layers[i].id).map(|f| f.id);
+                folders::put(&mut doc.project.folders, copy.id, folder);
                 layers.insert(i + 1, copy);
             }
             A::Fit => {
@@ -1445,20 +1676,20 @@ impl EditorApp {
     /// Keys of the livery editor: undo, redo, delete, duplicate, nudge.
     fn livery_keys(&mut self, ctx: &egui::Context) {
         self.copy_paste(ctx);
-        let Some(doc) = &mut self.doc else { return };
-        if ctx.egui_wants_keyboard_input() {
+        if self.doc.is_none() || ctx.egui_wants_keyboard_input() {
             return;
         }
         let shift_cmd = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
-            doc.edit.undo(&mut doc.project.layers);
+            self.undo_redo(ctx, false);
         }
         if ctx.input_mut(|i| {
             i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
                 || i.consume_key(shift_cmd, egui::Key::Z)
         }) {
-            doc.edit.redo(&mut doc.project.layers);
+            self.undo_redo(ctx, true);
         }
+        let Some(doc) = &mut self.doc else { return };
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if doc.edit.picking.is_some() {
                 doc.edit.picking = None;
@@ -1499,6 +1730,60 @@ impl EditorApp {
     }
 
     /// Writes customskin.tga and customskin_region.tga into the livery's folder.
+    /// The livery as an undo would bring it back.
+    fn snapshot(&self) -> Option<editing::Snapshot> {
+        let doc = self.doc.as_ref()?;
+        let template = self.composite.as_ref()?.read().ok()?.visible.clone();
+        Some(editing::Snapshot {
+            layers: doc.project.layers.clone(),
+            folders: doc.project.folders.clone(),
+            base: doc.project.livery.clone(),
+            template,
+        })
+    }
+
+    /// Records the livery for undo now: a change made for the user is a step of its own.
+    fn record_now(&mut self) {
+        if let Some(now) = self.snapshot()
+            && let Some(doc) = &mut self.doc
+        {
+            doc.edit.record(&now, true);
+        }
+    }
+
+    /// Ctrl+Z (or Ctrl+Y with `redo`): the layers, the base image and the template layers shown
+    /// come back as they were.
+    fn undo_redo(&mut self, ctx: &egui::Context, redo: bool) {
+        let Some(now) = self.snapshot() else { return };
+        let Some(doc) = &mut self.doc else { return };
+        let target = if redo {
+            doc.edit.redo(now)
+        } else {
+            doc.edit.undo(now)
+        };
+        let Some(s) = target else { return };
+        doc.project.layers = s.layers;
+        doc.project.folders = s.folders;
+        doc.dirty = true;
+        if doc.project.livery != s.base {
+            doc.project.livery = s.base.clone();
+            match s.base.map(|f| doc.dir.join(f)) {
+                Some(path) => {
+                    self.livery_keep_visibility = true;
+                    self.open_livery(path);
+                }
+                None => self.close_livery(ctx),
+            }
+        }
+        let shown = self
+            .composite
+            .as_ref()
+            .and_then(|c| c.read().ok().map(|c| c.visible.clone()));
+        if shown.is_some_and(|v| v != s.template) {
+            self.set_visibility(ctx, s.template);
+        }
+    }
+
     /// Cuts the base image into layers in the background: a fill per piece colour, an image
     /// per logo or mark (see `decompose`). Claude's calls waiting for it get the answer.
     fn split_base(&mut self) {
@@ -1535,6 +1820,7 @@ impl EditorApp {
                 names,
             ))
         })();
+        let profile = self.profile.as_ref().map(|p| p.profile.clone());
         let Some((dir, image, materials, pieces, excluded, names)) = ready else {
             let e = texts::SPLIT_NEEDS_BASE.to_owned();
             for reply in self.split_replies.drain(..) {
@@ -1565,13 +1851,25 @@ impl EditorApp {
                     Naming::Fill(id) => texts::fill_name(&piece(id)),
                     Naming::Element(id, k) => texts::element_name(&piece(id), k),
                     Naming::WholePiece(id) => texts::whole_piece_name(&piece(id)),
+                    Naming::Zone(id, k) => texts::zone_name(&piece(id), k),
                 })
-                .map(|layers| Split {
-                    fills: plan.fills.len() + usize::from(plan.base.is_some()),
-                    elements: plan.elements.len(),
-                    fidelity: plan.fidelity,
-                    dir: dir.clone(),
-                    layers,
+                .map(|mut layers| {
+                    // A logo on both sides: one layer, its copy follows it.
+                    let mut assets = edit::Assets::new(&dir);
+                    let mirrored = decompose::fold_mirrors(
+                        &mut layers,
+                        &pieces,
+                        profile.as_ref(),
+                        &mut assets,
+                    );
+                    Split {
+                        fills: plan.fills.len() + usize::from(plan.base.is_some()),
+                        elements: plan.elements.len() - mirrored,
+                        mirrored,
+                        fidelity: plan.fidelity,
+                        dir: dir.clone(),
+                        layers,
+                    }
                 })
                 .map_err(|e| e.to_string());
             tracing::info!(
@@ -1590,6 +1888,8 @@ impl EditorApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         let Ok(result) = rx.try_recv() else { return };
         self.split_job = None;
+        // The split is one undo step: layers added and base image removed together.
+        self.record_now();
         let result = result.and_then(|split| {
             let doc = self
                 .doc
@@ -1604,25 +1904,57 @@ impl EditorApp {
                 "added": layers.len(),
                 "fills": split.fills,
                 "elements": split.elements,
+                "mirrored": split.mirrored,
                 "fidelity": (split.fidelity * 10000.0).round() / 10000.0,
                 "layers": layers.iter().map(|l| serde_json::json!({ "id": l.id, "name": l.name })).collect::<Vec<_>>(),
             });
+            // Put away by kind: the colours, the plain shapes, the logos and marks.
+            for (name, of_kind) in [
+                (
+                    texts::FOLDER_FLATS,
+                    (|k: &Kind| matches!(k, Kind::Fill { .. })) as fn(&Kind) -> bool,
+                ),
+                (texts::FOLDER_ZONES, |k: &Kind| matches!(k, Kind::Zone { .. })),
+                (texts::FOLDER_ELEMENTS, |k: &Kind| matches!(k, Kind::Image { .. })),
+            ] {
+                let members: Vec<u32> = layers
+                    .iter()
+                    .filter(|l| of_kind(&l.kind))
+                    .map(|l| l.id)
+                    .collect();
+                if !members.is_empty() {
+                    let id = folders::next_id(&doc.project.folders);
+                    doc.project.folders.push(folders::Folder {
+                        id,
+                        name: name.to_owned(),
+                        visible: true,
+                        layers: members,
+                    });
+                }
+            }
             // Under the livery's own layers: they stay on top of what they were drawn on.
             doc.project.layers.splice(0..0, layers);
             doc.edit.selected = None;
             doc.dirty = true;
             doc.shown = true;
-            Ok((answer, split.fills, split.elements, split.fidelity))
+            Ok((
+                answer,
+                split.fills,
+                split.elements,
+                split.mirrored,
+                split.fidelity,
+            ))
         });
         for reply in self.split_replies.drain(..) {
             let _ = reply.send(result.as_ref().map(|r| r.0.clone()).map_err(Clone::clone));
         }
         match result {
-            Ok((_, fills, elements, fidelity)) => {
+            Ok((_, fills, elements, mirrored, fidelity)) => {
                 // The layers now draw the livery: its image would stay under a moved logo.
                 self.close_livery(ctx);
+                self.record_now();
                 self.tab = SideTab::Livery;
-                self.info = texts::split_done(fills, elements, fidelity);
+                self.info = texts::split_done(fills, elements, mirrored, fidelity);
             }
             Err(e) => self.error = Some(texts::split_error(&e)),
         }
@@ -1657,7 +1989,8 @@ impl EditorApp {
         else {
             return;
         };
-        let (rasters, uses) = doc.edit.rasters(&doc.project.layers);
+        let drawn = folders::drawn(&doc.project.layers, &doc.project.folders);
+        let (rasters, uses) = doc.edit.rasters(&drawn);
         let Ok(c) = composite.read() else { return };
         let frozen = c.freeze().with_livery(rasters);
         drop(c);
@@ -1761,6 +2094,8 @@ impl EditorApp {
             return;
         }
         let mut replies = Vec::new();
+        // What the user was doing is one undo step, each change of Claude another.
+        self.record_now();
         for cmd in commands {
             tracing::info!(tool = %cmd.tool, "MCP command");
             if cmd.tool == "export" {
@@ -1776,6 +2111,7 @@ impl EditorApp {
             if cmd.tool == "set_template_layers" {
                 let result = self.set_template_layers(ctx, cmd.args);
                 replies.push((cmd.reply, result));
+                self.record_now();
                 continue;
             }
             if cmd.tool == "split_base" {
@@ -1785,13 +2121,22 @@ impl EditorApp {
             }
             let result = self.run_command(&cmd.tool, cmd.args);
             replies.push((cmd.reply, result));
+            self.record_now();
         }
         // Claude's next call must see the change: the shared state first, then the answers.
+        // Its materials too (a render of them, a probe), as the export would write them.
+        if self.doc.is_some() {
+            self.sync_edits(ctx);
+            self.refresh_doc_materials(true);
+        }
         if let (Ok(mut shared), Some(doc)) = (self.shared.write(), &self.doc)
             && let Some(state) = shared.project.as_mut()
             && let Some(d) = state.document.as_mut()
         {
             d.layers = doc.project.layers.clone();
+            if let Some((_, m)) = &self.doc_materials {
+                state.livery_materials = Some(m.clone());
+            }
         }
         for (reply, result) in replies {
             let _ = reply.send(result);
@@ -1891,9 +2236,13 @@ impl EditorApp {
                     None => layers.len(),
                 };
                 let out = reply(&layer);
-                doc.edit.selected = Some(layer.id);
+                let id = layer.id;
+                doc.edit.selected = Some(id);
                 layers.insert(at, layer);
                 doc.shown = true;
+                if let Some(name) = &a.folder {
+                    put_in_named_folder(&mut doc.project.folders, id, name);
+                }
                 Ok(out)
             }
             "update_layer" => {
@@ -1907,7 +2256,16 @@ impl EditorApp {
                 commands::apply(&mut layer, &u.fields, &mut target)?;
                 let out = reply(&layer);
                 layers[i] = layer;
+                if let Some(name) = &u.fields.folder {
+                    put_in_named_folder(&mut doc.project.folders, u.id, name);
+                }
                 Ok(out)
+            }
+            "folder" => {
+                let f: lmueditor_mcp::FolderArgs =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                folder_command(&f, layers, &mut doc.project.folders)?;
+                Ok(serde_json::json!({ "folders": doc.project.folders }))
             }
             "remove_layer" => {
                 let r: lmueditor_mcp::LayerIdArgs =
@@ -1958,7 +2316,15 @@ impl EditorApp {
         state.selection = self.selected;
         let shown = self.livery.as_ref().filter(|l| l.visible);
         state.livery = shown.map(|l| l.path.clone());
-        state.livery_materials = shown.and_then(|l| l.materials.clone());
+        state.livery_materials = match &self.doc {
+            // A livery of the library: what its export writes (layers' materials included).
+            Some(_) => self
+                .doc_materials
+                .as_ref()
+                .map(|(_, m)| m.clone())
+                .or_else(|| shown.and_then(|l| l.materials.clone())),
+            None => shown.and_then(|l| l.materials.clone()),
+        };
         state.view =
             self.viewer
                 .visible_texture_rect()
@@ -1978,6 +2344,7 @@ impl EditorApp {
             name: d.project.name.clone(),
             dir: d.dir.clone(),
             layers: d.project.layers.clone(),
+            folders: d.project.folders.clone(),
         });
         if state.document != document {
             state.document = document;
@@ -2114,9 +2481,9 @@ impl EditorApp {
                     }
                 }
                 (Overlay::Materials, _, Some(p)) => {
-                    self.materials_of = self.doc.as_ref().map(|d| d.project.layers.clone());
+                    self.materials_of = self.snapshot();
                     Some(match self.materials_map() {
-                        Some(map) => overlays::materials_from(p.size, &map),
+                        Some(map) => overlays::materials_from(p, &map),
                         None => overlays::materials(p),
                     })
                 }
@@ -2400,13 +2767,9 @@ impl EditorApp {
         if export || send {
             self.export_doc(send);
         }
-        if let Some(doc) = &mut self.doc {
-            if undo {
-                doc.edit.undo(&mut doc.project.layers);
-            }
-            if redo {
-                doc.edit.redo(&mut doc.project.layers);
-            }
+        if undo || redo {
+            let ctx = ui.ctx().clone();
+            self.undo_redo(&ctx, redo);
         }
         if go_home {
             self.go_home();
@@ -2517,7 +2880,7 @@ impl EditorApp {
             .inner_margin(Margin::same(10))
             .show(ui, |ui| match (self.tab, &self.project, &self.composite) {
                 (SideTab::Livery, _, _) => {
-                    if let Some(doc) = &self.doc {
+                    if let Some(doc) = &mut self.doc {
                         let base = self.livery.as_ref().map(|l| {
                             l.path
                                 .file_name()
@@ -2534,6 +2897,9 @@ impl EditorApp {
                         livery_action = livery_panel::ui(
                             ui,
                             &doc.project.layers,
+                            &doc.project.folders,
+                            &mut doc.edit.closed,
+                            &mut doc.edit.renaming,
                             doc.edit.selected,
                             &doc.edit.errors,
                             base.as_deref(),
@@ -2587,6 +2953,20 @@ impl EditorApp {
             chat_panel::ChatAction::Send => self.chat.send(&ctx, lmueditor_mcp::port()),
             chat_panel::ChatAction::Stop => self.chat.stop(),
             chat_panel::ChatAction::Clear => self.chat.clear(),
+            chat_panel::ChatAction::Attach => {
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter(texts::DIALOG_FILTER_IMAGE, chat::ATTACH_EXTENSIONS)
+                    .pick_files()
+                {
+                    self.chat.attach(files);
+                }
+            }
+            chat_panel::ChatAction::Model(m) => {
+                self.settings.claude_model = m;
+                if let Err(e) = self.save_settings() {
+                    tracing::warn!(error = %e, "settings not saved");
+                }
+            }
         }
     }
 
@@ -2667,6 +3047,138 @@ impl EditorApp {
 }
 
 /// Thin vertical rule between toolbar groups.
+/// What Claude asks of the folders (the `folder` tool).
+fn folder_command(
+    f: &lmueditor_mcp::FolderArgs,
+    layers: &mut Vec<EditLayer>,
+    all: &mut Vec<folders::Folder>,
+) -> Result<(), String> {
+    let known = |layers: &[EditLayer], ids: &[u32]| -> Result<(), String> {
+        match ids.iter().find(|id| !layers.iter().any(|l| l.id == **id)) {
+            Some(id) => Err(format!("no layer {id}")),
+            None => Ok(()),
+        }
+    };
+    let which = |all: &[folders::Folder]| -> Result<u32, String> {
+        let key = f.folder.as_deref().ok_or("folder: which one (its name)")?;
+        folders::find(all, key).ok_or(format!("no folder {key:?}"))
+    };
+    let ids = f.layers.clone().unwrap_or_default();
+    match f.action.as_str() {
+        "create" => {
+            let name = f
+                .name
+                .as_deref()
+                .or(f.folder.as_deref())
+                .unwrap_or("")
+                .trim();
+            if name.is_empty() {
+                return Err("create: its name".into());
+            }
+            known(layers, &ids)?;
+            let id = folders::next_id(all);
+            all.push(folders::Folder {
+                id,
+                name: name.to_owned(),
+                visible: true,
+                layers: Vec::new(),
+            });
+            // Together where the topmost of them is (tidied below).
+            for l in ids {
+                folders::put(all, l, Some(id));
+            }
+        }
+        "rename" => {
+            let id = which(all)?;
+            let name = f.name.as_deref().unwrap_or("").trim();
+            if name.is_empty() {
+                return Err("rename: the new name".into());
+            }
+            if let Some(x) = all.iter_mut().find(|x| x.id == id) {
+                x.name = name.to_owned();
+            }
+        }
+        "show" | "hide" => {
+            let id = which(all)?;
+            if let Some(x) = all.iter_mut().find(|x| x.id == id) {
+                x.visible = f.action == "show";
+            }
+        }
+        "delete" => {
+            let id = which(all)?;
+            if let Some(i) = all.iter().position(|x| x.id == id) {
+                let gone = all.remove(i);
+                if f.with_layers == Some(true) {
+                    layers.retain(|l| !gone.layers.contains(&l.id));
+                }
+            }
+        }
+        "put" => {
+            known(layers, &ids)?;
+            let target = match f.folder.as_deref().map(str::trim) {
+                None | Some("") => None,
+                Some(key) => Some(folders::find(all, key).ok_or(format!("no folder {key:?}"))?),
+            };
+            for l in ids {
+                folders::put_and_place(layers, all, l, target);
+            }
+        }
+        "move" => {
+            let id = which(all)?;
+            let to = match f.above {
+                None => layers.len(),
+                Some(above) => {
+                    let members = &all
+                        .iter()
+                        .find(|x| x.id == id)
+                        .map(|x| x.layers.clone())
+                        .unwrap_or_default();
+                    if members.contains(&above) {
+                        return Err(format!("layer {above} is in that folder"));
+                    }
+                    layers
+                        .iter()
+                        .position(|l| l.id == above)
+                        .ok_or(format!("no layer {above}"))?
+                        + 1
+                }
+            };
+            folders::move_folder(layers, all, id, to);
+        }
+        other => {
+            return Err(format!(
+                "action {other:?}: create, rename, show, hide, delete, put or move"
+            ));
+        }
+    }
+    folders::tidy(layers, all);
+    Ok(())
+}
+
+/// Puts a layer in the folder of that name (case aside), made if there is none; "" takes it out
+/// of its folder.
+fn put_in_named_folder(folders: &mut Vec<folders::Folder>, layer: u32, name: &str) {
+    let name = name.trim();
+    if name.is_empty() {
+        folders::put(folders, layer, None);
+        return;
+    }
+    let id = match folders.iter().find(|f| f.name.eq_ignore_ascii_case(name)) {
+        Some(f) => f.id,
+        None => {
+            let id = folders::next_id(folders);
+            folders.push(folders::Folder {
+                id,
+                name: name.to_owned(),
+                visible: true,
+                layers: Vec::new(),
+            });
+            id
+        }
+    };
+    folders::put(folders, layer, Some(id));
+}
+
 fn divider(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(17.0, 22.0), Sense::hover());
     ui.painter().vline(
@@ -2867,6 +3379,7 @@ impl eframe::App for EditorApp {
             let dir = self.doc.as_ref().map(|d| d.dir.clone());
             self.chat.open(dir.as_deref());
         }
+        self.chat.set_model(self.settings.claude_model.clone());
         self.chat.poll(&ctx);
         self.handle_commands(&ctx);
         self.livery_keys(&ctx);
@@ -2931,6 +3444,7 @@ impl eframe::App for EditorApp {
                 .show(ui, |ui| self.side_panel(ui));
         }
 
+        let has_doc = self.doc.is_some();
         let mut info_action = info_panel::InfoAction::None;
         let mut editor_action = layer_editor::EditorAction::None;
         if opened
@@ -2994,6 +3508,12 @@ impl eframe::App for EditorApp {
                             layers: project.layers(),
                             hover: self.viewer.hover,
                             selected: self.selected,
+                            materials: self
+                                .doc_materials
+                                .as_ref()
+                                .filter(|_| has_doc)
+                                .map(|(_, m)| m.as_slice()),
+                            editable: has_doc,
                         },
                     );
                 });
@@ -3001,6 +3521,7 @@ impl eframe::App for EditorApp {
         match info_action {
             info_panel::InfoAction::None => {}
             info_panel::InfoAction::Frame(bbox) => self.viewer.frame(bbox),
+            info_panel::InfoAction::RemoveCarbon(piece) => self.remove_carbon(piece),
         }
         self.handle_editor_action(editor_action);
         self.sync_edits(&ctx);
@@ -3071,13 +3592,32 @@ impl eframe::App for EditorApp {
         self.pin_popup(&ctx);
         // Changes are recorded for undo once over (no button down, no field being typed in).
         let idle = !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
+        // Layers deleted or moved: their folders follow.
         if let Some(doc) = &mut self.doc {
-            doc.edit.record(&doc.project.layers, idle);
-            if doc.project.layers != doc.saved_layers {
+            folders::tidy(&mut doc.project.layers, &mut doc.project.folders);
+        }
+        if let Some(now) = self.snapshot()
+            && let Some(doc) = &mut self.doc
+        {
+            doc.edit.record(&now, idle);
+            if doc.project.layers != doc.saved_layers || doc.project.folders != doc.saved_folders {
                 doc.dirty = true;
             }
         }
         self.sync_edits(&ctx);
+        // The materials view follows the livery: its layers and their materials, its base
+        // image, the template layers shown. Shown or not: hidden, it would come back stale.
+        if self.doc.is_some() && self.viewer.has_overlay(Overlay::Materials) {
+            let now = self.snapshot();
+            if self.materials_of != now {
+                self.viewer.drop_overlay(Overlay::Materials);
+            }
+        }
+        if idle {
+            self.refresh_doc_materials(false);
+        } else if self.materials_job.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        }
         // Delete removes the selected pin (not while typing).
         if self.editing_pin.is_none()
             && !ctx.egui_wants_keyboard_input()
@@ -3185,6 +3725,7 @@ mod tests {
             },
             library: Some(lib.clone()),
             sent: None,
+            claude_model: None,
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
@@ -3602,6 +4143,7 @@ mod tests {
             },
             library: Some(lib.clone()),
             sent: None,
+            claude_model: None,
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
@@ -3759,6 +4301,7 @@ mod tests {
                 },
                 material: None,
                 mirror: None,
+                material_only: false,
             },
             false,
         );
@@ -3772,7 +4315,7 @@ mod tests {
         // Dragged to the bottom of the stack: the logo goes under the band.
         let logo_id = layers(&h).last().unwrap().id;
         h.state_mut()
-            .handle_livery_action(&ctx, livery_panel::LiveryAction::Move(logo_id, 0));
+            .handle_livery_action(&ctx, livery_panel::LiveryAction::Move(logo_id, 0, None));
         h.run_steps(2);
         assert_eq!(layers(&h)[0].id, logo_id);
 
@@ -3848,7 +4391,7 @@ mod tests {
                 let p = &pixels[(dy as usize * *w as usize + dx as usize) * 4..][..4];
                 (p[3] > 0).then(|| [p[0], p[1], p[2]])
             }
-            edit::Raster::Fill { .. } => None,
+            edit::Raster::Fill { .. } | edit::Raster::Material(_) => None,
         })
     }
 
@@ -3888,6 +4431,7 @@ mod tests {
                 },
                 material: None,
                 mirror: None,
+                material_only: false,
             },
             false,
         );
@@ -3990,6 +4534,7 @@ mod tests {
             },
             material: None,
             mirror: None,
+            material_only: false,
         };
         h.state_mut().add_layer(layer.clone(), false);
         h.run_steps(3);
@@ -4045,14 +4590,136 @@ mod tests {
         let map = h.state().materials_map().unwrap();
         eprintln!("materials map in {:?}", t0.elapsed());
         assert_eq!(map[(y * 4096 + x) as usize], Material::Sticker as u8);
-        assert_eq!(h.state().materials_of.as_ref(), Some(&layers(&h)));
+        let shown_for = |h: &Harness<'static, EditorApp>| {
+            h.state().materials_of.as_ref().map(|s| s.layers.clone())
+        };
+        assert_eq!(shown_for(&h), Some(layers(&h)));
         h.state_mut().doc.as_mut().unwrap().project.layers[0]
             .set_region_material(Some(Material::Other));
         h.run_steps(3);
-        assert_eq!(h.state().materials_of.as_ref(), Some(&layers(&h)));
+        assert_eq!(shown_for(&h), Some(layers(&h)));
         let map = h.state().materials_map().unwrap();
         assert_eq!(map[(y * 4096 + x) as usize], Material::Other as u8);
         shot(&mut h, "materials_view");
+        // Changed while the view is hidden (Claude at work): shown again, it is up to date.
+        h.state_mut().viewer.shown.materials = false;
+        h.run_steps(2);
+        h.state_mut().doc.as_mut().unwrap().project.layers[0]
+            .set_region_material(Some(Material::Carbon));
+        h.run_steps(2);
+        h.state_mut().viewer.shown.materials = true;
+        h.run_steps(3);
+        assert_eq!(shown_for(&h), Some(layers(&h)));
+        // Claude's renders and probes see the same map once it is made.
+        let t0 = std::time::Instant::now();
+        loop {
+            h.run_steps(1);
+            let shared = h.state().shared.read().unwrap();
+            let m = shared
+                .project
+                .as_ref()
+                .and_then(|p| p.livery_materials.clone());
+            if m.is_some_and(|m| m[(y * 4096 + x) as usize] == Material::Carbon as u8) {
+                break;
+            }
+            drop(shared);
+            assert!(t0.elapsed().as_secs() < 20, "the shared map never followed");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn claude_manages_folders() {
+        let layer = |id: u32| EditLayer {
+            id,
+            name: format!("l{id}"),
+            visible: true,
+            opacity: 1.0,
+            kind: Kind::Fill {
+                color: [0, 0, 0],
+                piece: Some(1),
+                area: None,
+            },
+            material: None,
+            mirror: None,
+            material_only: false,
+        };
+        let mut layers: Vec<EditLayer> = (1..=5).map(layer).collect();
+        let mut all = Vec::new();
+        let ask = |json: serde_json::Value,
+                   layers: &mut Vec<EditLayer>,
+                   all: &mut Vec<folders::Folder>| {
+            let f: lmueditor_mcp::FolderArgs = serde_json::from_value(json).unwrap();
+            folder_command(&f, layers, all)
+        };
+        let ids = |layers: &[EditLayer]| layers.iter().map(|l| l.id).collect::<Vec<_>>();
+        // Created with two layers: they gather where the topmost is.
+        ask(
+            serde_json::json!({"action": "create", "name": "Sponsors", "layers": [1, 4]}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert_eq!(all[0].layers, [1, 4]);
+        assert_eq!(ids(&layers), [2, 3, 1, 4, 5]);
+        ask(
+            serde_json::json!({"action": "put", "folder": "sponsors", "layers": [2]}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert_eq!(ids(&layers), [3, 1, 4, 2, 5]);
+        ask(
+            serde_json::json!({"action": "rename", "folder": "Sponsors", "name": "Partenaires"}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        ask(
+            serde_json::json!({"action": "hide", "folder": "Partenaires"}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert!(!all[0].visible);
+        // Moved to the bottom, above nothing: then to the top.
+        ask(
+            serde_json::json!({"action": "move", "folder": "Partenaires", "above": 3}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert_eq!(ids(&layers), [3, 1, 4, 2, 5]);
+        ask(
+            serde_json::json!({"action": "move", "folder": "Partenaires"}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert_eq!(ids(&layers), [3, 5, 1, 4, 2]);
+        // Out of it, then the folder deleted with what is left in it.
+        ask(
+            serde_json::json!({"action": "put", "folder": "", "layers": [1]}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        ask(
+            serde_json::json!({"action": "delete", "folder": "Partenaires", "with_layers": true}),
+            &mut layers,
+            &mut all,
+        )
+        .unwrap();
+        assert!(all.is_empty());
+        assert_eq!(ids(&layers), [3, 5, 1]);
+        // What cannot be done is said.
+        for bad in [
+            serde_json::json!({"action": "rename", "folder": "Nope", "name": "x"}),
+            serde_json::json!({"action": "create", "name": "X", "layers": [42]}),
+            serde_json::json!({"action": "explode"}),
+        ] {
+            assert!(ask(bad, &mut layers, &mut all).is_err());
+        }
     }
 }

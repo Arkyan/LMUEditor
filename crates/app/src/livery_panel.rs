@@ -1,10 +1,11 @@
 //! "Livrée" tab: the base image and the livery's layers (top first, dragged to reorder),
 //! with the menu that adds a fill, a zone, a band, an image or a text.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Align2, Rect, RichText, Sense, Vec2};
 use lmueditor_core::edit::{EditLayer, Kind};
+use lmueditor_core::folders::{self, Folder};
 
 use crate::{texts, theme, widgets};
 
@@ -25,10 +26,24 @@ pub enum LiveryAction {
     ToggleVisible(u32),
     AddFill,
     AddZone(ZoneKind),
+    /// An invisible zone that turns the template's carbon under it into paint.
+    AddEraser,
     AddImage,
     AddText,
-    /// Layer dragged to this place (index in the bottom-to-top list).
-    Move(u32, usize),
+    /// Layer dragged to this place (index in the bottom-to-top list), into this folder (or out
+    /// of any).
+    Move(u32, usize, Option<u32>),
+    /// A new folder (this layer goes in it).
+    NewFolder(Option<u32>),
+    /// Show or hide a folder's layers.
+    ToggleFolder(u32),
+    RenameFolder(u32, String),
+    /// Delete a folder: its layers too (`true`), or they stay out of any folder.
+    DeleteFolder(u32, bool),
+    /// A folder's layers dragged, together, to this place (index in the bottom-to-top list).
+    MoveFolder(u32, usize),
+    /// A layer put in a folder (`None`: out of its folder).
+    PutInFolder(u32, Option<u32>),
     ImportBase,
     RemoveBase,
     /// Cut the base image into fills and image layers.
@@ -48,6 +63,13 @@ pub fn kind_icon(kind: &Kind) -> char {
 /// A layer being dragged in the list.
 #[derive(Clone, Copy)]
 struct Dragged(u32);
+
+/// A folder being dragged in the list.
+#[derive(Clone, Copy)]
+struct DraggedFolder(u32);
+
+/// Indent of the layers of a folder.
+const INDENT: f32 = 18.0;
 
 fn menu_item(ui: &mut egui::Ui, icon: char, label: &str, hint: &str) -> bool {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(236.0, 30.0), Sense::click());
@@ -73,9 +95,13 @@ fn menu_item(ui: &mut egui::Ui, icon: char, label: &str, hint: &str) -> bool {
     resp.on_hover_text(hint).clicked()
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn ui(
     ui: &mut egui::Ui,
     layers: &[EditLayer],
+    folders: &[Folder],
+    closed: &mut HashSet<u32>,
+    renaming: &mut Option<(u32, String)>,
     selected: Option<u32>,
     errors: &HashMap<u32, String>,
     base: Option<&str>,
@@ -149,10 +175,18 @@ pub fn ui(
     widgets::separator(ui);
     ui.add_space(10.0);
     widgets::section(ui, texts::LIVERY_LAYERS);
-    let add = widgets::button(ui, Some(theme::icon::PLUS), texts::ADD_LAYER, true);
+    let add = ui
+        .horizontal(|ui| {
+            let add = widgets::button(ui, Some(theme::icon::PLUS), texts::ADD_LAYER, true);
+            if widgets::icon_button(ui, theme::icon::NEW_FOLDER, texts::NEW_FOLDER_HINT).clicked() {
+                action = LiveryAction::NewFolder(selected);
+            }
+            add
+        })
+        .inner;
     egui::Popup::menu(&add).show(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        let items: [(char, &str, &str, LiveryAction); 6] = [
+        let items: [(char, &str, &str, LiveryAction); 7] = [
             (
                 theme::icon::FILL,
                 texts::ADD_FILL,
@@ -178,6 +212,12 @@ pub fn ui(
                 LiveryAction::AddZone(ZoneKind::Band),
             ),
             (
+                theme::icon::ERASER,
+                texts::ADD_ERASER,
+                texts::ADD_ERASER_HINT,
+                LiveryAction::AddEraser,
+            ),
+            (
                 theme::icon::IMAGE,
                 texts::ADD_IMAGE,
                 texts::ADD_IMAGE_HINT,
@@ -199,7 +239,7 @@ pub fn ui(
     });
     ui.add_space(8.0);
 
-    if layers.is_empty() {
+    if layers.is_empty() && folders.is_empty() {
         ui.add_space(16.0);
         ui.vertical_centered(|ui| {
             ui.label(
@@ -214,8 +254,36 @@ pub fn ui(
         .auto_shrink([false, false])
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing.y = 1.0;
+            let list = List {
+                layers,
+                folders,
+                selected,
+                errors,
+            };
+            // Empty folders first, then the list top first, a folder where its top layer is.
+            for f in folders.iter().filter(|f| f.layers.is_empty()) {
+                if let Some(a) = list.folder(ui, f, closed, renaming) {
+                    action = a;
+                }
+            }
+            let mut drawn = HashSet::new();
             for (i, l) in layers.iter().enumerate().rev() {
-                if let Some(a) = row(ui, l, i, selected == Some(l.id), errors.get(&l.id)) {
+                let a = match folders::folder_of(folders, l.id) {
+                    None => list.row(ui, l, i, None),
+                    Some(f) if drawn.insert(f.id) => {
+                        let mut a = list.folder(ui, f, closed, renaming);
+                        if !closed.contains(&f.id) {
+                            for (j, m) in layers.iter().enumerate().rev() {
+                                if f.layers.contains(&m.id) {
+                                    a = list.row(ui, m, j, Some(f.id)).or(a);
+                                }
+                            }
+                        }
+                        a
+                    }
+                    Some(_) => None,
+                };
+                if let Some(a) = a {
                     action = a;
                 }
             }
@@ -223,17 +291,259 @@ pub fn ui(
     action
 }
 
+/// What the rows of the list are drawn from.
+struct List<'a> {
+    layers: &'a [EditLayer],
+    folders: &'a [Folder],
+    selected: Option<u32>,
+    errors: &'a HashMap<u32, String>,
+}
+
+impl List<'_> {
+    /// Index (bottom to top) just above a folder's layers, and the one of its bottom layer.
+    fn span(&self, f: &Folder) -> Option<(usize, usize)> {
+        let at: Vec<usize> = (0..self.layers.len())
+            .filter(|&i| f.layers.contains(&self.layers[i].id))
+            .collect();
+        Some((*at.last()? + 1, *at.first()?))
+    }
+
+    /// A layer's row: `folder` is the folder it is shown in.
+    fn row(
+        &self,
+        ui: &mut egui::Ui,
+        l: &EditLayer,
+        index: usize,
+        folder: Option<u32>,
+    ) -> Option<LiveryAction> {
+        row(
+            ui,
+            l,
+            index,
+            folder,
+            self.selected == Some(l.id),
+            self.errors.get(&l.id),
+            self.folders,
+        )
+    }
+
+    /// A folder's header: its eye, opened or closed, its name (typed in when renamed), how many
+    /// layers it holds. A layer dropped on it goes in it; a folder, just above it.
+    fn folder(
+        &self,
+        ui: &mut egui::Ui,
+        f: &Folder,
+        closed: &mut HashSet<u32>,
+        renaming: &mut Option<(u32, String)>,
+    ) -> Option<LiveryAction> {
+        let mut action = None;
+        let (rect, resp) = ui.allocate_exact_size(
+            Vec2::new(ui.available_width(), ROW_H),
+            Sense::click_and_drag(),
+        );
+        if resp.drag_started() {
+            resp.dnd_set_drag_payload(DraggedFolder(f.id));
+        }
+        let painter = ui.painter_at(rect);
+        widgets::row_background(&painter, rect, false, resp.hovered());
+        if let Some(d) = resp.dnd_hover_payload::<Dragged>()
+            && !f.layers.contains(&d.0)
+        {
+            painter.rect_stroke(
+                rect.shrink(1.0),
+                theme::RADIUS,
+                egui::Stroke::new(1.5, theme::ACCENT),
+                egui::StrokeKind::Inside,
+            );
+        }
+        if let Some(d) = resp.dnd_release_payload::<Dragged>() {
+            action = Some(LiveryAction::PutInFolder(d.0, Some(f.id)));
+        }
+        if let Some(d) = resp.dnd_hover_payload::<DraggedFolder>()
+            && d.0 != f.id
+        {
+            painter.hline(
+                rect.x_range(),
+                rect.top(),
+                egui::Stroke::new(2.0, theme::ACCENT),
+            );
+        }
+        if let Some(d) = resp.dnd_release_payload::<DraggedFolder>()
+            && d.0 != f.id
+            && let Some((above, _)) = self.span(f)
+        {
+            action = Some(LiveryAction::MoveFolder(d.0, above));
+        }
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &f.name));
+
+        // Eye.
+        let eye_rect = Rect::from_center_size(
+            egui::pos2(rect.left() + 16.0, rect.center().y),
+            Vec2::splat(26.0),
+        );
+        let eye = ui.interact(eye_rect, resp.id.with("eye"), Sense::click());
+        eye.widget_info(|| {
+            egui::WidgetInfo::selected(
+                egui::Role::Button,
+                true,
+                f.visible,
+                texts::layer_eye(&f.name),
+            )
+        });
+        painter.text(
+            eye_rect.center(),
+            Align2::CENTER_CENTER,
+            if f.visible {
+                theme::icon::EYE
+            } else {
+                theme::icon::EYE_OFF
+            },
+            theme::icons(14.0),
+            if eye.hovered() {
+                theme::TEXT
+            } else if f.visible {
+                theme::TEXT_WEAK
+            } else {
+                theme::TEXT_FAINT
+            },
+        );
+        if eye.clicked() {
+            action = Some(LiveryAction::ToggleFolder(f.id));
+        }
+        // Opened or closed.
+        let open = !closed.contains(&f.id);
+        let chevron = Rect::from_center_size(
+            egui::pos2(rect.left() + 38.0, rect.center().y),
+            Vec2::splat(20.0),
+        );
+        let toggle = ui.interact(chevron, resp.id.with("open"), Sense::click());
+        toggle.widget_info(|| {
+            egui::WidgetInfo::selected(egui::Role::Button, true, open, texts::folder_open(&f.name))
+        });
+        painter.text(
+            chevron.center(),
+            Align2::CENTER_CENTER,
+            if open {
+                theme::icon::CHEVRON_DOWN
+            } else {
+                theme::icon::CHEVRON_RIGHT
+            },
+            theme::icons(10.0),
+            theme::TEXT_WEAK,
+        );
+        if toggle.clicked() || (resp.clicked() && renaming.is_none()) {
+            if open {
+                closed.insert(f.id);
+            } else {
+                closed.remove(&f.id);
+            }
+        }
+        painter.text(
+            egui::pos2(rect.left() + 58.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            if open {
+                theme::icon::FOLDER_OPEN
+            } else {
+                theme::icon::FOLDER
+            },
+            theme::icons(14.0),
+            theme::PIN,
+        );
+        let fg = if f.visible {
+            theme::TEXT
+        } else {
+            theme::TEXT_FAINT
+        };
+        let name_rect = Rect::from_min_max(
+            egui::pos2(rect.left() + 72.0, rect.top() + 4.0),
+            egui::pos2(rect.right() - 34.0, rect.bottom() - 4.0),
+        );
+        match renaming {
+            Some((id, text)) if *id == f.id => {
+                let edit = ui.put(
+                    name_rect,
+                    egui::TextEdit::singleline(text)
+                        .font(theme::semibold(13.0))
+                        .hint_text(texts::FOLDER_NAME)
+                        .margin(egui::Margin::symmetric(4, 2)),
+                );
+                edit.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::TextInput, true, texts::FOLDER_NAME)
+                });
+                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    *renaming = None;
+                } else if edit.lost_focus() {
+                    action = Some(LiveryAction::RenameFolder(f.id, text.trim().to_owned()));
+                    *renaming = None;
+                } else if !edit.has_focus() {
+                    edit.request_focus();
+                }
+            }
+            _ => {
+                let name = widgets::elided(
+                    &painter,
+                    &f.name,
+                    theme::semibold(13.0),
+                    fg,
+                    name_rect.width(),
+                );
+                painter.galley(
+                    egui::pos2(
+                        name_rect.left(),
+                        rect.center().y - name.size().y / 2.0 - 0.5,
+                    ),
+                    name,
+                    fg,
+                );
+                if resp.double_clicked() {
+                    *renaming = Some((f.id, f.name.clone()));
+                }
+            }
+        }
+        painter.text(
+            egui::pos2(rect.right() - 12.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            f.layers.len().to_string(),
+            theme::body(11.5),
+            theme::TEXT_FAINT,
+        );
+        resp.context_menu(|ui| {
+            if ui.button(texts::RENAME).clicked() {
+                *renaming = Some((f.id, f.name.clone()));
+                ui.close();
+            }
+            if ui.button(texts::DELETE_FOLDER).clicked() {
+                action = Some(LiveryAction::DeleteFolder(f.id, false));
+                ui.close();
+            }
+            if !f.layers.is_empty() && ui.button(texts::DELETE_FOLDER_AND_LAYERS).clicked() {
+                action = Some(LiveryAction::DeleteFolder(f.id, true));
+                ui.close();
+            }
+        });
+        action
+    }
+}
+
 fn row(
     ui: &mut egui::Ui,
     l: &EditLayer,
     index: usize,
+    folder: Option<u32>,
     selected: bool,
     error: Option<&String>,
+    folders: &[Folder],
 ) -> Option<LiveryAction> {
-    let (rect, resp) = ui.allocate_exact_size(
+    let (full, resp) = ui.allocate_exact_size(
         Vec2::new(ui.available_width(), ROW_H),
         Sense::click_and_drag(),
     );
+    // The layers of a folder are shown under it, set in.
+    let rect = if folder.is_some() {
+        Rect::from_min_max(egui::pos2(full.left() + INDENT, full.top()), full.max)
+    } else {
+        full
+    };
     // Drag to reorder: the row is dropped above or below this one (the list is top first).
     if resp.drag_started() {
         resp.dnd_set_drag_payload(Dragged(l.id));
@@ -254,12 +564,53 @@ fn row(
     if let Some(d) = resp.dnd_release_payload::<Dragged>()
         && d.0 != l.id
     {
-        // Above this row = higher in the stack.
+        // Above this row = higher in the stack; in the folder this row is in.
         dropped = Some(LiveryAction::Move(
+            d.0,
+            if drop_above { index + 1 } else { index },
+            folder,
+        ));
+    }
+    // A folder dropped on a layer outside folders: there, as a block.
+    if folder.is_none() && resp.dnd_hover_payload::<DraggedFolder>().is_some() {
+        let y = if drop_above {
+            rect.top()
+        } else {
+            rect.bottom()
+        };
+        ui.painter()
+            .hline(rect.x_range(), y, egui::Stroke::new(2.0, theme::ACCENT));
+    }
+    if folder.is_none()
+        && let Some(d) = resp.dnd_release_payload::<DraggedFolder>()
+    {
+        dropped = Some(LiveryAction::MoveFolder(
             d.0,
             if drop_above { index + 1 } else { index },
         ));
     }
+    // Right click: which folder it is in.
+    resp.context_menu(|ui| {
+        ui.label(
+            RichText::new(texts::MOVE_TO_FOLDER)
+                .size(12.0)
+                .color(theme::TEXT_FAINT),
+        );
+        for f in folders {
+            if ui.selectable_label(folder == Some(f.id), &f.name).clicked() {
+                dropped = Some(LiveryAction::PutInFolder(l.id, Some(f.id)));
+                ui.close();
+            }
+        }
+        if folder.is_some() && ui.button(texts::OUT_OF_FOLDER).clicked() {
+            dropped = Some(LiveryAction::PutInFolder(l.id, None));
+            ui.close();
+        }
+        if ui.button(texts::NEW_FOLDER).clicked() {
+            dropped = Some(LiveryAction::NewFolder(Some(l.id)));
+            ui.close();
+        }
+    });
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, selected, &l.name));
     let painter = ui.painter_at(rect);
     widgets::row_background(&painter, rect, selected, resp.hovered());
@@ -295,7 +646,11 @@ fn row(
             theme::TEXT_FAINT
         },
     );
-    let fg = if l.visible {
+    // A layer of a hidden folder is not drawn either: shown faint like its folder.
+    let folder_hidden = folder
+        .and_then(|id| folders.iter().find(|f| f.id == id))
+        .is_some_and(|f| !f.visible);
+    let fg = if l.visible && !folder_hidden {
         theme::TEXT
     } else {
         theme::TEXT_FAINT
@@ -303,6 +658,16 @@ fn row(
     // Kind, with the fill's colour as a swatch.
     let icon_c = egui::pos2(rect.left() + 44.0, rect.center().y);
     match &l.kind {
+        // Its material only: no colour of its own.
+        _ if l.material_only => {
+            painter.text(
+                icon_c,
+                Align2::CENTER_CENTER,
+                theme::icon::ERASER,
+                theme::icons(14.0),
+                theme::TEXT_WEAK,
+            );
+        }
         Kind::Fill { color, .. } | Kind::Zone { color, .. } => {
             let sw = Rect::from_center_size(icon_c, Vec2::splat(14.0));
             // A zone's swatch takes its shape; a fill's is a rounded square.
@@ -369,5 +734,163 @@ fn row(
         Some(LiveryAction::Select(l.id))
     } else {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    fn layer(id: u32, name: &str) -> EditLayer {
+        EditLayer {
+            id,
+            name: name.into(),
+            visible: true,
+            opacity: 1.0,
+            kind: Kind::Fill {
+                color: [200, 0, 0],
+                piece: Some(1),
+                area: None,
+            },
+            material: None,
+            mirror: None,
+            material_only: false,
+        }
+    }
+
+    struct Panel {
+        layers: Vec<EditLayer>,
+        folders: Vec<Folder>,
+        closed: HashSet<u32>,
+        renaming: Option<(u32, String)>,
+        actions: Vec<String>,
+    }
+
+    fn harness() -> Harness<'static, Panel> {
+        let mut builder = Harness::builder()
+            .with_size(egui::vec2(300.0, 520.0))
+            .allow_missing_glyphs()
+            .with_context_setup(theme::apply);
+        if std::env::var_os("LMUEDITOR_UI_SHOTS").is_some() {
+            builder = builder.wgpu();
+        }
+        builder.build_ui_state(
+            |ui, p: &mut Panel| {
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .inner_margin(10)
+                    .show(ui, |ui| {
+                        let a = super::ui(
+                            ui,
+                            &p.layers,
+                            &p.folders,
+                            &mut p.closed,
+                            &mut p.renaming,
+                            None,
+                            &HashMap::new(),
+                            None,
+                            None,
+                            false,
+                        );
+                        let text = match a {
+                            LiveryAction::None => return,
+                            LiveryAction::ToggleFolder(id) => format!("toggle {id}"),
+                            LiveryAction::RenameFolder(id, n) => format!("rename {id} {n}"),
+                            LiveryAction::NewFolder(l) => format!("new {l:?}"),
+                            LiveryAction::Select(id) => format!("select {id}"),
+                            _ => "other".into(),
+                        };
+                        p.actions.push(text);
+                    });
+            },
+            Panel {
+                // Bottom to top: base, door, sponsor A, sponsor B.
+                layers: vec![
+                    layer(1, "Base"),
+                    layer(2, "Portière"),
+                    layer(3, "Sponsor A"),
+                    layer(4, "Sponsor B"),
+                ],
+                folders: vec![
+                    Folder {
+                        id: 1,
+                        name: "Sponsors".into(),
+                        visible: true,
+                        layers: vec![3, 4],
+                    },
+                    Folder {
+                        id: 2,
+                        name: "Vide".into(),
+                        visible: true,
+                        layers: Vec::new(),
+                    },
+                ],
+                closed: HashSet::new(),
+                renaming: None,
+                actions: Vec::new(),
+            },
+        )
+    }
+
+    fn button<'a>(h: &'a Harness<'static, Panel>, label: &'a str) -> egui_kittest::Node<'a> {
+        h.get_by_role_and_label(egui::Role::Button, label)
+    }
+
+    #[test]
+    fn folders_show_open_close_hide_and_rename() {
+        let mut h = harness();
+        h.run();
+        if let Some(dir) = std::env::var_os("LMUEDITOR_UI_SHOTS") {
+            h.state_mut().folders[0].visible = false;
+            h.state_mut().closed.insert(2);
+            h.run();
+            let image = h.render().expect("a rendered frame");
+            image
+                .save(std::path::Path::new(&dir).join("livery_folders.png"))
+                .unwrap();
+            h.state_mut().folders[0].visible = true;
+            h.state_mut().closed.clear();
+            h.run();
+        }
+        // Every row is there: the folders, their layers, the others.
+        for name in [
+            "Sponsors",
+            "Vide",
+            "Sponsor A",
+            "Sponsor B",
+            "Portière",
+            "Base",
+        ] {
+            button(&h, name);
+        }
+        // Closed: its layers are not listed.
+        button(&h, &texts::folder_open("Sponsors")).click();
+        h.run();
+        assert!(h.state().closed.contains(&1));
+        assert!(
+            h.query_by_role_and_label(egui::Role::Button, "Sponsor A")
+                .is_none()
+        );
+        button(&h, &texts::folder_open("Sponsors")).click();
+        h.run();
+        button(&h, "Sponsor A");
+        // Its eye hides it.
+        button(&h, &texts::layer_eye("Sponsors")).click();
+        h.run();
+        assert_eq!(h.state().actions, ["toggle 1"]);
+        // The new folder button takes the selected layer (none here).
+        button(&h, texts::NEW_FOLDER_HINT).click();
+        h.run();
+        assert_eq!(h.state().actions.last().unwrap(), "new None");
+        // Renamed in place: the name typed is given on Enter.
+        h.state_mut().renaming = Some((2, String::new()));
+        h.run();
+        h.event(egui::Event::Text("Numéros".into()));
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().actions.last().unwrap(), "rename 2 Numéros");
+        assert!(h.state().renaming.is_none());
     }
 }

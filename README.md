@@ -38,10 +38,16 @@ duplique, ouvre son dossier ou l'envoie à la corbeille. « Templates » ouvre u
 « Importer du jeu » (accueil) liste les livrées du dossier `UserData\Liveries` du jeu et de ses
 sous-dossiers (la livrée active `customskin.tga`, celles rangées dans `ancienne_livree\`, tout
 TGA ou PNG qui s'y trouve), avec leur date et la présence de leur carte des matières. On en
-choisit une, on lui donne un nom et sa voiture (le fichier ne dit pas pour quelle voiture il
-est fait), et elle devient une livrée de la bibliothèque : l'image et sa carte des matières sont
+choisit une, on lui donne un nom et sa voiture, et elle devient une livrée de la bibliothèque : l'image et sa carte des matières sont
 copiées dans `sources\base.tga` et `sources\base_region.tga`, les fichiers du jeu ne sont pas
 touchés. Case cochée, elle est aussitôt découpée en calques (ci-dessous).
+
+Le fichier ne dit pas pour quelle voiture il est fait : LMUEditor la reconnaît d'après l'image
+et la présélectionne (à vérifier). Une livrée n'est peinte que sur les pièces de sa voiture, le
+reste est noir : cette répartition, réduite à une grille de 64 × 64, est comparée à celle des
+pièces de chaque template (gardée dans le cache dès qu'un template a été ouvert une fois), ou
+à défaut à la miniature que Photoshop garde dans le PSD. Si deux voitures différentes se
+ressemblent trop, ou si l'image est peinte partout, rien n'est présélectionné.
 
 **Découper en calques** (onglet « Livrée », sous l'image de base) refait l'image de base en
 calques modifiables :
@@ -54,6 +60,11 @@ calques modifiables :
   de l'autre restent ensemble (les lettres d'un mot) ; une pièce sans couleur dominante
   (dégradé, photo, camouflage) est gardée entière en une image ; les points isolés de moins de
   4 px sont laissés à la couleur de la pièce ;
+- une bande, un rectangle ou un disque d'une seule couleur devient une **zone** (rectangulaire
+  ou ronde) à étirer et recolorer, pas une image ; sans carte des matières, c'est de la
+  peinture ;
+- un élément présent des deux côtés de la voiture (le même logo sur les deux portières) devient
+  un seul calque avec sa **copie en miroir** : la modifier change les deux côtés ;
 - ce que le template dessine par-dessus (ses stickers affichés, à partir d'environ 10 %
   d'opacité) n'est pas repris : le template le redessine ;
 - avec une carte des matières, chaque aplat et chaque élément reprend sa matière (sticker,
@@ -61,8 +72,8 @@ calques modifiables :
 
 Les calques se placent sous ceux qui existaient déjà, puis l'image de base est retirée (le
 fichier reste dans `sources`) : les calques seuls redonnent la même texture, au pixel près hors
-des points isolés (le message de fin indique la part redonnée à l'identique). `Ctrl+Z` retire
-les calques ajoutés.
+des points isolés (le message de fin indique la part redonnée à l'identique). Un seul `Ctrl+Z`
+annule le découpage : les calques ajoutés repartent et l'image de base revient.
 
 ### Éditer une livrée
 
@@ -99,13 +110,33 @@ l'autre flanc, identique sur une pièce qui fait le tour de la voiture ou qui es
 pare-chocs, capot, toit), comme les logos du côté droit de la livrée BMW du skill. « Sens »
 force l'un ou l'autre ; « Séparer la copie » en fait un calque à part, à retoucher à la main.
 
+**Retirer le carbone du template** : sur la pièce sélectionnée, « Retirer le carbone »
+(inspecteur, sous ses matières) fait de tout son carbone de la peinture ; pour un bout de pièce,
+« Ajouter un calque › Gomme à carbone » pose une zone invisible, à placer, étirer et tourner comme
+une zone, sous laquelle le carbone devient peinture. Ce sont des calques « matière seule » (case
+de l'inspecteur, pour un aplat ou une zone) : ils ne dessinent rien sur la texture, ils ne
+changent que la carte des matières, à l'export comme dans la vue « Matières » (qui ne montre les
+matières que sur les pièces). Ils s'annulent avec `Ctrl+Z`, et Claude en pose avec
+`material_only`.
+
+**Dossiers** : le bouton à côté de « Ajouter un calque » crée un dossier (le calque sélectionné y
+va) et le nomme aussitôt ; un double-clic le renomme. Un calque glissé sur un dossier y entre,
+glissé entre les calques d'un dossier il en fait partie, glissé ailleurs il en sort ; le clic
+droit sur un calque le range dans un dossier. Un dossier se replie (chevron), se masque (son œil
+masque ses calques, à l'écran comme à l'export), se glisse avec tous ses calques, et se supprime
+par clic droit, avec ou sans ses calques. Un découpage range ses calques dans « Aplats »,
+« Zones » et « Logos et motifs ». Claude crée, renomme, masque, déplace et supprime des dossiers
+et y range des calques avec l'outil `folder` (ou le champ `folder` de `add_layer` et
+`update_layer`). Tout s'annule avec `Ctrl+Z`.
+
 Le calque sélectionné se déplace, se redimensionne (coins) et tourne (poignée du haut, `Maj` par
 pas de 15°) sur la texture ; ses réglages sont dans l'inspecteur à droite, avec les couleurs
 déjà utilisées dans la livrée en un clic. Chaque calque peut écrire une **matière** dans la
 carte des matières : peinture (qui repasse une pièce carbone du template en peinture), carbone,
 autre (chrome, mat…) ou sticker. Les stickers du template restent par-dessus, comme dans le jeu.
 Dans la liste, un calque se glisse pour changer d'ordre. `Ctrl+Z` / `Ctrl+Y` annulent et
-rétablissent, `Suppr` supprime le calque, `Ctrl+D` le duplique, les flèches le déplacent,
+rétablissent les calques, l'image de base et les calques du template affichés ou masqués (chaque
+changement fait par Claude est une étape à lui, même pendant qu'on tape dans le chat), `Suppr` supprime le calque, `Ctrl+D` le duplique, les flèches le déplacent,
 `Ctrl+C` / `Ctrl+V` le copient vers une autre livrée (son image suit).
 
 « Exporter » écrit `customskin.tga` et `customskin_region.tga` dans le dossier de la livrée
@@ -155,6 +186,11 @@ chemin. Claude Code y est lancé sans terminal ni accès aux fichiers, avec les 
 l'éditeur (le serveur HTTP `http://127.0.0.1:47821/mcp`, sans rien installer), depuis
 `%LOCALAPPDATA%\LMUEditor\claude`.
 
+Le trombone (ou une image glissée sur l'onglet) joint une image au message : Claude la voit, et
+peut la poser sur la livrée comme logo. Les rendus de la texture que Claude regarde pour vérifier
+son travail s'affichent dans la discussion, sous l'outil qui les a faits. Le menu à côté choisit
+le modèle (Opus, Sonnet, Haiku, ou celui de Claude Code par défaut) ; le choix est gardé.
+
 Une discussion par livrée : elle est gardée dans son dossier (`discussion.json`) et reprise à la
 réouverture, Claude se souvenant de la conversation. Le bouton `+` du champ de saisie en démarre
 une nouvelle. Quand le panneau est trop étroit pour les quatre noms d'onglets, seul l'onglet
@@ -198,7 +234,7 @@ y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
 `add_layer` (aplat, partie de pièce, zone, bande, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Calques » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée, et ne s'annule pas avec `Ctrl+Z`), `export` (avec
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Calques » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.

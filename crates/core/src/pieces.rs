@@ -149,11 +149,21 @@ impl Pieces {
 
     /// Loads the pieces from the template's cache, computing and caching them the first time.
     pub fn load(cache: &LayerCache, size: u32) -> Result<Self, PsdError> {
-        if let Some(p) = Self::read_cached(&cache.dir, size) {
-            return Ok(p);
+        let p = match Self::read_cached(&cache.dir, size) {
+            Some(p) => p,
+            None => {
+                let p = Self::compute(cache, size)?;
+                p.write_cache(&cache.dir)?;
+                p
+            }
+        };
+        // The car's layout, to recognise its liveries (written once, also for older caches).
+        if !cache.dir.join(crate::guess::SILHOUETTE_FILE).is_file() {
+            let s = crate::guess::from_labels(&p.labels, p.size);
+            if let Err(e) = crate::guess::write_silhouette(&cache.dir, &s) {
+                tracing::warn!(error = %e, "silhouette not written");
+            }
         }
-        let p = Self::compute(cache, size)?;
-        p.write_cache(&cache.dir)?;
         Ok(p)
     }
 
@@ -241,6 +251,7 @@ impl Pieces {
         let (json, bin) = Self::paths(dir);
         let _ = std::fs::remove_file(json);
         let _ = std::fs::remove_file(bin);
+        let _ = std::fs::remove_file(dir.join(crate::guess::SILHOUETTE_FILE));
     }
 }
 

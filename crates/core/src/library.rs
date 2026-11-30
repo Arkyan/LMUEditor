@@ -76,6 +76,9 @@ pub struct LiveryProject {
     /// The livery's own layers, bottom to top.
     #[serde(default)]
     pub layers: Vec<EditLayer>,
+    /// Folders the layers are put in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub folders: Vec<crate::folders::Folder>,
     #[serde(default)]
     pub pins: Vec<Pin>,
     /// RFC 3339 with the local offset.
@@ -311,6 +314,7 @@ pub fn create(root: &Path, name: &str, template: &Path) -> Result<Entry, Library
         shown_layers: Vec::new(),
         hidden_layers: Vec::new(),
         layers: Vec::new(),
+        folders: Vec::new(),
         pins: Vec::new(),
         created: now.clone(),
         modified: now,

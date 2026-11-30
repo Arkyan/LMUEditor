@@ -12,9 +12,12 @@ use std::path::Path;
 
 use rayon::prelude::*;
 
-use crate::edit::{Clip, EditLayer, Kind, Placement};
+use crate::edit::{
+    Assets, Clip, EditLayer, Kind, MirrorCopy, Placement, Raster, Turn, ZoneShape, rasterize,
+};
 use crate::library::{LibraryError, SOURCES_DIR};
 use crate::pieces::{Material, Pieces};
+use crate::profile::Profile;
 use crate::psd::RgbaImage;
 
 /// Largest channel difference for a texel to count as its piece's colour.
@@ -31,6 +34,15 @@ pub const TEMPLATE_ALPHA: u8 = 24;
 /// Below this share of its texels in one colour, a piece (a gradient, a photo, a camouflage)
 /// is kept whole as one image.
 const PLAIN_SHARE: f32 = 0.4;
+/// Share of an element's box (inside its piece) it must fill to be a plain rectangle or ellipse.
+const SHAPE_FILL: f32 = 0.97;
+/// Smallest side of a plain shape kept as a zone: a smaller one stays an image.
+const SHAPE_MIN: u32 = 6;
+/// Share of their texels two elements must have alike to be one and its mirror copy.
+const MIRROR_MATCH: f32 = 0.9;
+/// How far (texels) a copy may land from the element it replaces.
+const MIRROR_SLACK: i32 = 2;
+
 /// Folder of the livery's `sources` where the cut-out elements go.
 pub const ELEMENTS_DIR: &str = "elements";
 
@@ -60,6 +72,17 @@ pub struct Element {
     pub sticker: bool,
     /// Material it sets in the region map, when it is neither sticker nor the template's.
     pub material: Option<Material>,
+    /// A plain rectangle or ellipse of one colour (a stripe, a disc): a zone, not an image.
+    pub shape: Option<PlainShape>,
+}
+
+/// An element that is one colour filling a rectangle or an ellipse (cut by its piece).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlainShape {
+    pub shape: ZoneShape,
+    pub color: [u8; 3],
+    /// Its box, without the antialiased ring: (x0, y0, x1, y1), x1 and y1 excluded.
+    pub bbox: [u32; 4],
 }
 
 /// What the livery is made of.
@@ -84,6 +107,8 @@ pub enum Naming {
     /// The piece and the element's number in it (from 1).
     Element(u16, usize),
     WholePiece(u16),
+    /// A plain rectangle or ellipse: the piece and its number in it (from 1).
+    Zone(u16, usize),
 }
 
 fn differs(a: &[u8], b: &[u8], tolerance: u8) -> bool {
@@ -405,11 +430,15 @@ pub fn analyse(
                 img.put_pixel(x - x0, y - y0, image::Rgba([r, g, b, 255]));
             }
             let whole_piece = !plain[id as usize];
+            let shape = (!whole_piece)
+                .then(|| plain_shape(&texels, &marks, id, pieces, excluded, &px))
+                .flatten();
             let (sticker, material) = match argmax(&mats) {
                 Some(Material::Sticker) => (true, None),
                 Some(m) => (false, (Some(m) != argmax(&under)).then_some(m)),
-                // No region map: logos are stickers, as the editor's own.
-                None => (!whole_piece, None),
+                // No region map: logos are stickers, as the editor's own; plain shapes (a
+                // stripe) and whole pieces are paint.
+                None => (!whole_piece && shape.is_none(), None),
             };
             Element {
                 piece: id,
@@ -420,6 +449,7 @@ pub fn analyse(
                 whole_piece,
                 sticker,
                 material,
+                shape,
             }
         })
         .collect();
@@ -437,6 +467,232 @@ pub fn analyse(
         elements,
         fidelity,
     }
+}
+
+/// The rectangle or ellipse of one colour an element is, if it is one: its marks all of a colour
+/// and filling the shape (inside its piece, off the template's texels).
+fn plain_shape(
+    texels: &[u32],
+    marks: &[bool],
+    piece: u16,
+    pieces: &Pieces,
+    excluded: &[bool],
+    px: &dyn Fn(usize) -> [u8; 3],
+) -> Option<PlainShape> {
+    let n = pieces.size;
+    let marked: Vec<u32> = texels
+        .iter()
+        .copied()
+        .filter(|&i| marks[i as usize])
+        .collect();
+    let mut sum = [0u64; 3];
+    let (mut x0, mut y0, mut x1, mut y1) = (u32::MAX, u32::MAX, 0, 0);
+    for &i in &marked {
+        let c = px(i as usize);
+        for k in 0..3 {
+            sum[k] += c[k] as u64;
+        }
+        let (x, y) = (i % n, i / n);
+        (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x + 1), y1.max(y + 1));
+    }
+    let count = marked.len().max(1) as u64;
+    let color = sum.map(|s| (s / count) as u8);
+    if marked
+        .iter()
+        .any(|&i| differs(&px(i as usize), &color, TOLERANCE))
+        || x1 - x0 < SHAPE_MIN
+        || y1 - y0 < SHAPE_MIN
+    {
+        return None;
+    }
+    // Texels of the box the element could cover: in its piece, not drawn by the template.
+    let open = |x: u32, y: u32| {
+        let i = (y * n + x) as usize;
+        pieces.labels[i] == piece && !excluded.get(i).copied().unwrap_or(false)
+    };
+    let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
+    let in_ellipse = |x: u32, y: u32| {
+        let dx = (x as f32 + 0.5 - x0 as f32 - w / 2.0) / (w / 2.0);
+        let dy = (y as f32 + 0.5 - y0 as f32 - h / 2.0) / (h / 2.0);
+        dx * dx + dy * dy <= 1.0
+    };
+    let is_mark = |x: u32, y: u32| marks[(y * n + x) as usize];
+    let (mut room, mut room_e, mut hit_e, mut outside_e) = (0u32, 0u32, 0u32, 0u32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            if !open(x, y) {
+                continue;
+            }
+            room += 1;
+            if in_ellipse(x, y) {
+                room_e += 1;
+                hit_e += u32::from(is_mark(x, y));
+            } else {
+                outside_e += u32::from(is_mark(x, y));
+            }
+        }
+    }
+    let bbox = [x0, y0, x1, y1];
+    if marked.len() as f32 >= room as f32 * SHAPE_FILL {
+        return Some(PlainShape {
+            shape: ZoneShape::Rectangle,
+            color,
+            bbox,
+        });
+    }
+    let ellipse = hit_e as f32 >= room_e as f32 * SHAPE_FILL
+        && (outside_e as f32) <= marked.len() as f32 * (1.0 - SHAPE_FILL);
+    ellipse.then_some(PlainShape {
+        shape: ZoneShape::Ellipse,
+        color,
+        bbox,
+    })
+}
+
+/// A layer as drawn: its box (x0, y0, width, height) and its straight RGBA pixels.
+type Drawing = (i32, i32, u32, u32, Vec<u8>);
+
+/// Pixels of a layer as drawn: straight RGBA over its box (`None`: it draws nothing).
+fn drawn(layer: &EditLayer, pieces: &Pieces, assets: &mut Assets) -> Option<Drawing> {
+    match rasterize(layer, pieces, assets).ok()?? {
+        Raster::Pixels {
+            x0,
+            y0,
+            w,
+            h,
+            pixels,
+        } => Some((x0, y0, w, h, pixels)),
+        Raster::Fill { .. } | Raster::Material(_) => None,
+    }
+}
+
+/// Share of texels two drawings have alike (both opaque, same colour), over the texels either
+/// draws, the second moved by (`dx`, `dy`).
+fn alike(a: &Drawing, b: &Drawing, dx: i32, dy: i32) -> f32 {
+    let at = |d: &Drawing, x: i32, y: i32| -> Option<[u8; 4]> {
+        let (lx, ly) = (x - d.0, y - d.1);
+        if lx < 0 || ly < 0 || lx >= d.2 as i32 || ly >= d.3 as i32 {
+            return None;
+        }
+        let p = &d.4[(ly as usize * d.2 as usize + lx as usize) * 4..][..4];
+        (p[3] >= 128).then(|| [p[0], p[1], p[2], p[3]])
+    };
+    let (bx0, by0) = (b.0 + dx, b.1 + dy);
+    let x0 = a.0.min(bx0);
+    let y0 = a.1.min(by0);
+    let x1 = (a.0 + a.2 as i32).max(bx0 + b.2 as i32);
+    let y1 = (a.1 + a.3 as i32).max(by0 + b.3 as i32);
+    let (mut either, mut same) = (0u32, 0u32);
+    for y in y0..y1 {
+        for x in x0..x1 {
+            match (at(a, x, y), at(b, x - dx, y - dy)) {
+                (None, None) => {}
+                (Some(p), Some(q)) => {
+                    either += 1;
+                    same += u32::from(!differs(&p[..3], &q[..3], TOLERANCE));
+                }
+                _ => either += 1,
+            }
+        }
+    }
+    if either == 0 {
+        0.0
+    } else {
+        same as f32 / either as f32
+    }
+}
+
+/// Elements found twice, once on each side of the car, become one layer with its copy across
+/// the axis (`mirror`), which then follows every change of it. Returns how many were folded.
+pub fn fold_mirrors(
+    layers: &mut Vec<EditLayer>,
+    pieces: &Pieces,
+    profile: Option<&Profile>,
+    assets: &mut Assets,
+) -> usize {
+    let cut = |l: &EditLayer| {
+        matches!(
+            l.kind,
+            Kind::Image {
+                place: Placement {
+                    clip: Clip::Piece(_),
+                    ..
+                },
+                ..
+            } | Kind::Zone {
+                place: Placement {
+                    clip: Clip::Piece(_),
+                    ..
+                },
+                ..
+            }
+        )
+    };
+    let candidates: Vec<usize> = (0..layers.len()).filter(|&i| cut(&layers[i])).collect();
+    let mut drawings: std::collections::HashMap<usize, Option<Drawing>> =
+        std::collections::HashMap::new();
+    let mut gone = vec![false; layers.len()];
+    let mut folded = 0;
+    for &i in &candidates {
+        if gone[i] {
+            continue;
+        }
+        let own = drawings
+            .entry(i)
+            .or_insert_with(|| drawn(&layers[i], pieces, assets))
+            .clone();
+        let Some(own) = own else { continue };
+        let mut found = None;
+        'turns: for turn in [Turn::Auto, Turn::Turned, Turn::Same] {
+            let mut with = layers[i].clone();
+            with.mirror = Some(MirrorCopy { turn });
+            let Some(copy) = with.mirror_copy(pieces, profile) else {
+                continue;
+            };
+            let Some(cd) = drawn(&copy, pieces, assets) else {
+                continue;
+            };
+            // A copy onto the element itself: its own mirror (a piece on the axis).
+            if alike(&own, &cd, 0, 0) > 0.5 {
+                break;
+            }
+            let to = copy.placement().map(|p| p.clip);
+            for &j in &candidates {
+                if j == i || gone[j] || layers[j].placement().map(|p| p.clip) != to {
+                    continue;
+                }
+                if std::mem::discriminant(&layers[j].kind)
+                    != std::mem::discriminant(&layers[i].kind)
+                {
+                    continue;
+                }
+                let other = drawings
+                    .entry(j)
+                    .or_insert_with(|| drawn(&layers[j], pieces, assets))
+                    .clone();
+                let Some(other) = other else { continue };
+                for dy in -MIRROR_SLACK..=MIRROR_SLACK {
+                    for dx in -MIRROR_SLACK..=MIRROR_SLACK {
+                        if alike(&cd, &other, dx, dy) >= MIRROR_MATCH {
+                            found = Some((j, turn));
+                            break 'turns;
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((j, turn)) = found {
+            layers[i].mirror = Some(MirrorCopy { turn });
+            gone[j] = true;
+            folded += 1;
+        }
+    }
+    let mut k = 0;
+    layers.retain(|_| {
+        k += 1;
+        !gone[k - 1]
+    });
+    folded
 }
 
 impl Plan {
@@ -458,6 +714,7 @@ impl Plan {
             kind,
             material,
             mirror: None,
+            material_only: false,
         };
         let mut layers = Vec::new();
         if let Some(color) = self.base {
@@ -484,7 +741,33 @@ impl Plan {
         }
         let mut number = 1;
         let mut per_piece: HashMap<u16, usize> = HashMap::new();
+        let mut zones: HashMap<u16, usize> = HashMap::new();
         for e in &self.elements {
+            if let Some(s) = e.shape {
+                let k = zones.entry(e.piece).or_insert(0);
+                *k += 1;
+                let [x0, y0, x1, y1] = s.bbox;
+                let (w, h) = ((x1 - x0) as f32, (y1 - y0) as f32);
+                layers.push(layer(
+                    name(Naming::Zone(e.piece, *k)),
+                    Kind::Zone {
+                        color: s.color,
+                        width: w,
+                        height: h,
+                        shape: s.shape,
+                        edge: None,
+                        place: Placement {
+                            x: x0 as f32 + w / 2.0,
+                            y: y0 as f32 + h / 2.0,
+                            rotation: 0.0,
+                            clip: Clip::Piece(e.piece),
+                            sticker: e.sticker,
+                        },
+                    },
+                    e.material,
+                ));
+                continue;
+            }
             let file = loop {
                 let f = format!("element-{number:03}.png");
                 number += 1;
@@ -667,6 +950,7 @@ mod tests {
                         }
                     }
                 }
+                Raster::Material(_) => {}
             }
         }
         let mut wrong = 0;
@@ -733,5 +1017,213 @@ mod tests {
         assert_eq!(whole[0].image.dimensions(), (23, 64));
         assert!(!whole[0].sticker);
         assert!(plan.fills.iter().all(|f| f.piece != 2));
+    }
+
+    /// Two pieces across the axis (row y mirrors row 63 − y): piece 1 on top, piece 2 below.
+    fn mirrored_pieces() -> Pieces {
+        let n = N as usize;
+        let mut labels = vec![0u16; n * n];
+        for y in 0..n {
+            for x in 0..n {
+                labels[y * n + x] = if y < 30 {
+                    1
+                } else if y >= 34 {
+                    2
+                } else {
+                    0
+                };
+            }
+        }
+        let piece = |id, bbox: [u32; 4], m| Piece {
+            id,
+            bbox,
+            area: 64 * 30,
+            mirror: Mirror::Pair(m),
+            mirror_share: 1.0,
+            materials: [1.0, 0.0, 0.0, 0.0],
+        };
+        Pieces {
+            size: N,
+            source: MaskSource::MaskLayer(0),
+            axis2: 63,
+            axis_score: 1.0,
+            region_layers: Vec::new(),
+            pieces: vec![piece(1, [0, 0, N, 30], 2), piece(2, [0, 34, N, N], 1)],
+            labels,
+            materials: vec![0; n * n],
+        }
+    }
+
+    fn blue(n: usize) -> RgbaImage {
+        RgbaImage {
+            width: n as u32,
+            height: n as u32,
+            pixels: [20u8, 40, 160, 255].repeat(n * n),
+        }
+    }
+
+    fn paint(img: &mut RgbaImage, x: usize, y: usize, c: [u8; 3]) {
+        let i = (y * img.width as usize + x) * 4;
+        img.pixels[i..i + 3].copy_from_slice(&c);
+    }
+
+    #[test]
+    fn plain_stripes_and_discs_become_zones() {
+        let pieces = mirrored_pieces();
+        let mut img = blue(N as usize);
+        // A red stripe across piece 1, a white disc on piece 2.
+        for y in 20..26 {
+            for x in 0..N as usize {
+                paint(&mut img, x, y, [200, 20, 20]);
+            }
+        }
+        for y in 34..64usize {
+            for x in 0..64usize {
+                let (dx, dy) = (x as f32 + 0.5 - 40.0, y as f32 + 0.5 - 49.0);
+                if dx * dx + dy * dy <= 144.0 {
+                    paint(&mut img, x, y, [250, 250, 250]);
+                }
+            }
+        }
+        let plan = analyse(&img, None, &pieces, &vec![false; (N * N) as usize]);
+        let shapes: Vec<_> = plan.elements.iter().map(|e| e.shape).collect();
+        assert_eq!(shapes.len(), 2, "{shapes:?}");
+        let stripe = plan.elements.iter().find(|e| e.piece == 1).unwrap();
+        assert_eq!(
+            stripe.shape,
+            Some(PlainShape {
+                shape: ZoneShape::Rectangle,
+                color: [200, 20, 20],
+                bbox: [0, 20, 64, 26]
+            })
+        );
+        // A stripe is paint, not a sticker.
+        assert!(!stripe.sticker);
+        let disc = plan.elements.iter().find(|e| e.piece == 2).unwrap();
+        assert_eq!(disc.shape.map(|s| s.shape), Some(ZoneShape::Ellipse));
+
+        let dir = std::env::temp_dir().join(format!("lmueditor-zones-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let layers = plan.write_layers(&dir, &|n| format!("{n:?}")).unwrap();
+        let names: Vec<&str> = layers.iter().map(|l| l.name.as_str()).collect();
+        // Largest first: the disc, then the stripe.
+        assert_eq!(names, ["Base", "Zone(2, 1)", "Zone(1, 1)"]);
+        // No image file for a zone; the stripe is drawn back exactly.
+        assert!(
+            std::fs::read_dir(dir.join("sources/elements"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
+        let mut assets = Assets::new(&dir);
+        let (x0, y0, w, _, px) = drawn(&layers[2], &pieces, &mut assets).unwrap();
+        for y in 20..26 {
+            for x in 0..64 {
+                let k = ((y - y0) as usize * w as usize + (x - x0) as usize) * 4;
+                assert_eq!(&px[k..k + 4], &[200, 20, 20, 255], "({x}, {y})");
+            }
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_logo_on_both_sides_becomes_one_layer_and_its_copy() {
+        let pieces = mirrored_pieces();
+        let dir = std::env::temp_dir().join(format!("lmueditor-mirror-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("sources")).unwrap();
+        // An asymmetric logo: an L of white with a red dot, on piece 1, drawn on both sides by
+        // the editor itself.
+        let mut logo = image::RgbaImage::new(9, 7);
+        for y in 0..7 {
+            logo.put_pixel(0, y, image::Rgba([255, 255, 255, 255]));
+            logo.put_pixel(1, y, image::Rgba([255, 255, 255, 255]));
+        }
+        for x in 0..9 {
+            logo.put_pixel(x, 6, image::Rgba([255, 255, 255, 255]));
+        }
+        logo.put_pixel(6, 2, image::Rgba([230, 20, 20, 255]));
+        logo.put_pixel(7, 2, image::Rgba([230, 20, 20, 255]));
+        logo.save(dir.join("sources/logo.png")).unwrap();
+        let mut assets = Assets::new(&dir);
+        let original = EditLayer {
+            id: 1,
+            name: "logo".into(),
+            visible: true,
+            opacity: 1.0,
+            kind: Kind::Image {
+                file: "sources/logo.png".into(),
+                width: 9.0,
+                place: Placement {
+                    x: 20.5,
+                    y: 10.5,
+                    rotation: 0.0,
+                    clip: Clip::Piece(1),
+                    sticker: true,
+                },
+                remove_background: false,
+                recolor: None,
+                outline: None,
+                shadow: None,
+            },
+            material: None,
+            mirror: Some(MirrorCopy::default()),
+            material_only: false,
+        };
+        let mut img = blue(N as usize);
+        let (own, copy) =
+            crate::edit::rasterize_with_copy(&original, &pieces, None, &mut assets).unwrap();
+        for r in [own, copy] {
+            let Some(Raster::Pixels {
+                x0, y0, w, pixels, ..
+            }) = r
+            else {
+                panic!("an image")
+            };
+            for (k, p) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                if p[3] >= 128 {
+                    let (x, y) = (x0 + (k as u32 % w) as i32, y0 + (k as u32 / w) as i32);
+                    paint(&mut img, x as usize, y as usize, [p[0], p[1], p[2]]);
+                }
+            }
+        }
+        let plan = analyse(&img, None, &pieces, &vec![false; (N * N) as usize]);
+        assert_eq!(plan.elements.len(), 2);
+        let mut layers = plan.write_layers(&dir, &|n| format!("{n:?}")).unwrap();
+        let mut assets = Assets::new(&dir);
+        assert_eq!(fold_mirrors(&mut layers, &pieces, None, &mut assets), 1);
+        let images: Vec<&EditLayer> = layers
+            .iter()
+            .filter(|l| matches!(l.kind, Kind::Image { .. }))
+            .collect();
+        assert_eq!(images.len(), 1);
+        assert!(images[0].mirror.is_some());
+        // Its copy lands on the other logo.
+        let copy = images[0].mirror_copy(&pieces, None).unwrap();
+        let a = drawn(&copy, &pieces, &mut assets).unwrap();
+        let mut other = images[0].clone();
+        other.mirror = None;
+        let theirs = {
+            // The second logo as the livery has it: cut out of the image again.
+            let plan2 = analyse(&img, None, &pieces, &vec![false; (N * N) as usize]);
+            let e = plan2.elements.iter().find(|e| e.piece == 2).unwrap();
+            let mut px = Vec::new();
+            for p in e.image.pixels() {
+                px.extend_from_slice(&p.0);
+            }
+            (
+                e.x0 as i32,
+                e.y0 as i32,
+                e.image.width(),
+                e.image.height(),
+                px,
+            )
+        };
+        assert!(alike(&a, &theirs, 0, 0) >= MIRROR_MATCH);
+        // Twice the same logo on one side only: nothing to fold.
+        let mut alone = layers.clone();
+        alone.retain(|l| !matches!(l.kind, Kind::Image { .. }));
+        assert_eq!(fold_mirrors(&mut alone, &pieces, None, &mut assets), 0);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

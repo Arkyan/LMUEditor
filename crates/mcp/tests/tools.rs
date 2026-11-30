@@ -82,6 +82,7 @@ async fn tools_over_http_on_the_bmw() {
             "export",
             "fill_piece",
             "fit_layer",
+            "folder",
             "get_project",
             "get_selection",
             "get_view",
@@ -202,6 +203,7 @@ async fn tools_over_http_on_the_bmw() {
             name: "Raccoon".into(),
             dir: PathBuf::from("C:/liveries/raccoon"),
             layers: Vec::new(),
+            folders: Vec::new(),
         });
     }
     let p = json_of(&call("get_project", json!({})).await.unwrap());
@@ -281,6 +283,7 @@ async fn changes_are_handed_to_the_editor() {
             name: "Raccoon".into(),
             dir: PathBuf::from("C:/liveries/raccoon"),
             layers: Vec::new(),
+            folders: Vec::new(),
         });
         let w = woken.clone();
         s.waker = Some(Arc::new(move || {

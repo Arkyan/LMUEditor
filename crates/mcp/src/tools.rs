@@ -40,7 +40,10 @@ logo the largest size its piece allows; split_base turns an existing livery imag
 image) into such layers, to rework a livery made elsewhere; mirror: true \
 copies a layer on the other side of the car (left door -> right door) and keeps it in step. The \
 template's stickers stay on top, as in the game; set_template_layers hides one the livery should \
-not have (find it with list_layers or probe). Check the result with render_region, then \
+not have (find it with list_layers or probe). To remove the template's carbon somewhere, add a \
+zone (or a fill of the piece) with material \"paint\" and material_only true: a carbon eraser that \
+draws nothing; render_region with the materials overlay shows the result at once. Keep a long \
+layer list tidy with folders (the folder tool, or the folder field of add_layer). Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
 // ---------------------------------------------------------------- arguments
@@ -92,6 +95,10 @@ pub struct LayerArgs {
     /// Name shown in the editor's layer list ("TOTAL left door").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
+    /// Folder of the layer list it goes in, by name (made if there is none of that name; ""
+    /// takes it out of its folder). Folders group the livery's layers ("Sponsors", "Number").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
     /// Colour of a fill or a text, "#rrggbb".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
@@ -179,6 +186,12 @@ pub struct LayerArgs {
     /// template's carbon), "carbon", "other" (chrome, matte...), "sticker", or "unchanged".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub material: Option<String>,
+    /// true: the layer draws nothing on the texture and only writes its material where it
+    /// would draw. A carbon eraser: a zone (or a fill of a piece) with material "paint" and
+    /// material_only true turns the template's carbon under it into paint, the livery's colours
+    /// left as they are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_only: Option<bool>,
     /// Also draw the layer on the other side of the car, across the mirror axis, kept in step
     /// with it (a logo on the left door appears on the right one). Fills and zones are
     /// reflected onto the mirror piece; images and texts stay readable (see mirror_turn).
@@ -197,6 +210,31 @@ pub struct UpdateLayerArgs {
     pub id: u32,
     #[serde(flatten)]
     pub fields: LayerArgs,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FolderArgs {
+    /// "create" (a folder named `name`, with `layers` in it), "rename" (`folder` to `name`),
+    /// "show" / "hide" (a hidden folder hides its layers on screen and in the export), "delete"
+    /// (`with_layers`: its layers too; else they stay, out of any folder), "put" (`layers` into
+    /// `folder`; folder "" takes them out of theirs) or "move" (the folder's layers, together,
+    /// just above the layer `above`; without it, to the top of the list).
+    pub action: String,
+    /// The folder, by name (or its id).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// create, rename: its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// create, put: ids of livery layers (list_livery_layers).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<Vec<u32>>,
+    /// delete: its layers too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub with_layers: Option<bool>,
+    /// move: the layer the folder goes just above.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -653,6 +691,8 @@ impl LmuTools {
             ok_json(json!({
                 "livery": p.document.as_ref().map(|d| d.name.clone()),
                 "layers": p.document.as_ref().map(|d| d.layers.clone()).unwrap_or_default(),
+                // Folders of the list: their layer ids; a hidden one hides its layers.
+                "folders": p.document.as_ref().map(|d| d.folders.clone()).unwrap_or_default(),
             }))
         })
         .await
@@ -692,7 +732,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Shows or hides layers of the template (indexes from list_layers; a group counts for every layer in it), as the user does with the eyes of the Layers tab: a template sticker (an arrow, a logo, a number) that the livery should not have is hidden this way, since livery layers always go under the template's stickers. The choice is kept with the livery and goes into its export. Ctrl+Z does not undo it: the user ticks the layer again in the Layers tab. Returns the layers changed."
+        description = "Shows or hides layers of the template (indexes from list_layers; a group counts for every layer in it), as the user does with the eyes of the Layers tab: a template sticker (an arrow, a logo, a number) that the livery should not have is hidden this way, since livery layers always go under the template's stickers. The choice is kept with the livery and goes into its export; the user can undo it (Ctrl+Z). Returns the layers changed."
     )]
     async fn set_template_layers(
         &self,
@@ -700,6 +740,17 @@ impl LmuTools {
     ) -> Result<CallToolResult, McpError> {
         let forward = serde_json::to_value(&args).unwrap_or_default();
         self.command("set_template_layers", forward).await
+    }
+
+    #[tool(
+        description = "Folders of the livery's layer list, to keep a long list tidy (\"Sponsors\", \"Number\", \"Stripes\"): create one (with layers in it), rename, show or hide (a hidden folder hides its layers on screen and in the export), delete (with or without its layers), put layers in a folder or take them out, move a folder with all its layers. A folder's layers stay together in the list. Returns the folders. The user can undo it (Ctrl+Z)."
+    )]
+    async fn folder(
+        &self,
+        Parameters(args): Parameters<FolderArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("folder", forward).await
     }
 
     #[tool(description = "Removes a livery layer (the user can undo it).")]
@@ -723,7 +774,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Cuts the livery's base image (an existing customskin.tga, e.g. imported from the game) into editable layers: the main colour of the car becomes a fill of every piece, each piece of another colour a fill of its own, and every logo, number, lettering or stripe an image layer cut out of the livery at its exact place and size (files in sources/elements). The livery's region map gives the layers their materials. The base image is then removed: the layers alone give the same texture. Returns the number of fills and elements, the share of the livery given back exactly (fidelity) and the new layers' ids and names. Takes a few seconds."
+        description = "Cuts the livery's base image (an existing customskin.tga, e.g. imported from the game) into editable layers: the main colour of the car becomes a fill of every piece, each piece of another colour a fill of its own, each plain stripe, rectangle or disc a zone, and every logo, number or lettering an image layer cut out of the livery at its exact place and size (files in sources/elements); an element found on both sides of the car becomes one layer with its mirror copy. The livery's region map gives the layers their materials. The base image is then removed: the layers alone give the same texture. Returns the number of fills and elements, the share of the livery given back exactly (fidelity) and the new layers' ids and names. Takes a few seconds."
     )]
     async fn split_base(&self) -> Result<CallToolResult, McpError> {
         self.command("split_base", json!({})).await

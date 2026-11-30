@@ -181,13 +181,23 @@ pub const REPLACE_BASE: &str = "Remplacer l'image de base";
 pub const REMOVE_BASE: &str = "Retirer l'image de base (le fichier reste dans sources)";
 pub const SPLIT_BASE: &str = "Découper en calques";
 pub const SPLITTING: &str = "Découpage…";
-pub const SPLIT_BASE_HINT: &str = "Refaire l'image de base en calques modifiables : la couleur de chaque pièce devient un aplat, les logos, numéros et motifs deviennent des images découpées à leur place (dans sources\\elements). L'image de base est ensuite retirée ; Ctrl+Z annule les calques ajoutés.";
+pub const SPLIT_BASE_HINT: &str = "Refaire l'image de base en calques modifiables : la couleur de chaque pièce devient un aplat, les bandes et disques unis des zones, les logos, numéros et motifs des images découpées à leur place (dans sources\\elements) ; un logo présent des deux côtés devient un seul calque avec sa copie en miroir. L'image de base est ensuite retirée ; Ctrl+Z annule tout le découpage.";
 
-pub fn split_done(fills: usize, elements: usize, fidelity: f32) -> String {
+pub fn split_done(fills: usize, elements: usize, mirrored: usize, fidelity: f32) -> String {
+    let mirrored = match mirrored {
+        0 => String::new(),
+        1 => ", dont 1 avec sa copie de l'autre côté".to_owned(),
+        n => format!(", dont {n} avec leur copie de l'autre côté"),
+    };
     format!(
-        "Image découpée : {fills} aplats et {elements} éléments ajoutés ({:.1} % de la livrée redonnés à l'identique)",
+        "Image découpée : {fills} aplats et {elements} éléments ajoutés{mirrored} ({:.1} % de la livrée redonnés à l'identique)",
         fidelity * 100.0
     )
+}
+
+/// Name of a plain rectangle or ellipse cut out of the base image.
+pub fn zone_name(piece: &str, n: usize) -> String {
+    format!("{piece} – zone {n}")
 }
 
 pub const SPLIT_NEEDS_BASE: &str =
@@ -233,6 +243,38 @@ pub const ADD_TEXT: &str = "Texte";
 pub const ADD_TEXT_HINT: &str = "Ajouter du texte";
 pub const NEW_TEXT: &str = "TEXTE";
 pub const BASE_COLOR: &str = "Couleur de base";
+pub const REMOVE_CARBON: &str = "Retirer le carbone";
+pub const REMOVE_CARBON_HINT: &str = "Le carbone du template sur cette pièce devient de la peinture (un calque « matière seule » invisible, qui s'annule avec Ctrl+Z). Pour un bout de pièce seulement : Ajouter un calque › Gomme à carbone.";
+pub const ADD_ERASER: &str = "Gomme à carbone";
+pub const ADD_ERASER_HINT: &str = "Une zone invisible à placer et étirer : sous elle, le carbone du template devient de la peinture (à l'export et dans la vue Matières)";
+pub const ERASER_NAME: &str = "Gomme à carbone";
+pub const MATERIAL_ONLY: &str = "Matière seule";
+pub const MATERIAL_ONLY_HINT: &str = "Ne dessine rien sur la texture : le calque ne change que la carte des matières, là où il serait dessiné (une gomme à carbone).";
+
+pub fn no_carbon_name(piece: &str) -> String {
+    format!("Sans carbone – {piece}")
+}
+
+pub const NEW_FOLDER: &str = "Nouveau dossier";
+pub const FOLDER_NAME: &str = "Nom du dossier";
+pub const NEW_FOLDER_HINT: &str =
+    "Nouveau dossier (le calque sélectionné y va ; glisse d'autres calques dessus)";
+pub const DELETE_FOLDER: &str = "Supprimer le dossier (garder ses calques)";
+pub const DELETE_FOLDER_AND_LAYERS: &str = "Supprimer le dossier et ses calques";
+pub const MOVE_TO_FOLDER: &str = "Ranger dans le dossier";
+pub const OUT_OF_FOLDER: &str = "Sortir du dossier";
+pub const FOLDER_FLATS: &str = "Aplats";
+pub const FOLDER_ZONES: &str = "Zones";
+pub const FOLDER_ELEMENTS: &str = "Logos et motifs";
+
+pub fn folder_name(n: u32) -> String {
+    format!("Dossier {n}")
+}
+
+pub fn folder_open(name: &str) -> String {
+    format!("Ouvrir / fermer {name}")
+}
+
 pub const NO_LAYER: &str = "Ajoute un aplat sur une pièce, un logo ou un texte.";
 pub const LAYER_SECTION: &str = "Calque";
 pub const LAYER_NAME: &str = "Nom du calque";
@@ -404,6 +446,24 @@ pub const CHAT_NO_COMMANDS: &str = "Les commandes de Claude Code (/login, /model
 pub const CHAT_NO_CLAUDE: &str = "Claude Code est introuvable sur ce PC. Installe-le (claude.com/claude-code), lance « claude » une fois dans un terminal pour te connecter, puis réessaie. Un autre emplacement se donne dans la variable LMUEDITOR_CLAUDE.";
 pub const CHAT_NO_EDITOR: &str = "Claude n'a pas pu joindre les outils de l'éditeur (serveur MCP) : il ne peut pas agir sur la livrée.";
 
+pub const CHAT_ATTACH: &str = "Joindre une image (logo, capture) : Claude la voit et peut la poser sur la livrée. On peut aussi la glisser sur l'onglet.";
+pub const CHAT_MODEL: &str = "Modèle";
+pub const CHAT_MODEL_DEFAULT: &str = "Par défaut";
+pub const CHAT_MODEL_HINT: &str = "Le modèle de Claude pour cette discussion : Opus pour le plus soigné, Sonnet plus rapide, Haiku le plus rapide. Par défaut : celui de Claude Code.";
+
+/// What a message says of an image attached to it.
+pub fn chat_attached(path: &str) -> String {
+    format!("\n[Image jointe : {path}]")
+}
+
+pub fn chat_attach_error(path: &str, e: &str) -> String {
+    format!("Image non envoyée ({path}) : {e}")
+}
+
+pub fn chat_remove_attachment(name: &str) -> String {
+    format!("Retirer {name}")
+}
+
 pub fn chat_error(e: &str) -> String {
     format!("Erreur de Claude : {e}")
 }
@@ -435,6 +495,12 @@ pub const IMPORT_NONE: &str = "Aucune livrée (TGA, PNG…) dans ce dossier ni s
 pub const IMPORT_NO_FOLDER: &str = "Le dossier UserData\\Liveries du jeu n'est pas défini.";
 pub const IMPORT_CAR_HELP: &str =
     "Le fichier ne dit pas pour quelle voiture il est fait : choisis-la.";
+pub const IMPORT_CAR_GUESSING: &str = "Recherche de la voiture d'après l'image…";
+
+pub fn import_car_guessed(car: &str) -> String {
+    format!("Reconnue d'après l'image : {car}. Vérifie-la.")
+}
+
 pub const IMPORT_SPLIT: &str = "Découper en calques modifiables (aplats, logos, numéros)";
 pub const ACTIVE_IN_GAME: &str = "active dans le jeu";
 pub const WITH_REGION: &str = "avec carte des matières";

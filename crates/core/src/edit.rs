@@ -197,6 +197,10 @@ pub struct EditLayer {
     /// Also drawn on the other side of the car.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror: Option<MirrorCopy>,
+    /// Draws nothing on the texture: only its material, where it would draw (a carbon eraser:
+    /// paint over the template's carbon, the livery's colours left as they are).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub material_only: bool,
 }
 
 /// An angle in (-180, 180].
@@ -367,6 +371,9 @@ pub enum Raster {
         rect: Rect,
         piece: Option<u16>,
     },
+    /// Where a layer sets its material without drawing (`material_only`): the region map uses
+    /// its shape, the texture never sees it.
+    Material(Box<Raster>),
 }
 
 impl Raster {
@@ -380,6 +387,7 @@ impl Raster {
                 (y0 + *h as i32).clamp(0, size as i32) as u32,
             ],
             Raster::Fill { rect, .. } => rect.map(|v| v.min(size)),
+            Raster::Material(r) => return r.bbox(size),
         };
         (r[2] > r[0] && r[3] > r[1]).then_some(r)
     }
@@ -411,6 +419,7 @@ impl Raster {
                     0
                 }
             }
+            Raster::Material(r) => r.alpha_at(x, y, labels, size),
         }
     }
 }
@@ -1099,7 +1108,7 @@ pub fn rasterize(
         return Ok(None);
     }
     let alpha = (layer.opacity.clamp(0.0, 1.0) * 255.0).round() as u8;
-    Ok(Some(match &layer.kind {
+    let raster = match &layer.kind {
         Kind::Fill { color, piece, area } => {
             let mut rect = match piece {
                 Some(id) => pieces.piece(*id).ok_or(EditError::NoPiece(*id))?.bbox,
@@ -1176,6 +1185,12 @@ pub fn rasterize(
             let placed = self::place(&img, cx, cy, place.rotation);
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
+    };
+    // Its material only: the shape for the region map, nothing on the texture.
+    Ok(Some(if layer.material_only {
+        Raster::Material(Box::new(raster))
+    } else {
+        raster
     }))
 }
 
@@ -1311,6 +1326,7 @@ mod tests {
             kind,
             material: None,
             mirror: None,
+            material_only: false,
         }
     }
 
@@ -1785,5 +1801,48 @@ mod tests {
         assert_eq!(json["mirror"], serde_json::json!({"turn": "same"}));
         logo.mirror = None;
         assert!(serde_json::to_value(&logo).unwrap().get("mirror").is_none());
+    }
+
+    #[test]
+    fn a_material_only_layer_draws_nothing_but_keeps_its_shape() {
+        let pieces = pieces();
+        let mut assets = Assets::new(&temp("material-only"));
+        let mut eraser = layer(Kind::Zone {
+            color: [235, 64, 52],
+            width: 4.0,
+            height: 4.0,
+            shape: ZoneShape::Rectangle,
+            edge: None,
+            place: Placement {
+                x: 5.0,
+                y: 6.0,
+                rotation: 0.0,
+                clip: Clip::Piece(1),
+                sticker: false,
+            },
+        });
+        eraser.set_region_material(Some(Material::Paint));
+        let drawn = rasterize(&eraser, &pieces, &mut assets).unwrap().unwrap();
+        eraser.material_only = true;
+        let only = rasterize(&eraser, &pieces, &mut assets).unwrap().unwrap();
+        let Raster::Material(inner) = &only else {
+            panic!("{only:?}")
+        };
+        assert_eq!(**inner, drawn);
+        // Where it sets its material: the same texels as when drawn.
+        assert_eq!(only.bbox(16), drawn.bbox(16));
+        for (x, y) in [(3, 4), (5, 6), (6, 7), (10, 6)] {
+            assert_eq!(
+                only.alpha_at(x, y, &pieces.labels, 16),
+                drawn.alpha_at(x, y, &pieces.labels, 16)
+            );
+        }
+        assert_eq!(only.alpha_at(5, 6, &pieces.labels, 16), 255);
+        // Kept in the project only when set.
+        let json = serde_json::to_string(&eraser).unwrap();
+        assert!(json.contains("material_only"));
+        eraser.material_only = false;
+        let json = serde_json::to_string(&eraser).unwrap();
+        assert!(!json.contains("material_only"));
     }
 }

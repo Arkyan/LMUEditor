@@ -48,6 +48,8 @@ pub struct Document {
     pub dir: PathBuf,
     /// Its layers, bottom to top.
     pub layers: Vec<EditLayer>,
+    /// Folders the layers are put in.
+    pub folders: Vec<lmueditor_core::folders::Folder>,
 }
 
 /// A change Claude asks for: the editor does it on its next frame and answers.
