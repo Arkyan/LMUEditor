@@ -1,4 +1,4 @@
-//! Composition of the visible layers into one RGBA texture, plus a mip pyramid for display.
+//! Composition of the visible layers into one RGBA texture (with its mip pyramid for display).
 //!
 //! v0 composes every layer in "normal" mode (straight-alpha "over"), bottom to top, with the
 //! same integer arithmetic as Pillow's `alpha_composite`, so a Python composite of the
@@ -11,12 +11,7 @@ use rayon::prelude::*;
 
 use crate::cache::LayerCache;
 use crate::psd::{LayerInfo, PsdError, RgbaImage};
-
-/// Display tiles are this many pixels on a side, at every mip level.
-pub const TILE: u32 = 512;
-
-/// A rectangle in texture pixels: (x0, y0, x1, y1), x1 and y1 excluded.
-pub type Rect = [u32; 4];
+pub use crate::pyramid::{Pyramid, Rect, TILE};
 
 /// Layers a viewer composes by default: the PSD's own visibility, minus the wireframe
 /// (shown as an overlay later, not mixed into the texture).
@@ -33,38 +28,22 @@ pub fn is_wire(l: &LayerInfo) -> bool {
     n == "wire" || n == "wireframe" || n == "uvw"
 }
 
-/// The composite texture and its mip levels (level k is size >> k).
+/// The composite texture of the visible layers.
 pub struct Composite {
     pub size: u32,
     pub visible: Vec<bool>,
-    /// RGBA, straight alpha. `levels[0]` is full size.
-    pub levels: Vec<Vec<u8>>,
+    /// RGBA, straight alpha, with mip levels.
+    pub image: Pyramid,
     decoded: HashMap<usize, Arc<RgbaImage>>,
 }
 
 impl Composite {
-    /// Mip levels down to one tile.
-    pub fn level_count(size: u32) -> usize {
-        let mut n = 1;
-        while (size >> (n - 1)) > TILE {
-            n += 1;
-        }
-        n
-    }
-
-    pub fn level_size(&self, level: usize) -> u32 {
-        (self.size >> level).max(1)
-    }
-
     /// Composes the layers marked visible, from scratch.
     pub fn new(cache: &LayerCache, size: u32, visible: Vec<bool>) -> Result<Self, PsdError> {
-        let levels = (0..Self::level_count(size))
-            .map(|k| vec![0u8; ((size >> k).max(1) as usize).pow(2) * 4])
-            .collect();
         let mut c = Composite {
             size,
             visible,
-            levels,
+            image: Pyramid::new(size),
             decoded: HashMap::new(),
         };
         c.recompose(cache, [0, 0, size, size])?;
@@ -149,7 +128,7 @@ impl Composite {
             .collect();
         let size = self.size as usize;
         let [x0, y0, x1, y1] = rect.map(|v| v as usize);
-        self.levels[0]
+        self.image.levels[0]
             .par_chunks_mut(size * 4)
             .enumerate()
             .skip(y0)
@@ -161,80 +140,8 @@ impl Composite {
                     blend_row(row, x0 as i32, y as i32, info, img);
                 }
             });
-        self.rebuild_mips(rect);
+        self.image.rebuild_mips(rect);
         Ok(())
-    }
-
-    /// Box-filters `rect` (level-0 coordinates) down through the pyramid.
-    fn rebuild_mips(&mut self, rect: Rect) {
-        let mut r = rect;
-        for k in 1..self.levels.len() {
-            r = [r[0] / 2, r[1] / 2, r[2].div_ceil(2), r[3].div_ceil(2)];
-            let (src_levels, dst_levels) = self.levels.split_at_mut(k);
-            let src = &src_levels[k - 1];
-            let dst = &mut dst_levels[0];
-            let sw = (self.size >> (k - 1)) as usize;
-            let dw = (self.size >> k) as usize;
-            let [x0, y0, x1, y1] = r.map(|v| v as usize);
-            dst.par_chunks_mut(dw * 4)
-                .enumerate()
-                .skip(y0)
-                .take(y1 - y0)
-                .for_each(|(y, row)| {
-                    for x in x0..x1 {
-                        let mut acc = [0u32; 4];
-                        for (dy, dx) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
-                            let p = ((2 * y + dy) * sw + 2 * x + dx) * 4;
-                            for c in 0..4 {
-                                acc[c] += src[p + c] as u32;
-                            }
-                        }
-                        for c in 0..4 {
-                            row[x * 4 + c] = ((acc[c] + 2) / 4) as u8;
-                        }
-                    }
-                });
-        }
-    }
-
-    /// RGBA of the composite at (x, y).
-    pub fn pixel(&self, x: u32, y: u32) -> Option<[u8; 4]> {
-        (x < self.size && y < self.size).then(|| {
-            let p = ((y * self.size + x) * 4) as usize;
-            self.levels[0][p..p + 4].try_into().unwrap()
-        })
-    }
-
-    /// Copies one display tile of a level (TILE × TILE, or smaller for the last levels).
-    pub fn tile(&self, level: usize, tx: u32, ty: u32) -> (u32, Vec<u8>) {
-        let ls = self.level_size(level);
-        let t = TILE.min(ls);
-        let mut out = Vec::with_capacity((t * t * 4) as usize);
-        for y in ty * t..(ty + 1) * t {
-            let p = ((y * ls + tx * t) * 4) as usize;
-            out.extend_from_slice(&self.levels[level][p..p + (t * 4) as usize]);
-        }
-        (t, out)
-    }
-
-    /// Tiles (level, tx, ty) touched by a level-0 rectangle, at every level.
-    pub fn tiles_in(&self, rect: Rect) -> Vec<(usize, u32, u32)> {
-        let mut v = Vec::new();
-        for level in 0..self.levels.len() {
-            let t = TILE.min(self.level_size(level));
-            let f = 1u32 << level;
-            let (x0, y0) = (rect[0] / f / t, rect[1] / f / t);
-            let (x1, y1) = (
-                rect[2].div_ceil(f).div_ceil(t),
-                rect[3].div_ceil(f).div_ceil(t),
-            );
-            for ty in y0..y1 {
-                for tx in x0..x1 {
-                    v.push((level, tx, ty));
-                }
-            }
-        }
-        v
     }
 }
 
@@ -322,11 +229,5 @@ mod tests {
         let mut d = [0, 0, 0, 0];
         over(&mut d, &[200, 100, 50, 77]);
         assert_eq!(d, [200, 100, 50, 77]);
-    }
-
-    #[test]
-    fn levels_and_tiles() {
-        assert_eq!(Composite::level_count(4096), 4); // 4096, 2048, 1024, 512
-        assert_eq!(Composite::level_count(512), 1);
     }
 }

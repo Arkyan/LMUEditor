@@ -99,3 +99,28 @@ pub fn assert_pixels(file: &PsdFile, bytes: &[u8], reference: &Value) {
         "layers whose pixels differ from the reference: {bad:?}"
     );
 }
+
+/// Piece labels saved by `tools/make_reference.py` (`labels.npy`, uint16, outside the repo).
+pub fn reference_labels(car: &str) -> Option<Vec<u16>> {
+    let path = std::env::var_os("LMU_REF_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| "C:/Users/didry/.lmueditor-ref".into())
+        .join(car)
+        .join("labels.npy");
+    let bytes = std::fs::read(&path).ok()?;
+    assert_eq!(&bytes[..6], b"\x93NUMPY");
+    let header_len = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
+    let header = std::str::from_utf8(&bytes[10..10 + header_len]).unwrap();
+    assert!(
+        header.contains("'<u2'") && header.contains("'fortran_order': False"),
+        "{header}"
+    );
+    Some(
+        bytes[10 + header_len..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes([b[0], b[1]]))
+            .collect(),
+    )
+}

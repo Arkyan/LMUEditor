@@ -72,3 +72,43 @@ fn every_game_template_decodes() {
         failures.join("\n")
     );
 }
+
+/// Pieces of every template: mask source, count, axis. Slow, ignored by default.
+#[test]
+#[ignore]
+fn every_game_template_has_pieces() {
+    use lmueditor_core::Project;
+    use lmueditor_core::pieces::Pieces;
+    let dir = std::env::var_os("LMU_TEMPLATES_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../reference/LiveryTemplates")
+        });
+    let mut psds: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("psd")))
+        .collect();
+    psds.sort();
+    let mut failures = Vec::new();
+    for path in &psds {
+        let name = path.file_name().unwrap().to_string_lossy();
+        let t0 = std::time::Instant::now();
+        match Project::open(path).and_then(|p| Pieces::compute(&p.cache, p.header.width)) {
+            Ok(pc) => eprintln!(
+                "ok   {name}: {:?}, {} pieces, axis2 {} (score {:.3}), regions {:?}, {:.1} s",
+                pc.source,
+                pc.pieces.len(),
+                pc.axis2,
+                pc.axis_score,
+                pc.region_layers,
+                t0.elapsed().as_secs_f32()
+            ),
+            Err(e) => {
+                eprintln!("FAIL {name}: {e}");
+                failures.push(format!("{name}: {e}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}

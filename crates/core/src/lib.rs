@@ -3,8 +3,11 @@
 pub mod cache;
 pub mod compose;
 pub mod game;
+pub mod overlays;
+pub mod pieces;
 pub mod project;
 pub mod psd;
+pub mod pyramid;
 pub mod settings;
 
 pub use project::Project;

@@ -104,7 +104,7 @@ fn composite_matches_pillow_reference() {
         .unwrap_or_else(|| "C:/Users/didry/.lmueditor-ref/bmw/composite.rgba".into());
     if let Ok(want) = std::fs::read(&reference) {
         let (mut max, mut differing) = (0u8, 0usize);
-        for (a, b) in c.levels[0].iter().zip(&want) {
+        for (a, b) in c.image.levels[0].iter().zip(&want) {
             let d = a.abs_diff(*b);
             max = max.max(d);
             differing += (d != 0) as usize;
@@ -116,11 +116,98 @@ fn composite_matches_pillow_reference() {
     }
 
     // Hiding then showing a layer gives back exactly the same texture.
-    let before = c.levels[0].clone();
+    let before = c.image.levels[0].clone();
     let t0 = std::time::Instant::now();
     let dirty = c.set_visible(&p.cache, 79, false).unwrap(); // "Fill layer 1", almost full size
     eprintln!("hide layer 79: {:?}, dirty {dirty:?}", t0.elapsed());
-    assert_ne!(c.levels[0], before);
+    assert_ne!(c.image.levels[0], before);
     c.set_visible(&p.cache, 79, true).unwrap();
-    assert!(c.levels[0] == before);
+    assert!(c.image.levels[0] == before);
+}
+
+#[test]
+fn pieces_match_reference() {
+    use lmueditor_core::pieces::{MaskSource, Mirror, Pieces};
+    let Some(path) = common::template(PSD, ENV) else {
+        return;
+    };
+    let p = Project::open(&path).unwrap();
+    let t0 = std::time::Instant::now();
+    let pieces = Pieces::compute(&p.cache, 4096).unwrap();
+    eprintln!("pieces computed in {:?}", t0.elapsed());
+    assert_eq!(pieces.source, MaskSource::MaskLayer(116));
+    assert_eq!(pieces.pieces.len(), 125);
+    assert_eq!(pieces.axis2, 5318);
+    assert!(
+        (pieces.axis_score - 0.902).abs() < 0.0005,
+        "{}",
+        pieces.axis_score
+    );
+
+    if let Some(want) = common::reference_labels("bmw") {
+        let differing = pieces
+            .labels
+            .iter()
+            .zip(&want)
+            .filter(|(a, b)| a != b)
+            .count();
+        assert_eq!(
+            differing, 0,
+            "labels differ from the reference on {differing} pixels"
+        );
+    } else {
+        eprintln!("reference labels.npy not found: pixel comparison skipped");
+    }
+
+    // (piece, bbox, area, mirror) from the architecture document.
+    let table: &[(u16, [u32; 4], u64, Mirror)] = &[
+        (84, [1320, 2272, 3478, 3908], 1_833_186, Mirror::Pair(59)),
+        (59, [1322, 1401, 3477, 2289], 1_115_495, Mirror::Pair(84)),
+        (38, [16, 940, 1297, 4080], 1_499_349, Mirror::Centered),
+        (78, [710, 2125, 1694, 3196], 605_884, Mirror::Centered),
+        (82, [2850, 2218, 3600, 3102], 420_365, Mirror::Centered),
+        (66, [3387, 1684, 3813, 4087], 427_349, Mirror::Centered),
+        (122, [1374, 3874, 2697, 4051], 168_913, Mirror::Pair(53)),
+        (53, [1374, 1267, 2690, 1444], 168_102, Mirror::Pair(122)),
+        (93, [3781, 2957, 4067, 3131], 42_211, Mirror::Pair(80)),
+        (80, [3784, 2197, 4069, 2372], 42_229, Mirror::Pair(93)),
+        (90, [3769, 2753, 4065, 2948], 48_509, Mirror::Pair(86)),
+        (86, [3780, 2380, 4077, 2576], 48_691, Mirror::Pair(90)),
+        (105, [370, 3443, 1298, 3723], 97_184, Mirror::PartOf(38)),
+    ];
+    for &(id, bbox, area, mirror) in table {
+        let piece = pieces.piece(id).unwrap();
+        assert_eq!(
+            (piece.bbox, piece.area, piece.mirror),
+            (bbox, area, mirror),
+            "piece {id}"
+        );
+    }
+    for id in [31, 41, 51] {
+        assert_eq!(pieces.piece(id).unwrap().mirror, Mirror::None, "piece {id}");
+    }
+    for ((x, y), id) in [
+        ((2545, 3465), 84),
+        ((2545, 1853), 59),
+        ((600, 3200), 38),
+        ((158, 3484), 38),
+        ((3913, 3040), 93),
+        ((3915, 2288), 80),
+    ] {
+        assert_eq!(pieces.piece_at(x, y), Some(id), "probe ({x}, {y})");
+    }
+
+    // Materials: Region 1 = carbon, Region 2 = other; Region 0 (full) and 3, 4 (empty) ignored.
+    use lmueditor_core::pieces::Material;
+    assert_eq!(
+        pieces.region_layers,
+        vec![(119, Material::Carbon), (120, Material::Other)]
+    );
+    let count = |m: Material| pieces.materials.iter().filter(|&&v| v == m as u8).count();
+    assert_eq!(count(Material::Carbon), 4_779_971);
+    // "other" pixels under carbon count as carbon (carbon is drawn on top).
+    assert!(count(Material::Other) <= 267_067);
+    // The inner faces of the fins are carbon in the template.
+    assert!(pieces.piece(86).unwrap().materials[Material::Carbon as usize] > 0.5);
+    assert!(pieces.piece(90).unwrap().materials[Material::Carbon as usize] > 0.5);
 }

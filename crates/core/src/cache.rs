@@ -105,6 +105,7 @@ impl LayerCache {
         let file = PsdFile::parse(&bytes)?;
         fs::create_dir_all(&dir)?;
         let _ = fs::remove_file(dir.join(MANIFEST)); // invalid until fully rebuilt
+        crate::pieces::Pieces::clear_cache(&dir);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(BUILD_THREADS)
             .build()
