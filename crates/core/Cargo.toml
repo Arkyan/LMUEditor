@@ -6,3 +6,13 @@ publish.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+flate2.workspace = true
+zstd.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+sha2.workspace = true
+
