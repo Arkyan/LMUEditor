@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use eframe::egui;
 use lmueditor_core::game::{self, GameFolders};
 
-use crate::texts;
+use crate::{texts, theme};
 
 /// What the window asks the app to do after this frame.
 pub enum SettingsChange {
@@ -29,18 +29,27 @@ impl SettingsWindow {
             .collapsible(false)
             .resizable(false)
             .default_width(620.0)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
             .show(ctx, |ui| {
                 let mut folders = current.clone();
                 let mut edited = false;
 
-                ui.strong(texts::TEMPLATES_DIR);
-                ui.weak(texts::TEMPLATES_DIR_HELP);
+                ui.label(egui::RichText::new(texts::TEMPLATES_DIR).font(theme::semibold(13.5)));
+                ui.label(
+                    egui::RichText::new(texts::TEMPLATES_DIR_HELP)
+                        .small()
+                        .color(theme::TEXT_WEAK),
+                );
                 edited |= folder_row(ui, "templates", &mut folders.templates);
                 ui.label(templates_state(folders.templates.as_ref()));
                 ui.add_space(10.0);
 
-                ui.strong(texts::LIVERIES_DIR);
-                ui.weak(texts::LIVERIES_DIR_HELP);
+                ui.label(egui::RichText::new(texts::LIVERIES_DIR).font(theme::semibold(13.5)));
+                ui.label(
+                    egui::RichText::new(texts::LIVERIES_DIR_HELP)
+                        .small()
+                        .color(theme::TEXT_WEAK),
+                );
                 edited |= folder_row(ui, "liveries", &mut folders.liveries);
                 ui.label(liveries_state(folders.liveries.as_ref()));
                 ui.add_space(10.0);
@@ -112,12 +121,11 @@ fn templates_state(dir: Option<&PathBuf>) -> egui::RichText {
     match dir {
         None => egui::RichText::new(texts::NOT_SET).weak(),
         Some(d) => match game::list_templates(d) {
-            Ok(v) if !v.is_empty() => egui::RichText::new(texts::templates_found(v.len())),
-            Ok(_) => egui::RichText::new(texts::NO_TEMPLATE_IN_DIR)
-                .color(egui::Color32::from_rgb(230, 170, 60)),
-            Err(_) => {
-                egui::RichText::new(texts::DIR_MISSING).color(egui::Color32::from_rgb(230, 90, 80))
+            Ok(v) if !v.is_empty() => {
+                egui::RichText::new(texts::templates_found(v.len())).color(theme::TEXT_WEAK)
             }
+            Ok(_) => egui::RichText::new(texts::NO_TEMPLATE_IN_DIR).color(theme::ACCENT),
+            Err(_) => egui::RichText::new(texts::DIR_MISSING).color(theme::DANGER),
         },
     }
 }
@@ -127,7 +135,7 @@ fn liveries_state(dir: Option<&PathBuf>) -> egui::RichText {
         None => egui::RichText::new(texts::NOT_SET).weak(),
         Some(d) if d.is_dir() => {
             let n = std::fs::read_dir(d).map(|r| r.count()).unwrap_or(0);
-            egui::RichText::new(texts::liveries_found(n))
+            egui::RichText::new(texts::liveries_found(n)).color(theme::TEXT_WEAK)
         }
         // Normal before the first custom livery: the game creates it.
         Some(_) => egui::RichText::new(texts::LIVERIES_NOT_CREATED).weak(),

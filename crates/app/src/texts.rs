@@ -3,17 +3,26 @@
 use lmueditor_core::PsdError;
 
 pub const WINDOW_TITLE: &str = "LMUEditor";
-pub const MENU_FILE: &str = "Fichier";
 pub const OPEN_PSD: &str = "Ouvrir un PSD…";
-pub const QUIT: &str = "Quitter";
+pub const OPEN_PSD_HINT: &str = "Ouvrir un fichier PSD (Ctrl+O)";
 pub const DIALOG_FILTER_PSD: &str = "Template Photoshop";
-pub const NO_PROJECT: &str = "Aucun template ouvert. Fichier ▸ Ouvrir un PSD… (Ctrl+O)";
+pub const NO_PROJECT_TITLE: &str = "Aucun template ouvert";
+pub const NO_PROJECT_HELP: &str =
+    "Choisis une voiture dans la liste à gauche, ou ouvre un PSD avec Ctrl+O.";
+pub const LOADING: &str = "Ouverture du template…";
+pub const LOADING_FIRST: &str =
+    "La première ouverture décode les calques (environ une seconde), ensuite c'est immédiat.";
+pub const VIEW_HELP: &str =
+    "Molette : zoom · Glisser : déplacer · Double-clic ou F : ajuster · 1 : 100 %";
+
+// --- Layers
 pub const LAYERS: &str = "Calques";
 pub const SEARCH_HINT: &str = "Rechercher un calque…";
 pub const NO_MATCH: &str = "Aucun calque ne correspond.";
+pub const EYE_HINT: &str = "Afficher / masquer · Alt+clic : solo";
 pub const HIDDEN: &str = "masqué";
-pub const NO_PIXELS: &str = "sans pixels";
-pub const SELECTED_LAYER: &str = "Calque sélectionné";
+pub const HIDDEN_IN_PSD: &str = "Masqué dans le PSD";
+pub const NO_PIXELS: &str = "Sans pixels";
 pub const FIELD_INDEX: &str = "Index";
 pub const FIELD_GROUP: &str = "Groupe";
 pub const FIELD_BOX: &str = "Boîte";
@@ -21,30 +30,15 @@ pub const FIELD_SIZE: &str = "Taille";
 pub const FIELD_BLEND: &str = "Fusion";
 pub const FIELD_OPACITY: &str = "Opacité";
 pub const FIELD_MASK: &str = "Masque";
-pub const FIELD_VISIBILITY: &str = "Visibilité";
+pub const FIELD_IN_PSD: &str = "Dans le PSD";
+pub const FIELD_IN_VIEW: &str = "À l'écran";
 pub const VISIBLE: &str = "visible";
 pub const HIDDEN_BY_GROUP: &str = "masqué par son groupe";
 pub const NONE: &str = "—";
 pub const MASK_DISABLED: &str = "désactivé";
 
-pub fn opening(path: &str) -> String {
-    format!("Ouverture de {path}… (la première fois, les calques sont décodés : quelques secondes)")
-}
-
-pub fn opened(path: &str, layers: usize, from_cache: bool, secs: f32) -> String {
-    let how = if from_cache {
-        "depuis le cache"
-    } else {
-        "calques décodés et mis en cache"
-    };
-    format!("{path} — {layers} calques, ouvert en {secs:.2} s ({how})")
-}
-
-pub fn project_summary(w: u32, h: u32, layers: usize, with_pixels: usize) -> String {
-    format!(
-        "Texture {w} × {h} — {layers} calques, dont {with_pixels} avec des pixels.\n\
-         L'affichage de la texture arrive à l'étape suivante."
-    )
+pub fn visible_count(shown: usize, total: usize) -> String {
+    format!("{shown} / {total} affichés")
 }
 
 pub fn bbox(b: [i32; 4]) -> String {
@@ -67,6 +61,20 @@ pub fn blend_name(key: &str) -> String {
     format!("{name} ({})", key.trim())
 }
 
+// --- Status bar
+pub fn opened(layers: usize, from_cache: bool, secs: f32) -> String {
+    let how = if from_cache {
+        "depuis le cache"
+    } else {
+        "décodé et mis en cache"
+    };
+    format!("{layers} calques · ouvert en {secs:.2} s ({how})")
+}
+
+pub fn zoom(pixel_zoom: f32) -> String {
+    format!("{:.0} %", pixel_zoom * 100.0)
+}
+
 pub fn open_error(path: &str, err: &PsdError) -> String {
     let why = match err {
         PsdError::Io(e) => format!("lecture impossible ({e})"),
@@ -82,7 +90,7 @@ pub fn open_error(path: &str, err: &PsdError) -> String {
 }
 
 // --- Game folders (settings window) and template browser
-pub const MENU_SETTINGS: &str = "Dossiers du jeu…";
+pub const MENU_SETTINGS: &str = "Dossiers du jeu";
 pub const SETTINGS_TITLE: &str = "Dossiers du jeu";
 pub const TEMPLATES_DIR: &str = "Templates de livrées";
 pub const TEMPLATES_DIR_HELP: &str = r"Le dossier Support\LiveryTemplates du jeu (ou une copie) : ses PSD apparaissent dans l'onglet Templates.";
@@ -101,27 +109,27 @@ pub const LIVERIES_NOT_CREATED: &str =
 pub const TAB_TEMPLATES: &str = "Templates";
 pub const TAB_LAYERS: &str = "Calques";
 pub const TEMPLATES_NOT_SET: &str =
-    "Dossier des templates non défini. Fichier ▸ Dossiers du jeu… pour le choisir.";
+    "Dossier des templates non défini : bouton « Dossiers du jeu » en haut à droite.";
 pub const SEARCH_CAR_HINT: &str = "Rechercher une voiture…";
-pub const CLASS_HYPERCAR: &str = "Hypercar";
+pub const CLASS_HYPERCAR: &str = "HYPERCAR";
 pub const CLASS_LMP2: &str = "LMP2";
 pub const CLASS_LMP3: &str = "LMP3";
 pub const CLASS_GTE: &str = "GTE";
 pub const CLASS_GT3: &str = "LMGT3";
-pub const CLASS_OTHER: &str = "Autres";
+pub const CLASS_OTHER: &str = "AUTRES";
 pub const SETTINGS_SAVE_FAILED: &str = "Impossible d'enregistrer les réglages";
 
 pub fn templates_found(n: usize) -> String {
-    format!("✔ {n} templates trouvés.")
+    format!("{n} templates trouvés")
 }
 
 pub fn liveries_found(n: usize) -> String {
-    format!("✔ Dossier présent ({n} éléments).")
+    format!("Dossier présent ({n} éléments)")
 }
 
 pub fn template_hover(path: &str, cached: bool) -> String {
     if cached {
-        format!("{path}\n⚡ déjà en cache : ouverture immédiate")
+        format!("{path}\nDéjà en cache : ouverture immédiate")
     } else {
         format!("{path}\nPremière ouverture : les calques seront décodés (environ une seconde)")
     }

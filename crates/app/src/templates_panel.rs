@@ -2,11 +2,13 @@
 
 use std::path::{Path, PathBuf};
 
-use eframe::egui;
+use eframe::egui::{self, Align2, Rect, Sense, Vec2};
 use lmueditor_core::cache;
 use lmueditor_core::game::{self, CarClass, TemplateEntry};
 
-use crate::texts;
+use crate::{texts, theme};
+
+const ROW_H: f32 = 28.0;
 
 #[derive(Default)]
 pub struct TemplatesPanel {
@@ -41,14 +43,19 @@ impl TemplatesPanel {
 
     /// Returns the template to open, if one was clicked.
     pub fn ui(&mut self, ui: &mut egui::Ui, current: Option<&Path>, busy: bool) -> Option<PathBuf> {
-        let mut clicked = None;
         let Some(dir) = &self.dir else {
-            ui.weak(texts::TEMPLATES_NOT_SET);
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(texts::TEMPLATES_NOT_SET).color(theme::TEXT_WEAK));
             return None;
         };
         if self.error {
-            ui.colored_label(egui::Color32::from_rgb(230, 90, 80), texts::DIR_MISSING);
-            ui.weak(dir.display().to_string());
+            ui.add_space(8.0);
+            ui.colored_label(theme::DANGER, texts::DIR_MISSING);
+            ui.label(
+                egui::RichText::new(dir.display().to_string())
+                    .small()
+                    .color(theme::TEXT_WEAK),
+            );
             return None;
         }
         ui.add(
@@ -56,11 +63,13 @@ impl TemplatesPanel {
                 .hint_text(texts::SEARCH_CAR_HINT)
                 .desired_width(f32::INFINITY),
         );
-        ui.separator();
+        ui.add_space(4.0);
         let needle = self.filter.trim().to_lowercase();
+        let mut clicked = None;
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 1.0;
                 let mut class = None;
                 for (e, fresh) in &self.entries {
                     if !needle.is_empty() && !e.car.to_lowercase().contains(&needle) {
@@ -68,28 +77,60 @@ impl TemplatesPanel {
                     }
                     if class != Some(e.class) {
                         class = Some(e.class);
-                        ui.add_space(4.0);
-                        ui.strong(class_name(e.class));
-                    }
-                    let mut label =
-                        format!("{}   {:.0} Mo", e.car, e.size_bytes as f64 / 1_048_576.0);
-                    if *fresh {
-                        label.push_str("  ⚡");
+                        ui.add_space(if class.is_some() { 10.0 } else { 2.0 });
+                        ui.label(
+                            egui::RichText::new(class_name(e.class))
+                                .font(theme::semibold(11.0))
+                                .color(theme::TEXT_FAINT),
+                        );
+                        ui.add_space(2.0);
                     }
                     let selected = current == Some(e.path.as_path());
-                    let resp = ui
-                        .add_enabled(!busy, egui::Button::selectable(selected, label))
-                        .on_hover_text(texts::template_hover(
-                            &e.path.display().to_string(),
-                            *fresh,
-                        ));
-                    if resp.clicked() {
+                    if row(ui, e, *fresh, selected, busy) {
                         clicked = Some(e.path.clone());
                     }
                 }
             });
         clicked
     }
+}
+
+fn row(ui: &mut egui::Ui, e: &TemplateEntry, cached: bool, selected: bool, busy: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width(), ROW_H),
+        if busy { Sense::hover() } else { Sense::click() },
+    );
+    let painter = ui.painter_at(rect);
+    if selected {
+        painter.rect_filled(rect, 5.0, theme::ACCENT_BG);
+    } else if resp.hovered() && !busy {
+        painter.rect_filled(rect, 5.0, theme::SURFACE);
+    }
+    let size = format!("{:.0} Mo", e.size_bytes as f64 / 1_048_576.0);
+    painter.text(
+        egui::pos2(rect.max.x - 10.0, rect.center().y),
+        Align2::RIGHT_CENTER,
+        size,
+        theme::mono(11.0),
+        theme::TEXT_FAINT,
+    );
+    if cached {
+        painter.circle_filled(
+            egui::pos2(rect.max.x - 62.0, rect.center().y),
+            2.5,
+            theme::ACCENT,
+        );
+    }
+    let name_rect = Rect::from_min_max(rect.min, egui::pos2(rect.max.x - 72.0, rect.max.y));
+    let color = theme::TEXT;
+    let galley = painter.layout_no_wrap(e.car.clone(), egui::FontId::proportional(13.0), color);
+    painter.with_clip_rect(name_rect).galley(
+        egui::pos2(rect.min.x + 10.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        color,
+    );
+    let resp = resp.on_hover_text(texts::template_hover(&e.path.display().to_string(), cached));
+    resp.clicked()
 }
 
 fn class_name(c: CarClass) -> &'static str {
