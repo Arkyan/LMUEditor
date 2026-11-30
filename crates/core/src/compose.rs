@@ -101,6 +101,25 @@ impl Composite {
         (r[2] > r[0] && r[3] > r[1]).then(|| r.map(|v| v as u32))
     }
 
+    /// Visible layers drawing something at (x, y), top to bottom, with their alpha there.
+    pub fn layers_at(&self, layers: &[LayerInfo], x: u32, y: u32) -> Vec<(usize, u8)> {
+        let (x, y) = (x as i32, y as i32);
+        (0..self.visible.len())
+            .rev()
+            .filter(|&i| self.visible[i])
+            .filter_map(|i| {
+                let [l, t, r, b] = layers[i].bbox;
+                if x < l || x >= r || y < t || y >= b {
+                    return None;
+                }
+                let img = self.decoded.get(&i)?;
+                let a =
+                    img.pixels[((y - t) as usize * img.width as usize + (x - l) as usize) * 4 + 3];
+                (a > 0).then_some((i, a))
+            })
+            .collect()
+    }
+
     /// Keeps decoded only the visible layers (the rest stays compressed in the disk cache).
     fn sync_decoded(&mut self, cache: &LayerCache) -> Result<(), PsdError> {
         self.decoded.retain(|i, _| self.visible[*i]);

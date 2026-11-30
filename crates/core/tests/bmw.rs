@@ -115,6 +115,15 @@ fn composite_matches_pillow_reference() {
         eprintln!("reference composite not found at {}", reference.display());
     }
 
+    // Layers drawing at a point, top first: the FIA | ACO sticker on the left door sits on the base.
+    let at: Vec<usize> = c
+        .layers_at(p.layers(), 1590, 3588)
+        .into_iter()
+        .map(|(i, _)| i)
+        .collect();
+    // (the mask layer is transparent inside pieces, so it draws nothing here)
+    assert_eq!(at, vec![95, 0]);
+
     // Hiding then showing a layer gives back exactly the same texture.
     let before = c.image.levels[0].clone();
     let t0 = std::time::Instant::now();
