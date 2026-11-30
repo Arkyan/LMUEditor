@@ -1,4 +1,5 @@
-//! The seven read-only MCP tools. One tool set, two backends:
+//! The MCP tools: eight that read, five that change the livery open in the editor (its own
+//! layers, never the template). One tool set, two backends:
 //! * `Local`: inside the editor, reads the shared state directly (served over HTTP);
 //! * `Remote`: in the `lmueditor-mcp` stdio bridge, forwards each call to the editor and
 //!   answers `editor_not_running` when it is closed.
@@ -28,11 +29,15 @@ use lmueditor_core::profile;
 use crate::render::{Overlays, RenderInput, render_region};
 use crate::state::{ProjectState, Shared};
 
-pub const INSTRUCTIONS: &str = "LMUEditor: read-only view of the Le Mans Ultimate livery template \
-open in the user's editor. Coordinates are texture pixels (0-4095), origin top-left; boxes are \
-(x0, y0, x1, y1) with x1, y1 excluded. Pieces are UV islands numbered like the livery skill; the \
-mirror of (x, y) is (x, axis2 - y). When the user says 'look at my pin' or points at something, \
-call list_pins / get_selection / get_view first, then probe or render_region for details.";
+pub const INSTRUCTIONS: &str = "LMUEditor: the Le Mans Ultimate livery template open in the \
+user's editor, and the livery of their library being made on it. Coordinates are texture pixels \
+(0-4095), origin top-left; boxes are (x0, y0, x1, y1) with x1, y1 excluded. Pieces are UV islands \
+numbered like the livery skill; the mirror of (x, y) is (x, axis2 - y). When the user says 'look \
+at my pin' or points at something, call list_pins / get_selection / get_view first, then probe or \
+render_region for details. A livery is built from layers (list_livery_layers): fill_piece paints \
+a piece, add_layer adds an image (logo) or a text, update_layer / remove_layer change them; the \
+template's stickers stay on top, as in the game. Check the result with render_region, then \
+export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
 // ---------------------------------------------------------------- arguments
 
@@ -72,6 +77,86 @@ pub struct RenderRegionArgs {
 
 #[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct NoArgs {}
+
+/// Fields of a livery layer. Every field is optional in update_layer.
+#[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct LayerArgs {
+    /// add_layer: "fill", "image" or "text".
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// Name shown in the editor's layer list ("TOTAL left door").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Colour of a fill or a text, "#rrggbb".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// Fill: the piece it paints. Image or text: the piece it is limited to (it is cut at the
+    /// piece's edges). 0 = every piece. Default for a new image or text: none (any piece).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<u16>,
+    /// Image: path of a PNG, JPEG, TGA or BMP on this computer; it is copied into the
+    /// livery's sources folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    /// Text: what it says (several lines with \n, centred).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Text: a Windows font file ("ariblk.ttf", "impact.ttf", "bahnschrift.ttf") or a font
+    /// file path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// Text: font size in texture pixels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    /// Image: width in texture pixels (height follows the image's proportions).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    /// Image or text: centre x. Default for a new layer: the roomiest point of `piece`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub x: Option<f32>,
+    /// Image or text: centre y.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub y: Option<f32>,
+    /// Image or text: clockwise rotation in degrees (-90 on the roof reads from the front).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<f32>,
+    /// 0 to 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    /// Image or text: sticker material in the region map (default true, like the skill's logos).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sticker: Option<bool>,
+    /// add_layer: put it just above this layer id (default: on top; a fill of every piece
+    /// goes at the bottom).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<u32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct UpdateLayerArgs {
+    /// Layer id (list_livery_layers).
+    pub id: u32,
+    #[serde(flatten)]
+    pub fields: LayerArgs,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct LayerIdArgs {
+    /// Layer id (list_livery_layers).
+    pub id: u32,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct FillPieceArgs {
+    /// The piece to paint (0 = every piece: the base colour).
+    pub piece: u16,
+    /// "#rrggbb"
+    pub color: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+}
 
 // ---------------------------------------------------------------- backend
 
@@ -196,6 +281,56 @@ impl LmuTools {
                 })
             }
         }
+    }
+
+    /// Hands a change to the editor and waits for its answer.
+    async fn command(&self, name: &str, args: Value) -> Result<CallToolResult, McpError> {
+        let shared = match &self.backend {
+            Backend::Remote(r) => return Ok(r.call(name, args).await),
+            Backend::Local(shared) => shared,
+        };
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let waker = {
+            let mut state = shared
+                .write()
+                .map_err(|_| McpError::internal_error("state lock poisoned", None))?;
+            match &state.project {
+                None => {
+                    return Ok(tool_error(
+                        "no_project",
+                        "No template is open in LMUEditor. Ask the user to open one.",
+                    ));
+                }
+                Some(p) if p.document.is_none() => {
+                    return Ok(tool_error(
+                        "no_livery",
+                        "Only a template is open. Ask the user to create or open a livery from \
+                         LMUEditor's home screen (Mes livrées): changes go into a livery, never \
+                         into the template.",
+                    ));
+                }
+                Some(_) => {}
+            }
+            state.commands.push(crate::state::Command {
+                tool: name.to_owned(),
+                args,
+                reply: tx,
+            });
+            state.waker.clone()
+        };
+        if let Some(wake) = waker {
+            wake();
+        }
+        Ok(
+            match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+                Ok(Ok(Ok(v))) => ok_json(v),
+                Ok(Ok(Err(e))) => tool_error("rejected", &e),
+                _ => tool_error(
+                    "editor_busy",
+                    "LMUEditor did not answer (a dialog may be open, or it was closed).",
+                ),
+            },
+        )
     }
 }
 
@@ -424,6 +559,68 @@ impl LmuTools {
             }
         })
         .await
+    }
+
+    #[tool(
+        description = "Layers of the livery being made (bottom to top): id, name, type (fill, image, text), visible, opacity and their settings (colour, piece, file, text, font, size, width, place: x, y, rotation, clip, sticker). Empty when only a template is open."
+    )]
+    async fn list_livery_layers(&self) -> Result<CallToolResult, McpError> {
+        self.run("list_livery_layers", json!({}), |p| {
+            ok_json(json!({
+                "livery": p.document.as_ref().map(|d| d.name.clone()),
+                "layers": p.document.as_ref().map(|d| d.layers.clone()).unwrap_or_default(),
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Adds a layer to the livery: type fill (colour over a piece, or every piece with piece 0 or none), image (a logo file, placed by its centre and width) or text (text, font, size, colour). Images and texts go by default on the roomiest point of `piece` and are cut at its edges. Returns the new layer and its id."
+    )]
+    async fn add_layer(
+        &self,
+        Parameters(args): Parameters<LayerArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("add_layer", forward).await
+    }
+
+    #[tool(
+        description = "Changes a livery layer: only the fields given (move with x, y; resize with width or size; rotation; colour; text; piece; visible; opacity; name). Returns the layer."
+    )]
+    async fn update_layer(
+        &self,
+        Parameters(args): Parameters<UpdateLayerArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("update_layer", forward).await
+    }
+
+    #[tool(description = "Removes a livery layer (the user can undo it).")]
+    async fn remove_layer(
+        &self,
+        Parameters(args): Parameters<LayerIdArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("remove_layer", forward).await
+    }
+
+    #[tool(
+        description = "Paints a piece with a colour: a fill layer. piece 0 = every piece, the livery's base colour (it goes under the other layers)."
+    )]
+    async fn fill_piece(
+        &self,
+        Parameters(args): Parameters<FillPieceArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("fill_piece", forward).await
+    }
+
+    #[tool(
+        description = "Saves the livery and writes customskin.tga and customskin_region.tga (4096 px, 24-bit, uncompressed) into its folder, ready for the game's UserData/Liveries. Takes a few seconds."
+    )]
+    async fn export(&self) -> Result<CallToolResult, McpError> {
+        self.command("export", json!({})).await
     }
 
     #[tool(

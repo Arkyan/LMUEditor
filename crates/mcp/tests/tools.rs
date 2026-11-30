@@ -78,13 +78,19 @@ async fn tools_over_http_on_the_bmw() {
     assert_eq!(
         names,
         [
+            "add_layer",
+            "export",
+            "fill_piece",
             "get_project",
             "get_selection",
             "get_view",
             "list_layers",
+            "list_livery_layers",
             "list_pins",
             "probe",
-            "render_region"
+            "remove_layer",
+            "render_region",
+            "update_layer"
         ]
     );
     let r = call("get_project", json!({})).await.unwrap();
@@ -192,6 +198,7 @@ async fn tools_over_http_on_the_bmw() {
         p.document = Some(lmueditor_mcp::Document {
             name: "Raccoon".into(),
             dir: PathBuf::from("C:/liveries/raccoon"),
+            layers: Vec::new(),
         });
     }
     let p = json_of(&call("get_project", json!({})).await.unwrap());
@@ -211,4 +218,117 @@ async fn tools_over_http_on_the_bmw() {
     .unwrap();
     assert_eq!(json_of(&bad)["error"], "bad_region");
     client.cancel().await.unwrap();
+}
+
+/// The changes go to the editor as commands; it answers them on its frame.
+#[tokio::test(flavor = "multi_thread")]
+async fn changes_are_handed_to_the_editor() {
+    let Some(path) = bmw() else {
+        return;
+    };
+    let shared = lmueditor_mcp::shared();
+    let server = lmueditor_mcp::serve_http(shared.clone(), 0).unwrap();
+    let client = ClientConfig::default()
+        .serve(StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(format!("http://{}/mcp", server.addr)),
+        ))
+        .await
+        .unwrap();
+    let call = |name: &'static str, args: Value| {
+        let mut params = CallToolRequestParams::new(name);
+        if let Value::Object(m) = args {
+            params = params.with_arguments(m);
+        }
+        client.call_tool(params)
+    };
+    let fill = json!({"piece": 84, "color": "#c8202c"});
+    assert_eq!(
+        json_of(&call("fill_piece", fill.clone()).await.unwrap())["error"],
+        "no_project"
+    );
+
+    // A template alone: changes are refused, they only go into a livery.
+    let project = Project::open(&path).unwrap();
+    let composite =
+        Composite::new(&project.cache, 4096, default_visibility(project.layers())).unwrap();
+    shared.write().unwrap().project = Some(ProjectState {
+        psd_path: path.clone(),
+        size: 4096,
+        cache: project.cache.clone(),
+        composite: Arc::new(RwLock::new(composite)),
+        pieces: None,
+        profile: None,
+        pins: Vec::new(),
+        selection: None,
+        view: None,
+        livery: None,
+        livery_materials: None,
+        document: None,
+    });
+    assert_eq!(
+        json_of(&call("fill_piece", fill.clone()).await.unwrap())["error"],
+        "no_livery"
+    );
+
+    // A livery: a stand-in for the editor answers each command, woken by the waker.
+    let woken = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let mut s = shared.write().unwrap();
+        s.project.as_mut().unwrap().document = Some(lmueditor_mcp::Document {
+            name: "Raccoon".into(),
+            dir: PathBuf::from("C:/liveries/raccoon"),
+            layers: Vec::new(),
+        });
+        let w = woken.clone();
+        s.waker = Some(Arc::new(move || {
+            w.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }));
+    }
+    let editor = {
+        let shared = shared.clone();
+        std::thread::spawn(move || {
+            for _ in 0..200 {
+                let commands = std::mem::take(&mut shared.write().unwrap().commands);
+                for c in commands {
+                    let answer = if c.tool == "remove_layer" {
+                        Err("no layer 9".to_owned())
+                    } else {
+                        Ok(json!({"tool": c.tool, "args": c.args}))
+                    };
+                    let _ = c.reply.send(answer);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+        })
+    };
+    let r = json_of(&call("fill_piece", fill).await.unwrap());
+    assert_eq!(r["tool"], "fill_piece");
+    assert_eq!(r["args"]["piece"], 84);
+    let r = json_of(
+        &call(
+            "add_layer",
+            json!({"type": "text", "text": "RACCOON", "rotation": -90}),
+        )
+        .await
+        .unwrap(),
+    );
+    assert_eq!(r["args"]["type"], "text");
+    assert_eq!(r["args"]["rotation"], -90.0);
+    let r = json_of(
+        &call("update_layer", json!({"id": 2, "x": 100}))
+            .await
+            .unwrap(),
+    );
+    assert_eq!(
+        (r["args"]["id"].clone(), r["args"]["x"].clone()),
+        (json!(2), json!(100.0))
+    );
+    let r = call("remove_layer", json!({"id": 9})).await.unwrap();
+    assert_eq!(r.is_error, Some(true));
+    assert_eq!(json_of(&r)["error"], "rejected");
+    assert!(woken.load(std::sync::atomic::Ordering::SeqCst) >= 4);
+    let listed = json_of(&call("list_livery_layers", json!({})).await.unwrap());
+    assert_eq!(listed["livery"], "Raccoon");
+    client.cancel().await.unwrap();
+    editor.join().unwrap();
 }

@@ -7,6 +7,7 @@ use std::sync::{Arc, RwLock};
 use lmueditor_core::LayerInfo;
 use lmueditor_core::cache::LayerCache;
 use lmueditor_core::compose::Composite;
+use lmueditor_core::edit::EditLayer;
 use lmueditor_core::pieces::Pieces;
 use lmueditor_core::pins::Pin;
 use lmueditor_core::profile::LoadedProfile;
@@ -41,11 +42,32 @@ pub struct ProjectState {
 }
 
 /// A livery of the user's library, open in the editor.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Document {
     pub name: String,
     pub dir: PathBuf,
+    /// Its layers, bottom to top.
+    pub layers: Vec<EditLayer>,
 }
+
+/// A change Claude asks for: the editor does it on its next frame and answers.
+pub struct Command {
+    pub tool: String,
+    pub args: serde_json::Value,
+    pub reply: Reply,
+}
+
+/// Where the editor answers a command.
+pub type Reply = tokio::sync::oneshot::Sender<Result<serde_json::Value, String>>;
+pub type ReplyReceiver = tokio::sync::oneshot::Receiver<Result<serde_json::Value, String>>;
+
+/// A command's answer channel.
+pub fn reply_channel() -> (Reply, ReplyReceiver) {
+    tokio::sync::oneshot::channel()
+}
+
+/// Wakes the editor up (it only redraws when something happens).
+pub type Waker = Arc<dyn Fn() + Send + Sync>;
 
 impl ProjectState {
     pub fn layers(&self) -> &[LayerInfo] {
@@ -56,6 +78,9 @@ impl ProjectState {
 #[derive(Default)]
 pub struct EditorState {
     pub project: Option<ProjectState>,
+    /// Changes waiting for the editor.
+    pub commands: Vec<Command>,
+    pub waker: Option<Waker>,
 }
 
 pub type Shared = Arc<RwLock<EditorState>>;
