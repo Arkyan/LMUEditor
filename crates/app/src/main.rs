@@ -8,23 +8,24 @@ mod templates_panel;
 mod texts;
 mod theme;
 mod viewer;
+mod widgets;
 
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
 
-use eframe::egui::{self, Align, Layout, Margin, RichText, Vec2};
+use eframe::egui::{self, Align, Align2, Layout, Margin, Rect, RichText, Sense, Vec2};
 use eframe::{egui_wgpu, wgpu};
 use layers_panel::LayerAction;
 use lmueditor_core::compose::{Composite, default_visibility};
-use lmueditor_core::game::TemplateEntry;
 use lmueditor_core::overlays::{self, Overlay};
 use lmueditor_core::pieces::{Mirror, Pieces};
 use lmueditor_core::pins::Pins;
 use lmueditor_core::profile::{self, LoadedProfile};
 use lmueditor_core::{Project, PsdError, Settings};
 use settings_window::SettingsChange;
+use templates_panel::BrowserAction;
 
 fn main() -> eframe::Result {
     tracing_subscriber::fmt()
@@ -45,7 +46,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(texts::WINDOW_TITLE)
             .with_inner_size([1440.0, 900.0])
-            .with_min_inner_size([900.0, 560.0]),
+            .with_min_inner_size([1000.0, 600.0]),
         wgpu_options,
         ..Default::default()
     };
@@ -79,7 +80,6 @@ type OpenResult = (PathBuf, Result<Opened, PsdError>);
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum SideTab {
     #[default]
-    Templates,
     Layers,
     Pins,
 }
@@ -89,13 +89,17 @@ struct EditorApp {
     settings: Settings,
     settings_window: settings_window::SettingsWindow,
     templates: templates_panel::TemplatesPanel,
+    /// Template browser shown as a dialog (when a template is already open).
+    browser_open: bool,
+    help_open: bool,
+    /// Where the "?" button is: a click on it must not count as "clicked elsewhere".
+    help_button: Option<Rect>,
     tab: SideTab,
     project: Option<Project>,
     composite: Option<Arc<RwLock<Composite>>>,
     pieces: Option<Arc<Pieces>>,
     /// State read by the MCP server (Claude).
     shared: lmueditor_mcp::Shared,
-    /// "Claude (MCP) : 127.0.0.1:47821", or why it could not start.
     mcp_status: Option<McpStatus>,
     pieces_error: Option<String>,
     profile: Option<LoadedProfile>,
@@ -167,6 +171,7 @@ impl EditorApp {
             return;
         }
         self.error = None;
+        self.browser_open = false;
         let (tx, rx) = channel();
         std::thread::spawn(move || {
             let t0 = Instant::now();
@@ -427,19 +432,26 @@ impl EditorApp {
         }
     }
 
-    /// Selects a piece (or nothing) and highlights it with its mirror.
+    /// Selects a piece (or nothing) and highlights it; its mirror gets a "Symétrique" tag.
     fn select(&mut self, ctx: &egui::Context, id: Option<u16>) {
         self.selected = id;
         let mut items = Vec::new();
         if let (Some(p), Some(id)) = (&self.pieces, id) {
-            if let Some((bbox, w, h, rgba)) = overlays::highlight(p, id, [242, 169, 59]) {
-                items.push((bbox, w, h, rgba, id.to_string(), [242, 169, 59]));
+            if let Some((bbox, w, h, rgba)) = overlays::highlight(p, id, theme::SELECTION_RGB) {
+                items.push((bbox, w, h, rgba, None, theme::SELECTION_RGB));
             }
             let prof = self.profile.as_ref().map(|lp| &lp.profile);
             if let Some((Mirror::Pair(m), _)) = profile::mirror_of(p, prof, id)
-                && let Some((bbox, w, h, rgba)) = overlays::highlight(p, m, viewer::MIRROR_COLOR)
+                && let Some((bbox, w, h, rgba)) = overlays::highlight(p, m, theme::MIRROR_RGB)
             {
-                items.push((bbox, w, h, rgba, m.to_string(), viewer::MIRROR_COLOR));
+                items.push((
+                    bbox,
+                    w,
+                    h,
+                    rgba,
+                    Some(texts::MIRROR_TAG.to_owned()),
+                    theme::MIRROR_RGB,
+                ));
             }
         }
         self.viewer.set_highlights(ctx, items);
@@ -480,43 +492,103 @@ impl EditorApp {
         }
     }
 
+    // ------------------------------------------------------------------ toolbar
+
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
-            let (logo, _) = ui.allocate_exact_size(Vec2::splat(18.0), egui::Sense::hover());
-            ui.painter().rect_filled(logo, 4.0, theme::ACCENT);
-            ui.painter().text(
-                logo.center(),
-                egui::Align2::CENTER_CENTER,
-                "L",
-                theme::semibold(12.0),
-                theme::BG,
-            );
-            ui.label(RichText::new("LMUEditor").font(theme::semibold(14.5)));
-            if let Some(p) = &self.project {
-                ui.label(RichText::new("/").color(theme::TEXT_FAINT));
-                let entry = TemplateEntry::from_path(p.psd_path.clone(), 0);
-                ui.label(RichText::new(entry.car).font(theme::semibold(14.0)));
-                ui.label(
-                    RichText::new(
-                        p.psd_path
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default(),
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let described = self
+                .project
+                .as_ref()
+                .map(|p| templates_panel::TemplatesPanel::describe(&p.psd_path));
+            if template_button(ui, described.as_ref()).clicked() && self.project.is_some() {
+                self.browser_open = true;
+            }
+
+            if self.project.is_some() {
+                divider(ui);
+                let has = |o: Overlay| self.viewer.available.contains(&o);
+                let (wire, materials, outlines, axis) = (
+                    has(Overlay::Wire),
+                    has(Overlay::Materials),
+                    has(Overlay::Pieces),
+                    self.viewer.axis_y.is_some(),
+                );
+                let shown = &mut self.viewer.shown;
+                ui.add_enabled_ui(wire, |ui| {
+                    widgets::toggle(
+                        ui,
+                        theme::icon::WIRE,
+                        texts::OVERLAY_WIRE,
+                        &mut shown.wire,
+                        texts::TIP_WIRE,
                     )
-                    .small()
-                    .color(theme::TEXT_WEAK),
+                });
+                ui.add_enabled_ui(materials, |ui| {
+                    widgets::toggle(
+                        ui,
+                        theme::icon::MATERIALS,
+                        texts::OVERLAY_MATERIALS,
+                        &mut shown.materials,
+                        texts::TIP_MATERIALS,
+                    )
+                });
+                ui.add_enabled_ui(outlines, |ui| {
+                    widgets::toggle(
+                        ui,
+                        theme::icon::OUTLINES,
+                        texts::OVERLAY_OUTLINES,
+                        &mut shown.pieces,
+                        texts::TIP_OUTLINES,
+                    )
+                });
+                ui.add_enabled_ui(axis, |ui| {
+                    widgets::toggle(
+                        ui,
+                        theme::icon::AXIS,
+                        texts::OVERLAY_AXIS,
+                        &mut shown.axis,
+                        texts::TIP_AXIS,
+                    )
+                });
+                widgets::toggle(
+                    ui,
+                    theme::icon::PIN,
+                    texts::OVERLAY_PINS,
+                    &mut shown.pins,
+                    texts::TIP_PINS,
                 );
             }
+
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui
-                    .add_enabled(self.loading.is_none(), egui::Button::new(texts::OPEN_PSD))
-                    .on_hover_text(texts::OPEN_PSD_HINT)
-                    .clicked()
-                {
-                    self.pick_and_open();
-                }
-                if ui.button(texts::MENU_SETTINGS).clicked() {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                if widgets::icon_button(ui, theme::icon::SETTINGS, texts::MENU_SETTINGS).clicked() {
                     self.settings_window.open = true;
+                }
+                let help = widgets::icon_button(ui, theme::icon::HELP, texts::HELP);
+                self.help_button = Some(help.rect);
+                if help.clicked() {
+                    self.help_open = !self.help_open;
+                }
+                if self.project.is_some() {
+                    divider(ui);
+                    if widgets::icon_button(ui, theme::icon::FIT, texts::ZOOM_FIT).clicked() {
+                        self.viewer.request_fit();
+                    }
+                    if widgets::icon_button(ui, theme::icon::PLUS, texts::ZOOM_IN).clicked() {
+                        self.viewer.zoom_by(1.25);
+                    }
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(52.0, 30.0), Sense::hover());
+                    ui.painter().text(
+                        r.center(),
+                        Align2::CENTER_CENTER,
+                        texts::zoom(self.pixel_zoom),
+                        theme::body(12.5),
+                        theme::TEXT_WEAK,
+                    );
+                    if widgets::icon_button(ui, theme::icon::MINUS, texts::ZOOM_OUT).clicked() {
+                        self.viewer.zoom_by(0.8);
+                    }
                 }
             });
         });
@@ -524,143 +596,255 @@ impl EditorApp {
 
     fn status_bar(&self, ui: &mut egui::Ui) {
         ui.horizontal_centered(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
             if let Some(err) = &self.error {
-                ui.label(RichText::new(err).color(theme::DANGER));
-                return;
-            }
-            if let (Some((x, y)), Some(c)) = (
+                ui.label(widgets::icon(theme::icon::WARNING, 12.0, theme::DANGER));
+                ui.label(RichText::new(err).size(12.0).color(theme::DANGER));
+            } else if let (Some((x, y)), Some(c)) = (
                 self.viewer.hover,
                 self.composite.as_ref().and_then(|c| c.read().ok()),
             ) {
-                ui.label(RichText::new(format!("x {x:>4}   y {y:>4}")).font(theme::mono(12.0)));
-                if let Some(id) = self.pieces.as_ref().and_then(|p| p.piece_at(x, y)) {
-                    ui.label(RichText::new(texts::piece_short(id)).font(theme::semibold(12.5)));
-                }
-                if let Some([r, g, b, a]) = c.image.pixel(x, y) {
-                    let (sw, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
+                ui.label(
+                    RichText::new(format!("x {x:>4}   y {y:>4}"))
+                        .font(theme::mono(11.5))
+                        .color(theme::TEXT_WEAK),
+                );
+                if let Some([r, g, b, _]) = c.image.pixel(x, y) {
+                    let (sw, _) = ui.allocate_exact_size(Vec2::splat(10.0), Sense::hover());
                     ui.painter()
-                        .rect_filled(sw, 3.0, egui::Color32::from_rgb(r, g, b));
+                        .rect_filled(sw, 2.0, egui::Color32::from_rgb(r, g, b));
                     ui.painter().rect_stroke(
                         sw,
-                        3.0,
+                        2.0,
                         egui::Stroke::new(1.0, theme::BORDER),
                         egui::StrokeKind::Outside,
                     );
-                    ui.label(
-                        RichText::new(format!("#{r:02X}{g:02X}{b:02X}  α {a}"))
-                            .font(theme::mono(12.0))
-                            .color(theme::TEXT_WEAK),
-                    );
                 }
-                ui.add_space(12.0);
+                let prof = self.profile.as_ref().map(|lp| &lp.profile);
+                if let Some(name) = self
+                    .piece_at(x, y)
+                    .and_then(|id| info_panel::piece_name(prof, id))
+                {
+                    ui.label(RichText::new(name).size(12.0).color(theme::TEXT_WEAK));
+                }
+            } else if self.project.is_some() {
+                ui.label(
+                    RichText::new(&self.info)
+                        .size(12.0)
+                        .color(theme::TEXT_FAINT),
+                );
             }
-            if self.project.is_some() {
-                ui.label(RichText::new(&self.info).small().color(theme::TEXT_WEAK));
-            }
+
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                match &self.mcp_status {
-                    Some(Ok(s)) => {
-                        ui.label(RichText::new(s).small().color(theme::TEXT_FAINT));
-                    }
-                    Some(Err(e)) => {
-                        ui.label(RichText::new(e).small().color(theme::DANGER));
-                    }
-                    None => {}
-                }
-                ui.add_space(10.0);
-                if self.project.is_some() {
-                    ui.label(RichText::new(texts::zoom(self.pixel_zoom)).font(theme::mono(12.0)));
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new(texts::VIEW_HELP)
-                            .small()
-                            .color(theme::TEXT_FAINT),
-                    );
-                }
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (ok, label, tip) = match &self.mcp_status {
+                    Some(Ok(tip)) => (true, texts::MCP_ON, tip.as_str()),
+                    Some(Err(tip)) => (false, texts::MCP_OFF, tip.as_str()),
+                    None => return,
+                };
+                let resp = ui.label(RichText::new(label).size(12.0).color(theme::TEXT_WEAK));
+                let (dot, _) = ui.allocate_exact_size(Vec2::new(8.0, 14.0), Sense::hover());
+                ui.painter().circle_filled(
+                    dot.center(),
+                    3.5,
+                    if ok { theme::OK } else { theme::DANGER },
+                );
+                resp.on_hover_text(tip);
             });
         });
     }
 
-    fn side_panel(&mut self, ui: &mut egui::Ui) -> Option<PathBuf> {
-        let mut to_open = None;
-        theme::card().inner_margin(Margin::same(3)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.columns(3, |cols| {
-                tab(
-                    &mut cols[0],
-                    &mut self.tab,
-                    SideTab::Templates,
-                    texts::TAB_TEMPLATES,
-                    true,
-                );
-                tab(
-                    &mut cols[1],
-                    &mut self.tab,
-                    SideTab::Layers,
-                    texts::TAB_LAYERS,
-                    self.project.is_some(),
-                );
-                tab(
-                    &mut cols[2],
-                    &mut self.tab,
-                    SideTab::Pins,
-                    texts::TAB_PINS,
-                    self.pins.is_some(),
-                );
-            });
-        });
-        ui.add_space(8.0);
-        match (self.tab, &self.project, &self.composite) {
-            (SideTab::Layers, Some(p), Some(c)) => {
-                let prof = self.profile.as_ref().map(|lp| &lp.profile);
-                let visible = c.read().map(|c| c.visible.clone()).unwrap_or_default();
-                if let LayerAction::SetVisible(v) = self.layers.ui(ui, p.layers(), &visible, prof) {
-                    let ctx = ui.ctx().clone();
-                    self.set_visibility(&ctx, v);
-                }
+    // ------------------------------------------------------------------ panels
+
+    fn side_panel(&mut self, ui: &mut egui::Ui) {
+        let pin_count = self.pins.as_ref().map(|p| p.pins.len());
+        ui.columns(2, |cols| {
+            if widgets::tab(
+                &mut cols[0],
+                theme::icon::LAYERS,
+                texts::TAB_LAYERS,
+                None,
+                self.tab == SideTab::Layers,
+            ) {
+                self.tab = SideTab::Layers;
             }
-            (SideTab::Pins, Some(_), _) if self.pins.is_some() => {
-                let prof = self.profile.as_ref().map(|lp| &lp.profile);
-                let pins = self.pins.as_mut().unwrap();
-                match pins_panel::list(ui, pins, self.selected_pin.as_deref(), prof) {
-                    pins_panel::PinAction::None => {}
-                    pins_panel::PinAction::Edited => self.save_pins(),
-                    pins_panel::PinAction::Delete(id) => self.delete_pin(&id),
-                    pins_panel::PinAction::Show(id) => {
-                        if let Some(p) = self.pins.as_ref().and_then(|ps| ps.get(&id)) {
-                            self.viewer.frame_point(p.x, p.y);
+            if widgets::tab(
+                &mut cols[1],
+                theme::icon::PIN,
+                texts::TAB_PINS,
+                pin_count.filter(|n| *n > 0),
+                self.tab == SideTab::Pins,
+            ) {
+                self.tab = SideTab::Pins;
+            }
+        });
+        widgets::separator(ui);
+        egui::Frame::new()
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| match (self.tab, &self.project, &self.composite) {
+                (SideTab::Pins, Some(_), _) if self.pins.is_some() => {
+                    let prof = self.profile.as_ref().map(|lp| &lp.profile);
+                    let pins = self.pins.as_mut().unwrap();
+                    match pins_panel::list(ui, pins, self.selected_pin.as_deref(), prof) {
+                        pins_panel::PinAction::None => {}
+                        pins_panel::PinAction::Edited => self.save_pins(),
+                        pins_panel::PinAction::Delete(id) => self.delete_pin(&id),
+                        pins_panel::PinAction::Show(id) => {
+                            if let Some(p) = self.pins.as_ref().and_then(|ps| ps.get(&id)) {
+                                self.viewer.frame_point(p.x, p.y);
+                            }
+                            self.selected_pin = Some(id);
                         }
-                        self.selected_pin = Some(id);
                     }
                 }
+                (_, Some(p), Some(c)) => {
+                    let prof = self.profile.as_ref().map(|lp| &lp.profile);
+                    let visible = c.read().map(|c| c.visible.clone()).unwrap_or_default();
+                    if let LayerAction::SetVisible(v) =
+                        self.layers.ui(ui, p.layers(), &visible, prof)
+                    {
+                        let ctx = ui.ctx().clone();
+                        self.set_visibility(&ctx, v);
+                    }
+                }
+                _ => {}
+            });
+    }
+
+    fn handle_browser(&mut self, action: BrowserAction) {
+        match action {
+            BrowserAction::None => {}
+            BrowserAction::Open(path) => self.open(path),
+            BrowserAction::BrowseFile => {
+                self.browser_open = false;
+                self.pick_and_open();
             }
-            _ => {
-                let current = self.project.as_ref().map(|p| p.psd_path.as_path());
-                to_open = self.templates.ui(ui, current, self.loading.is_some());
+            BrowserAction::Settings => {
+                self.browser_open = false;
+                self.settings_window.open = true;
             }
         }
-        to_open
+    }
+
+    /// Template browser as a dialog over the open template.
+    fn browser_dialog(&mut self, ctx: &egui::Context) {
+        if !self.browser_open {
+            return;
+        }
+        let height = (ctx.content_rect().height() - 140.0).clamp(320.0, 640.0);
+        let current = self.project.as_ref().map(|p| p.psd_path.clone());
+        let busy = self.loading.is_some();
+        let modal = egui::Modal::new(egui::Id::unique("template-browser"))
+            .frame(theme::popup_frame().inner_margin(Margin::same(20)))
+            .backdrop_color(egui::Color32::from_black_alpha(150))
+            .show(ctx, |ui| {
+                ui.set_width(600.0);
+                ui.set_height(height);
+                self.templates.ui(ui, current.as_deref(), busy)
+            });
+        let close = modal.should_close();
+        self.handle_browser(modal.inner);
+        if close {
+            self.browser_open = false;
+        }
+    }
+
+    /// Shortcut list under the "?" button.
+    fn help_popup(&mut self, ctx: &egui::Context) {
+        if !self.help_open {
+            return;
+        }
+        let screen = ctx.content_rect();
+        let resp = egui::Area::new(egui::Id::unique("help-popup"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(egui::pos2(screen.right() - 392.0, 56.0))
+            .show(ctx, |ui| {
+                theme::popup_frame().show(ui, |ui| {
+                    ui.set_width(350.0);
+                    ui.label(RichText::new(texts::HELP).font(theme::semibold(13.5)));
+                    ui.add_space(6.0);
+                    egui::Grid::new("shortcuts")
+                        .num_columns(2)
+                        .spacing([16.0, 7.0])
+                        .show(ui, |ui| {
+                            for (keys, what) in texts::SHORTCUTS {
+                                ui.label(RichText::new(*keys).size(12.5).color(theme::TEXT));
+                                ui.label(RichText::new(*what).size(12.5).color(theme::TEXT_WEAK));
+                                ui.end_row();
+                            }
+                        });
+                });
+            })
+            .response;
+        let on_button = ctx
+            .input(|i| i.pointer.interact_pos())
+            .is_some_and(|p| self.help_button.is_some_and(|r| r.contains(p)));
+        if (resp.clicked_elsewhere() && !on_button)
+            || ctx.input(|i| i.key_pressed(egui::Key::Escape))
+        {
+            self.help_open = false;
+        }
     }
 }
 
-/// One half of the Templates / Calques switch.
-fn tab(ui: &mut egui::Ui, current: &mut SideTab, value: SideTab, label: &str, enabled: bool) {
-    let selected = *current == value;
-    let text = RichText::new(label).font(if selected {
-        theme::semibold(13.0)
-    } else {
-        egui::FontId::proportional(13.0)
-    });
-    let button = egui::Button::new(text)
-        .fill(if selected {
-            theme::SURFACE_HI
-        } else {
-            egui::Color32::TRANSPARENT
-        })
-        .min_size(Vec2::new(ui.available_width(), 28.0));
-    if ui.add_enabled(enabled, button).clicked() {
-        *current = value;
+/// Thin vertical rule between toolbar groups.
+fn divider(ui: &mut egui::Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(17.0, 22.0), Sense::hover());
+    ui.painter().vline(
+        rect.center().x,
+        rect.y_range(),
+        egui::Stroke::new(1.0, theme::BORDER),
+    );
+}
+
+/// The template name in the toolbar; opens the browser.
+fn template_button(ui: &mut egui::Ui, described: Option<&(String, Vec<String>)>) -> egui::Response {
+    let painter = ui.painter().clone();
+    let name = described.map_or(texts::APP_NAME, |d| d.0.as_str());
+    let tags: &[String] = described.map_or(&[], |d| d.1.as_slice());
+    let galley = painter.layout_no_wrap(name.to_owned(), theme::semibold(14.0), theme::TEXT);
+    let tags_w: f32 = tags
+        .iter()
+        .map(|t| widgets::tag_width(&painter, t) + 4.0)
+        .sum();
+    let chevron_w = if described.is_some() { 20.0 } else { 0.0 };
+    let w = 10.0 + 18.0 + 8.0 + galley.size().x + 8.0 + tags_w + chevron_w + 6.0;
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 32.0), Sense::click());
+    if resp.hovered() && described.is_some() {
+        painter.rect_filled(rect, theme::RADIUS, theme::SURFACE);
     }
+    let mut x = rect.left() + 10.0;
+    painter.text(
+        egui::pos2(x + 9.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        theme::icon::CAR,
+        theme::icons(16.0),
+        theme::ACCENT,
+    );
+    x += 18.0 + 8.0;
+    painter.galley(
+        egui::pos2(x, rect.center().y - galley.size().y / 2.0 - 0.5),
+        galley.clone(),
+        theme::TEXT,
+    );
+    x += galley.size().x + 8.0;
+    for t in tags {
+        let tw = widgets::tag_width(&painter, t);
+        let tag = Rect::from_min_size(egui::pos2(x, rect.center().y - 9.0), Vec2::new(tw, 18.0));
+        widgets::paint_tag(&painter, tag, t, theme::TEXT_WEAK);
+        x += tw + 4.0;
+    }
+    if described.is_some() {
+        painter.text(
+            egui::pos2(x + 8.0, rect.center().y),
+            Align2::CENTER_CENTER,
+            theme::icon::CHEVRON_DOWN,
+            theme::icons(10.0),
+            theme::TEXT_WEAK,
+        );
+        return resp.on_hover_text(texts::CHOOSE_TEMPLATE_HINT);
+    }
+    resp
 }
 
 impl eframe::App for EditorApp {
@@ -679,18 +863,18 @@ impl eframe::App for EditorApp {
             self.pick_and_open();
         }
 
-        let bar = |m: i8| {
+        let bar = |h: i8, v: i8| {
             egui::Frame::new()
                 .fill(theme::PANEL)
-                .inner_margin(Margin::symmetric(14, m))
+                .inner_margin(Margin::symmetric(h, v))
         };
         egui::Panel::top("top")
-            .frame(bar(8))
-            .exact_size(44.0)
+            .frame(bar(10, 0))
+            .exact_size(48.0)
             .show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status")
-            .frame(bar(4))
-            .exact_size(28.0)
+            .frame(bar(14, 0))
+            .exact_size(26.0)
             .show(ui, |ui| self.status_bar(ui));
 
         if let SettingsChange::Folders(folders) = self.settings_window.ui(&ctx, &self.settings.game)
@@ -703,24 +887,21 @@ impl eframe::App for EditorApp {
             self.templates
                 .reload(self.settings.game.templates.as_deref());
         }
+        self.browser_dialog(&ctx);
+        self.help_popup(&ctx);
 
-        let mut to_open = None;
-        egui::Panel::left("side")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .inner_margin(Margin::same(10)),
-            )
-            .resizable(true)
-            .default_size(320.0)
-            .size_range(240.0..=520.0)
-            .show(ui, |ui| to_open = self.side_panel(ui));
-        if let Some(path) = to_open {
-            self.open(path);
+        let opened = self.project.is_some() && self.loading.is_none();
+        if opened {
+            egui::Panel::left("side")
+                .frame(egui::Frame::new().fill(theme::PANEL))
+                .resizable(true)
+                .default_size(300.0)
+                .size_range(250.0..=460.0)
+                .show(ui, |ui| self.side_panel(ui));
         }
 
         let mut info_action = info_panel::InfoAction::None;
-        if self.loading.is_none()
+        if opened
             && let (Some(c), Some(project)) = (&self.composite, &self.project)
             && let Ok(c) = c.read()
         {
@@ -728,11 +909,11 @@ impl eframe::App for EditorApp {
                 .frame(
                     egui::Frame::new()
                         .fill(theme::PANEL)
-                        .inner_margin(Margin::same(10)),
+                        .inner_margin(Margin::symmetric(14, 12)),
                 )
                 // Fixed width: hovering a piece with a long name must not move the texture.
                 .resizable(false)
-                .exact_size(320.0)
+                .exact_size(300.0)
                 .show(ui, |ui| {
                     info_action = info_panel::ui(
                         ui,
@@ -762,13 +943,23 @@ impl eframe::App for EditorApp {
 
         let mut clicked = None;
         let mut pin_events = Vec::new();
+        let mut browser_action = BrowserAction::None;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG))
             .show(ui, |ui| {
                 if self.loading.is_some() {
-                    empty_state(ui, true);
+                    loading_state(ui);
                 } else if self.viewer.is_empty() {
-                    empty_state(ui, false);
+                    // Start screen: the template browser, centred.
+                    let area = ui.available_rect_before_wrap();
+                    let width = (area.width() - 48.0).min(660.0);
+                    let column = Rect::from_min_max(
+                        egui::pos2(area.center().x - width / 2.0, area.top() + 40.0),
+                        egui::pos2(area.center().x + width / 2.0, area.bottom() - 24.0),
+                    );
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(column), |ui| {
+                        browser_action = self.templates.ui(ui, None, false);
+                    });
                 } else {
                     let marks: Vec<viewer::PinMark> = self
                         .pins
@@ -792,6 +983,7 @@ impl eframe::App for EditorApp {
                     pin_events = info.pin_events;
                 }
             });
+        self.handle_browser(browser_action);
         if let Some((x, y)) = clicked {
             let id = self.pieces.as_ref().and_then(|p| p.piece_at(x, y));
             tracing::debug!(x, y, piece = ?id, "click");
@@ -811,10 +1003,12 @@ impl eframe::App for EditorApp {
         self.build_overlays(&ctx);
         self.sync_shared();
 
-        // Piece under the cursor: number, name and traps next to the pointer.
+        // Piece under the cursor: its name and traps next to the pointer.
         if let (Some((x, y)), Some(p)) = (self.viewer.hover, &self.pieces)
             && self.hovered_pin.is_none()
             && self.editing_pin.is_none()
+            && !self.browser_open
+            && !self.settings_window.open
             && let Some(id) = p.piece_at(x, y)
             && !ctx.input(|i| i.pointer.any_down())
             && let Some(at) = ctx.pointer_hover_pos()
@@ -824,18 +1018,17 @@ impl eframe::App for EditorApp {
     }
 }
 
-fn empty_state(ui: &mut egui::Ui, loading: bool) {
+fn loading_state(ui: &mut egui::Ui) {
     ui.with_layout(Layout::top_down(Align::Center), |ui| {
-        ui.add_space(ui.available_height() * 0.38);
-        if loading {
-            ui.add(egui::Spinner::new().size(22.0).color(theme::ACCENT));
-            ui.add_space(10.0);
-            ui.label(RichText::new(texts::LOADING).font(theme::semibold(15.0)));
-            ui.label(RichText::new(texts::LOADING_FIRST).color(theme::TEXT_WEAK));
-        } else {
-            ui.label(RichText::new(texts::NO_PROJECT_TITLE).font(theme::semibold(16.0)));
-            ui.add_space(2.0);
-            ui.label(RichText::new(texts::NO_PROJECT_HELP).color(theme::TEXT_WEAK));
-        }
+        ui.add_space(ui.available_height() * 0.4);
+        ui.add(egui::Spinner::new().size(22.0).color(theme::ACCENT));
+        ui.add_space(12.0);
+        ui.label(RichText::new(texts::LOADING).font(theme::semibold(14.5)));
+        ui.add_space(2.0);
+        ui.label(
+            RichText::new(texts::LOADING_FIRST)
+                .size(12.5)
+                .color(theme::TEXT_WEAK),
+        );
     });
 }

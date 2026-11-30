@@ -1,13 +1,14 @@
-//! Right-hand panel: what is under the cursor, the selected piece (with its name and traps from
-//! the car profile), and the template; plus the tooltip shown on a piece in the view.
+//! Inspector (right-hand panel): what is under the cursor, the selected piece with its name and
+//! traps from the car profile, and the template; plus the tooltip shown on a piece in the view.
+//! Pieces are shown by name: their numbers stay internal (Claude and the car sheets use them).
 
 use eframe::egui::{self, Pos2, RichText, Vec2};
 use lmueditor_core::LayerInfo;
 use lmueditor_core::compose::Composite;
 use lmueditor_core::pieces::{Material, Mirror, Pieces};
-use lmueditor_core::profile::{self, LoadedProfile};
+use lmueditor_core::profile::{self, LoadedProfile, Profile};
 
-use crate::{texts, theme};
+use crate::{texts, theme, widgets};
 
 pub enum InfoAction {
     None,
@@ -29,336 +30,355 @@ pub struct InfoContext<'a> {
     pub selected: Option<u16>,
 }
 
+/// Name of a piece in the profile.
+pub fn piece_name(profile: Option<&Profile>, id: u16) -> Option<String> {
+    profile?.piece(id)?.name.clone()
+}
+
 pub fn ui(ui: &mut egui::Ui, cx: &InfoContext) -> InfoAction {
     let mut action = InfoAction::None;
     let prof = cx.profile.map(|p| &p.profile);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            section(ui, texts::UNDER_CURSOR);
-            theme::card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                // Always the same rows, so the cards below never move when the cursor leaves
-                // the texture (the buttons stay where the hand is going).
-                let dash = || RichText::new(texts::NONE).color(theme::TEXT_FAINT);
-                let mono = |s: String| RichText::new(s).font(theme::mono(12.5));
-                grid(ui, "hover", |row| {
-                    let Some((x, y)) = cx.hover else {
-                        row(
-                            texts::FIELD_POSITION,
-                            RichText::new(texts::MOVE_OVER_TEXTURE).color(theme::TEXT_WEAK),
-                        );
-                        for k in [
-                            texts::FIELD_PIECE,
-                            texts::FIELD_NAME,
-                            texts::FIELD_MATERIAL,
-                            texts::FIELD_COLOR,
-                            texts::FIELD_LAYERS_HERE,
-                            texts::FIELD_MIRROR_POINT,
-                        ] {
-                            row(k, dash());
-                        }
-                        return;
-                    };
-                    row(texts::FIELD_POSITION, mono(format!("{x}, {y}")));
-                    let piece = cx.pieces.and_then(|p| p.piece_at(x, y));
-                    row(
-                        texts::FIELD_PIECE,
-                        match (cx.pieces, piece) {
-                            (_, Some(id)) => {
-                                RichText::new(id.to_string()).font(theme::semibold(13.5))
-                            }
-                            (Some(_), None) => {
-                                RichText::new(texts::OUTSIDE_PIECES).color(theme::TEXT_WEAK)
-                            }
-                            (None, None) => dash(),
-                        },
-                    );
-                    row(
-                        texts::FIELD_NAME,
-                        match piece.and_then(|id| prof?.piece(id)?.name.clone()) {
-                            Some(n) => RichText::new(n),
-                            None => dash(),
-                        },
-                    );
-                    row(
-                        texts::FIELD_MATERIAL,
-                        match (piece, cx.pieces.and_then(|p| p.material_at(x, y))) {
-                            (Some(_), Some(m)) => RichText::new(texts::material(m)),
-                            _ => dash(),
-                        },
-                    );
-                    row(
-                        texts::FIELD_COLOR,
-                        match cx.composite.image.pixel(x, y) {
-                            Some([r, g, b, _]) => mono(format!("#{r:02X}{g:02X}{b:02X}")),
-                            None => dash(),
-                        },
-                    );
-                    let here: Vec<String> = cx
-                        .composite
-                        .layers_at(cx.layers, x, y)
-                        .into_iter()
-                        .map(|(i, _)| cx.layers[i].name.clone())
-                        .collect();
-                    row(
-                        texts::FIELD_LAYERS_HERE,
-                        if here.is_empty() {
-                            dash()
-                        } else {
-                            RichText::new(here.join(" › "))
-                        },
-                    );
-                    row(
-                        texts::FIELD_MIRROR_POINT,
-                        match cx.pieces.and_then(|p| p.mirror_point(x, y)) {
-                            Some((mx, my)) => mono(format!("{mx}, {my}")),
-                            None => dash(),
-                        },
-                    );
-                });
-            });
+            ui.spacing_mut().item_spacing.y = 3.0;
+            under_cursor(ui, cx, prof);
 
-            ui.add_space(14.0);
-            section(ui, texts::SELECTED_PIECE);
-            theme::card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                let Some(p) = cx.pieces else {
-                    ui.label(
-                        RichText::new(cx.pieces_error.unwrap_or(texts::PIECES_LOADING))
-                            .color(theme::TEXT_WEAK),
-                    );
-                    return;
-                };
-                let Some(piece) = cx.selected.and_then(|id| p.piece(id)) else {
-                    ui.label(RichText::new(texts::CLICK_A_PIECE).color(theme::TEXT_WEAK));
-                    return;
-                };
-                let entry = prof.and_then(|pr| pr.piece(piece.id));
-                ui.label(RichText::new(texts::piece_title(piece.id)).font(theme::semibold(18.0)));
-                if let Some(name) = entry.and_then(|e| e.name.as_deref()) {
-                    ui.label(RichText::new(name).size(13.5));
-                }
-                ui.add_space(4.0);
-                let (mirror, declared) =
-                    profile::mirror_of(p, prof, piece.id).unwrap_or((Mirror::None, false));
-                grid(ui, "piece", |row| {
-                    let [x0, y0, x1, y1] = piece.bbox;
-                    row(
-                        texts::FIELD_BOX,
-                        RichText::new(format!("{x0}, {y0} → {x1}, {y1}")).font(theme::mono(12.0)),
-                    );
-                    row(
-                        texts::FIELD_SIZE,
-                        RichText::new(texts::size(x1 - x0, y1 - y0)),
-                    );
-                    row(texts::FIELD_AREA, RichText::new(texts::pixels(piece.area)));
-                    let text = match mirror {
-                        Mirror::Centered => RichText::new(texts::MIRROR_CENTERED),
-                        Mirror::Pair(m) if declared => RichText::new(texts::mirror_declared(m))
-                            .color(egui::Color32::from_rgb(96, 168, 255)),
-                        Mirror::Pair(m) => RichText::new(texts::mirror_pair(m, piece.mirror_share))
-                            .color(egui::Color32::from_rgb(96, 168, 255)),
-                        Mirror::PartOf(m) => {
-                            RichText::new(texts::mirror_part_of(m, piece.mirror_share))
-                        }
-                        Mirror::None => RichText::new(texts::MIRROR_NONE).color(theme::TEXT_WEAK),
-                    };
-                    row(texts::FIELD_MIRROR, text);
-                });
+            block_gap(ui);
+            widgets::section(ui, texts::SELECTED_PIECE);
+            selected_piece(ui, cx, prof, &mut action);
 
-                if let Some(e) = entry
-                    && !e.notes.is_empty()
-                {
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(texts::TRAPS).small().color(theme::TEXT_WEAK));
-                    for note in &e.notes {
-                        note_line(ui, note);
-                    }
-                }
-
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(texts::MATERIALS)
-                        .small()
-                        .color(theme::TEXT_WEAK),
-                );
-                for m in Material::ALL {
-                    let share = piece.materials[m as usize];
-                    if share < 0.0005 {
-                        continue;
-                    }
-                    material_bar(ui, m, share);
-                }
-
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let button = |label: String| egui::Button::new(label).fill(theme::SURFACE_HI);
-                    if ui.add(button(texts::FRAME_PIECE.to_owned())).clicked() {
-                        action = InfoAction::Frame(piece.bbox);
-                    }
-                    if let Mirror::Pair(m) | Mirror::PartOf(m) = mirror
-                        && ui.add(button(texts::go_to_mirror(m))).clicked()
-                    {
-                        action = InfoAction::Select(m);
-                    }
-                });
-            });
-
-            ui.add_space(14.0);
-            section(ui, texts::TEMPLATE);
-            theme::card().show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                grid(ui, "template", |row| {
-                    row(
-                        texts::FIELD_PROFILE,
-                        match (cx.profile, cx.profile_error) {
-                            (_, Some(err)) => RichText::new(err).color(theme::DANGER),
-                            (Some(lp), None) => RichText::new(&lp.profile.car),
-                            (None, None) => {
-                                RichText::new(texts::NO_PROFILE).color(theme::TEXT_WEAK)
-                            }
-                        },
-                    );
-                    if let Some(lp) = cx.profile {
-                        row(
-                            texts::FIELD_PROFILE_FILE,
-                            RichText::new(texts::profile_source(&lp.file_name, lp.path.as_deref()))
-                                .small()
-                                .color(theme::TEXT_WEAK),
-                        );
-                    }
-                    if let Some(p) = cx.pieces {
-                        row(
-                            texts::FIELD_PIECES,
-                            RichText::new(texts::pieces_named(
-                                p.pieces.len(),
-                                prof.map_or(0, |pr| pr.pieces.len()),
-                            )),
-                        );
-                        row(
-                            texts::FIELD_AXIS,
-                            RichText::new(texts::axis_value(p.axis2, p.axis_score))
-                                .font(theme::mono(12.0)),
-                        );
-                        if let Some(expected) = prof.and_then(|pr| pr.axis2) {
-                            row(
-                                texts::FIELD_AXIS_CHECK,
-                                if expected == p.axis2 {
-                                    RichText::new(texts::AXIS_MATCHES).color(theme::TEXT_WEAK)
-                                } else {
-                                    RichText::new(texts::axis_mismatch(expected, p.axis2))
-                                        .color(theme::DANGER)
-                                },
-                            );
-                        }
-                        row(
-                            texts::FIELD_PIECES_FROM,
-                            RichText::new(texts::mask_source(&p.source)),
-                        );
-                    }
-                });
-            });
+            block_gap(ui);
+            widgets::section(ui, texts::TEMPLATE);
+            template(ui, cx, prof);
         });
     action
 }
 
-/// Tooltip next to the cursor over a piece: number, name and traps from the profile.
+fn block_gap(ui: &mut egui::Ui) {
+    ui.add_space(12.0);
+    widgets::separator(ui);
+    ui.add_space(12.0);
+}
+
+fn dash() -> RichText {
+    RichText::new(texts::NONE).color(theme::TEXT_FAINT)
+}
+
+fn mono(s: String) -> RichText {
+    RichText::new(s).font(theme::mono(12.0))
+}
+
+/// Always the same rows, so the sections below never move when the cursor leaves the texture.
+fn under_cursor(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
+    widgets::section(ui, texts::UNDER_CURSOR);
+    let Some((x, y)) = cx.hover else {
+        for k in [
+            texts::FIELD_POSITION,
+            texts::FIELD_PIECE,
+            texts::FIELD_MATERIAL,
+            texts::FIELD_COLOR,
+            texts::FIELD_LAYERS_HERE,
+            texts::FIELD_MIRROR_POINT,
+        ] {
+            widgets::prop(ui, k, dash());
+        }
+        return;
+    };
+    widgets::prop(ui, texts::FIELD_POSITION, mono(format!("{x}, {y}")));
+    let piece = cx.pieces.and_then(|p| p.piece_at(x, y));
+    widgets::prop(
+        ui,
+        texts::FIELD_PIECE,
+        match (cx.pieces, piece) {
+            (_, Some(id)) => match piece_name(prof, id) {
+                Some(name) => RichText::new(name),
+                None => RichText::new(texts::UNNAMED_PIECE).color(theme::TEXT_WEAK),
+            },
+            (Some(_), None) => RichText::new(texts::OUTSIDE_PIECES).color(theme::TEXT_WEAK),
+            (None, None) => dash(),
+        },
+    );
+    widgets::prop(
+        ui,
+        texts::FIELD_MATERIAL,
+        match (piece, cx.pieces.and_then(|p| p.material_at(x, y))) {
+            (Some(_), Some(m)) => RichText::new(texts::material(m)),
+            _ => dash(),
+        },
+    );
+    match cx.composite.image.pixel(x, y) {
+        Some([r, g, b, _]) => {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let (label, _) =
+                    ui.allocate_exact_size(Vec2::new(96.0, 20.0), egui::Sense::hover());
+                ui.painter().text(
+                    label.left_center(),
+                    egui::Align2::LEFT_CENTER,
+                    texts::FIELD_COLOR,
+                    theme::body(12.5),
+                    theme::TEXT_WEAK,
+                );
+                let (sw, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
+                ui.painter()
+                    .rect_filled(sw, 3.0, egui::Color32::from_rgb(r, g, b));
+                ui.painter().rect_stroke(
+                    sw,
+                    3.0,
+                    egui::Stroke::new(1.0, theme::BORDER),
+                    egui::StrokeKind::Outside,
+                );
+                ui.add_space(7.0);
+                ui.label(mono(format!("#{r:02X}{g:02X}{b:02X}")));
+            });
+        }
+        None => widgets::prop(ui, texts::FIELD_COLOR, dash()),
+    }
+    let here: Vec<String> = cx
+        .composite
+        .layers_at(cx.layers, x, y)
+        .into_iter()
+        .map(|(i, _)| cx.layers[i].name.clone())
+        .collect();
+    widgets::prop(
+        ui,
+        texts::FIELD_LAYERS_HERE,
+        if here.is_empty() {
+            dash()
+        } else {
+            RichText::new(here.join("  ›  "))
+        },
+    );
+    widgets::prop(
+        ui,
+        texts::FIELD_MIRROR_POINT,
+        match cx.pieces.and_then(|p| p.mirror_point(x, y)) {
+            Some((mx, my)) => mono(format!("{mx}, {my}")),
+            None => dash(),
+        },
+    );
+}
+
+fn selected_piece(
+    ui: &mut egui::Ui,
+    cx: &InfoContext,
+    prof: Option<&Profile>,
+    action: &mut InfoAction,
+) {
+    let Some(p) = cx.pieces else {
+        ui.label(
+            RichText::new(cx.pieces_error.unwrap_or(texts::PIECES_LOADING)).color(theme::TEXT_WEAK),
+        );
+        return;
+    };
+    let Some(piece) = cx.selected.and_then(|id| p.piece(id)) else {
+        ui.label(RichText::new(texts::CLICK_A_PIECE).color(theme::TEXT_FAINT));
+        return;
+    };
+    let entry = prof.and_then(|pr| pr.piece(piece.id));
+    match entry.and_then(|e| e.name.as_deref()) {
+        Some(name) => ui.label(RichText::new(name).font(theme::semibold(14.5))),
+        None => ui.label(
+            RichText::new(texts::UNNAMED_PIECE)
+                .font(theme::semibold(14.5))
+                .color(theme::TEXT_WEAK),
+        ),
+    };
+    ui.add_space(6.0);
+
+    let [x0, y0, x1, y1] = piece.bbox;
+    widgets::prop(ui, texts::FIELD_POSITION, mono(format!("{x0}, {y0}")));
+    widgets::prop(
+        ui,
+        texts::FIELD_SIZE,
+        RichText::new(texts::size(x1 - x0, y1 - y0)),
+    );
+    widgets::prop(
+        ui,
+        texts::FIELD_AREA,
+        RichText::new(texts::pixels(piece.area)),
+    );
+    let (mirror, declared) = profile::mirror_of(p, prof, piece.id).unwrap_or((Mirror::None, false));
+    let mirror_color = egui::Color32::from_rgb(
+        theme::MIRROR_RGB[0],
+        theme::MIRROR_RGB[1],
+        theme::MIRROR_RGB[2],
+    );
+    let text = match mirror {
+        Mirror::Centered => RichText::new(texts::MIRROR_CENTERED),
+        Mirror::Pair(m) => RichText::new(texts::mirror_pair(
+            piece_name(prof, m).as_deref(),
+            (!declared).then_some(piece.mirror_share),
+        ))
+        .color(mirror_color),
+        Mirror::PartOf(m) => RichText::new(texts::mirror_part_of(piece_name(prof, m).as_deref())),
+        Mirror::None => RichText::new(texts::MIRROR_NONE).color(theme::TEXT_WEAK),
+    };
+    widgets::prop(ui, texts::FIELD_MIRROR, text);
+
+    if let Some(e) = entry
+        && !e.notes.is_empty()
+    {
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.label(widgets::icon(theme::icon::WARNING, 12.0, theme::PIN));
+            ui.label(
+                RichText::new(texts::TRAPS)
+                    .font(theme::body(12.5))
+                    .color(theme::TEXT_WEAK),
+            );
+        });
+        ui.add_space(2.0);
+        for note in &e.notes {
+            note_line(ui, note);
+        }
+    }
+
+    ui.add_space(10.0);
+    ui.label(
+        RichText::new(texts::MATERIALS)
+            .font(theme::body(12.5))
+            .color(theme::TEXT_WEAK),
+    );
+    ui.add_space(2.0);
+    for m in Material::ALL {
+        let share = piece.materials[m as usize];
+        if share >= 0.0005 {
+            material_bar(ui, m, share);
+        }
+    }
+
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if widgets::button(ui, Some(theme::icon::FIT), texts::FRAME_PIECE, false).clicked() {
+            *action = InfoAction::Frame(piece.bbox);
+        }
+        if let Mirror::Pair(m) | Mirror::PartOf(m) = mirror
+            && widgets::button(ui, Some(theme::icon::AXIS), texts::GO_TO_MIRROR, false).clicked()
+        {
+            *action = InfoAction::Select(m);
+        }
+    });
+}
+
+fn template(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
+    widgets::prop(
+        ui,
+        texts::FIELD_PROFILE,
+        match (cx.profile, cx.profile_error) {
+            (_, Some(err)) => RichText::new(err).color(theme::DANGER),
+            (Some(lp), None) => RichText::new(&lp.profile.car),
+            (None, None) => RichText::new(texts::NO_PROFILE).color(theme::TEXT_WEAK),
+        },
+    );
+    if let Some(lp) = cx.profile {
+        widgets::prop(
+            ui,
+            texts::FIELD_PROFILE_FILE,
+            RichText::new(texts::profile_source(&lp.file_name, lp.path.as_deref()))
+                .color(theme::TEXT_WEAK),
+        );
+    }
+    let Some(p) = cx.pieces else { return };
+    widgets::prop(
+        ui,
+        texts::FIELD_PIECES,
+        RichText::new(texts::pieces_named(
+            p.pieces.len(),
+            prof.map_or(0, |pr| pr.pieces.len()),
+        )),
+    );
+    widgets::prop(
+        ui,
+        texts::FIELD_AXIS,
+        RichText::new(texts::axis_value(p.axis2, p.axis_score)),
+    );
+    if let Some(expected) = prof.and_then(|pr| pr.axis2)
+        && expected != p.axis2
+    {
+        widgets::prop(
+            ui,
+            texts::FIELD_AXIS_CHECK,
+            RichText::new(texts::axis_mismatch(expected, p.axis2)).color(theme::DANGER),
+        );
+    }
+}
+
+/// Tooltip next to the cursor over a piece described in the profile: its name and traps.
 pub fn piece_tooltip(ctx: &egui::Context, at: Pos2, profile: Option<&LoadedProfile>, id: u16) {
-    let entry = profile.and_then(|p| p.profile.piece(id));
+    let Some(entry) = profile.and_then(|p| p.profile.piece(id)) else {
+        return;
+    };
+    if entry.name.is_none() && entry.notes.is_empty() {
+        return;
+    }
     egui::Area::new(egui::Id::unique("piece-tooltip"))
         .order(egui::Order::Tooltip)
         .fixed_pos(at + Vec2::new(18.0, 18.0))
         .interactable(false)
         .constrain(true)
         .show(ctx, |ui| {
-            egui::Frame::new()
-                .fill(theme::PANEL)
-                .stroke(egui::Stroke::new(1.0, theme::BORDER))
-                .corner_radius(8)
-                .inner_margin(egui::Margin::symmetric(10, 8))
-                .shadow(egui::Shadow {
-                    offset: [0, 4],
-                    blur: 12,
-                    spread: 0,
-                    color: egui::Color32::from_black_alpha(120),
-                })
+            theme::popup_frame()
+                .inner_margin(egui::Margin::symmetric(12, 9))
                 .show(ui, |ui| {
-                    ui.set_max_width(360.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(texts::piece_title(id)).font(theme::semibold(13.5)));
-                        if let Some(name) = entry.and_then(|e| e.name.as_deref()) {
-                            ui.label(RichText::new(name).color(theme::TEXT_WEAK));
-                        }
-                    });
-                    if let Some(e) = entry {
-                        for note in &e.notes {
-                            note_line(ui, note);
-                        }
+                    ui.set_max_width(340.0);
+                    ui.spacing_mut().item_spacing.y = 4.0;
+                    if let Some(name) = &entry.name {
+                        ui.label(RichText::new(name).font(theme::semibold(13.0)));
                     }
-                    if entry.is_none() && profile.is_some() {
-                        ui.label(
-                            RichText::new(texts::NOT_IN_PROFILE)
-                                .small()
-                                .color(theme::TEXT_FAINT),
-                        );
+                    for note in &entry.notes {
+                        note_line(ui, note);
                     }
                 });
         });
 }
 
-/// One trap / note: an amber marker and wrapped text.
+/// One trap: an amber dot and wrapped text.
 fn note_line(ui: &mut egui::Ui, note: &str) {
     ui.horizontal_top(|ui| {
-        let (r, _) = ui.allocate_exact_size(Vec2::new(8.0, 16.0), egui::Sense::hover());
-        ui.painter()
-            .circle_filled(r.center() + Vec2::new(0.0, 1.0), 2.5, theme::ACCENT);
-        ui.add(egui::Label::new(RichText::new(note).size(12.5)).wrap());
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (r, _) = ui.allocate_exact_size(Vec2::new(6.0, 17.0), egui::Sense::hover());
+        ui.painter().circle_filled(r.center(), 2.5, theme::PIN);
+        ui.add(egui::Label::new(RichText::new(note).size(12.5).color(theme::TEXT)).wrap());
     });
-}
-
-fn section(ui: &mut egui::Ui, title: &str) {
-    ui.label(
-        RichText::new(title)
-            .font(theme::semibold(11.0))
-            .color(theme::TEXT_FAINT),
-    );
-    ui.add_space(2.0);
-}
-
-fn grid(ui: &mut egui::Ui, id: &str, body: impl FnOnce(&mut dyn FnMut(&str, RichText))) {
-    egui::Grid::new(id)
-        .num_columns(2)
-        .spacing([14.0, 4.0])
-        .show(ui, |ui| {
-            let mut row = |k: &str, v: RichText| {
-                ui.label(RichText::new(k).color(theme::TEXT_WEAK));
-                // One line per value: long names are cut, so rows keep their height.
-                ui.add(egui::Label::new(v).truncate());
-                ui.end_row();
-            };
-            body(&mut row);
-        });
 }
 
 fn material_bar(ui: &mut egui::Ui, m: Material, share: f32) {
     let [r, g, b, _] = lmueditor_core::overlays::material_color(m);
     let color = if m == Material::Paint {
-        theme::TEXT_WEAK
+        theme::TEXT_FAINT
     } else {
         egui::Color32::from_rgb(r, g, b)
     };
     ui.horizontal(|ui| {
-        ui.label(RichText::new(texts::material(m)).size(12.5));
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            ui.label(RichText::new(format!("{:.0} %", share * 100.0)).font(theme::mono(12.0)));
-        });
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let (label, _) = ui.allocate_exact_size(Vec2::new(96.0, 18.0), egui::Sense::hover());
+        ui.painter().text(
+            label.left_center(),
+            egui::Align2::LEFT_CENTER,
+            texts::material(m),
+            theme::body(12.5),
+            theme::TEXT,
+        );
+        let pct_w = 40.0;
+        let (bar, _) = ui.allocate_exact_size(
+            Vec2::new((ui.available_width() - pct_w).max(20.0), 18.0),
+            egui::Sense::hover(),
+        );
+        let track = egui::Rect::from_center_size(bar.center(), Vec2::new(bar.width(), 4.0));
+        ui.painter().rect_filled(track, 2.0, theme::SURFACE);
+        let mut fill = track;
+        fill.set_width((track.width() * share.clamp(0.0, 1.0)).max(2.0));
+        ui.painter().rect_filled(fill, 2.0, color);
+        let (pct, _) = ui.allocate_exact_size(Vec2::new(pct_w, 18.0), egui::Sense::hover());
+        ui.painter().text(
+            pct.right_center(),
+            egui::Align2::RIGHT_CENTER,
+            format!("{:.0} %", share * 100.0),
+            theme::mono(11.5),
+            theme::TEXT_WEAK,
+        );
     });
-    let (rect, _) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), egui::Sense::hover());
-    ui.painter().rect_filled(rect, 2.0, theme::SURFACE_HI);
-    let mut fill = rect;
-    fill.set_width(rect.width() * share.clamp(0.0, 1.0));
-    ui.painter().rect_filled(fill, 2.0, color);
-    ui.add_space(4.0);
 }

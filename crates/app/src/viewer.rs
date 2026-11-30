@@ -1,8 +1,8 @@
 //! Texture viewer: the composite drawn as 512 px GPU tiles, with the mip level picked from the
-//! zoom, plus overlays (wireframe, materials, piece outlines, axis) and the highlight of the
-//! selected piece and its mirror.
-//! Wheel = zoom around the cursor, drag = move, click = select a piece, double-click or F = fit,
-//! 1 = 100 %, W / M / P / A = overlays.
+//! zoom, plus overlays (wireframe, materials, piece outlines, axis, pins) and the highlight of
+//! the selected piece and its mirror. The overlay switches live in the app's toolbar.
+//! Wheel = zoom around the cursor, drag = move, click = select a piece, right-click = pin,
+//! double-click or F = fit, 1 = 100 %, W / M / P / A / E = overlays.
 
 use std::collections::HashMap;
 
@@ -13,18 +13,14 @@ use lmueditor_core::pyramid::{Pyramid, TILE};
 use crate::{texts, theme};
 
 const MAX_ZOOM: f32 = 64.0; // screen pixels per texel
-/// Room kept above the texture for the overlay toolbar when fitting.
-const TOOLBAR_ROOM: f32 = 52.0;
 const TEX_OPTIONS: TextureOptions = TextureOptions {
     magnification: egui::TextureFilter::Nearest, // crisp pixels when zoomed in
     minification: egui::TextureFilter::Linear,
     wrap_mode: egui::TextureWrapMode::ClampToEdge,
     mipmap_mode: None,
 };
-pub const MIRROR_COLOR: [u8; 3] = [96, 168, 255];
-
-/// A piece highlight to show: box, width, height, RGBA, label, label colour.
-pub type HighlightItem = ([u32; 4], u32, u32, Vec<u8>, String, [u8; 3]);
+/// A piece highlight to show: box, width, height, RGBA, optional tag, tag colour.
+pub type HighlightItem = ([u32; 4], u32, u32, Vec<u8>, Option<String>, [u8; 3]);
 
 /// GPU tiles of one pyramid: `tiles[level][ty * n + tx]`.
 struct TileSet {
@@ -71,7 +67,7 @@ impl TileSet {
 struct Highlight {
     bbox: [u32; 4],
     texture: egui::TextureHandle,
-    label: String,
+    label: Option<String>,
     color: Color32,
 }
 
@@ -204,7 +200,7 @@ impl Viewer {
         self.overlays.insert(o, TileSet::new(ctx, p, name));
     }
 
-    /// Replaces the highlights: (box, width, height, RGBA, label, label colour).
+    /// Replaces the highlights: (box, width, height, RGBA, tag, tag colour).
     pub fn set_highlights(&mut self, ctx: &egui::Context, items: Vec<HighlightItem>) {
         self.highlights = items
             .into_iter()
@@ -230,10 +226,21 @@ impl Viewer {
     fn fit(&mut self, rect: Rect) {
         self.fitted_to = Some(rect.size());
         let s = self.size as f32;
-        let free = rect.height() - TOOLBAR_ROOM;
-        self.zoom = (rect.width().min(free) / s) * 0.96;
-        // Centre the texture in the area under the toolbar.
-        self.center = Vec2::new(s / 2.0, s / 2.0 - TOOLBAR_ROOM / 2.0 / self.zoom);
+        self.zoom = (rect.width().min(rect.height()) / s) * 0.94;
+        self.center = Vec2::splat(s / 2.0);
+    }
+
+    /// Fits the whole texture in the view on the next frame.
+    pub fn request_fit(&mut self) {
+        self.zoom = 0.0;
+    }
+
+    /// Zooms in or out around the centre of the view (toolbar buttons).
+    pub fn zoom_by(&mut self, factor: f32) {
+        if self.zoom > 0.0 {
+            self.zoom = (self.zoom * factor).clamp(0.02, MAX_ZOOM);
+            self.fitted_to = None;
+        }
     }
 
     /// Screen position of a texel's centre in the last frame.
@@ -466,12 +473,9 @@ impl Viewer {
             self.to_screen(rect, Vec2::ZERO),
             self.to_screen(rect, Vec2::splat(self.size as f32)),
         );
-        painter.rect_stroke(
-            tex_rect.expand(1.0),
-            0.0,
-            Stroke::new(1.0, theme::BORDER),
-            egui::StrokeKind::Outside,
-        );
+        for (grow, alpha) in [(6.0, 18), (3.0, 30), (1.0, 50)] {
+            painter.rect_filled(tex_rect.expand(grow), 2.0, Color32::from_black_alpha(alpha));
+        }
         if let Some(base) = &self.base {
             self.draw_tiles(&painter, rect, base, level, Color32::WHITE);
         }
@@ -492,23 +496,23 @@ impl Viewer {
                 tex_rect.left().max(rect.left()),
                 tex_rect.right().min(rect.right()),
             );
-            let dash = Stroke::new(1.5, theme::ACCENT);
+            let dash = Stroke::new(1.5, Color32::from_white_alpha(200));
             let mut x = x0;
             while x < x1 {
                 painter.line_segment([Pos2::new(x, y), Pos2::new((x + 10.0).min(x1), y)], dash);
                 x += 16.0;
             }
             let galley =
-                painter.layout_no_wrap(texts::axis_label(ay), theme::mono(11.0), theme::BG);
+                painter.layout_no_wrap(texts::axis_label(ay), theme::mono(11.0), theme::TEXT);
             let pill = Rect::from_min_size(
                 Pos2::new(x0 + 8.0, y - galley.size().y - 10.0),
                 galley.size() + Vec2::new(10.0, 4.0),
             );
-            painter.rect_filled(pill, 4.0, theme::ACCENT);
-            painter.galley(pill.min + Vec2::new(5.0, 2.0), galley, theme::BG);
+            painter.rect_filled(pill, 4.0, theme::PANEL.gamma_multiply(0.92));
+            painter.galley(pill.min + Vec2::new(5.0, 2.0), galley, theme::TEXT);
         }
 
-        // Selected piece and its mirror, with their numbers.
+        // Selected piece and its mirror.
         for h in &self.highlights {
             let [x0, y0, x1, y1] = h.bbox;
             let r = Rect::from_min_max(
@@ -523,14 +527,15 @@ impl Viewer {
             );
         }
         for h in &self.highlights {
+            let Some(label) = &h.label else { continue };
             let [x0, y0, x1, y1] = h.bbox;
             let c = self.to_screen(
                 rect,
                 Vec2::new((x0 + x1) as f32 / 2.0, (y0 + y1) as f32 / 2.0),
             );
-            let galley = painter.layout_no_wrap(h.label.clone(), theme::semibold(13.0), theme::BG);
-            let pill = Rect::from_center_size(c, galley.size() + Vec2::new(14.0, 6.0));
-            painter.rect_filled(pill, 10.0, h.color);
+            let galley = painter.layout_no_wrap(label.clone(), theme::semibold(12.0), theme::BG);
+            let pill = Rect::from_center_size(c, galley.size() + Vec2::new(16.0, 7.0));
+            painter.rect_filled(pill, pill.height() / 2.0, h.color);
             painter.galley(pill.center() - galley.size() / 2.0, galley, theme::BG);
         }
 
@@ -576,7 +581,7 @@ impl Viewer {
                 painter.line_segment([head, tip], Stroke::new(2.0, theme::BG));
                 painter.line_segment([head, tip], Stroke::new(1.2, theme::TEXT));
                 painter.circle_filled(tip, 2.0, theme::TEXT);
-                painter.circle(head, r, theme::ACCENT, Stroke::new(2.0, theme::BG));
+                painter.circle(head, r, theme::PIN, Stroke::new(2.0, theme::BG));
                 if p.selected {
                     painter.circle_stroke(head, r + 3.0, Stroke::new(1.5, theme::TEXT));
                 }
@@ -591,76 +596,6 @@ impl Viewer {
             }
         }
 
-        self.toolbar(ui, rect);
         info
-    }
-
-    /// Overlay switches floating in the top-left corner of the view.
-    fn toolbar(&mut self, ui: &mut egui::Ui, rect: Rect) {
-        let area = egui::Area::new(ui.scope_id().with("overlay-toolbar"))
-            .fixed_pos(rect.min + Vec2::new(12.0, 12.0))
-            .order(egui::Order::Foreground);
-        area.show(ui.ctx(), |ui| {
-            egui::Frame::new()
-                .fill(theme::PANEL.gamma_multiply(0.94))
-                .stroke(Stroke::new(1.0, theme::BORDER))
-                .corner_radius(8)
-                .inner_margin(egui::Margin::same(4))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 4.0;
-                        let chip = |ui: &mut egui::Ui,
-                                    on: &mut bool,
-                                    label: &str,
-                                    key: &str,
-                                    enabled: bool| {
-                            let text = egui::RichText::new(label).size(12.5).color(if *on {
-                                theme::TEXT
-                            } else {
-                                theme::TEXT_WEAK
-                            });
-                            let b = egui::Button::new(text)
-                                .fill(if *on {
-                                    theme::ACCENT_BG
-                                } else {
-                                    Color32::TRANSPARENT
-                                })
-                                .stroke(if *on {
-                                    Stroke::new(1.0, theme::ACCENT)
-                                } else {
-                                    Stroke::NONE
-                                });
-                            if ui
-                                .add_enabled(enabled, b)
-                                .on_hover_text(texts::shortcut(key))
-                                .clicked()
-                            {
-                                *on ^= true;
-                            }
-                        };
-                        let wire = self.available.contains(&Overlay::Wire);
-                        let mats = self.available.contains(&Overlay::Materials);
-                        let pieces = self.available.contains(&Overlay::Pieces);
-                        let axis = self.axis_y.is_some();
-                        chip(ui, &mut self.shown.wire, texts::OVERLAY_WIRE, "W", wire);
-                        chip(
-                            ui,
-                            &mut self.shown.materials,
-                            texts::OVERLAY_MATERIALS,
-                            "M",
-                            mats,
-                        );
-                        chip(
-                            ui,
-                            &mut self.shown.pieces,
-                            texts::OVERLAY_PIECES,
-                            "P",
-                            pieces,
-                        );
-                        chip(ui, &mut self.shown.axis, texts::OVERLAY_AXIS, "A", axis);
-                        chip(ui, &mut self.shown.pins, texts::OVERLAY_PINS, "E", true);
-                    });
-                });
-        });
     }
 }

@@ -1,26 +1,48 @@
-//! Look of the interface: Windows fonts (Segoe UI, Consolas), a dark neutral palette with one
-//! amber accent, and small painted icons instead of emoji.
+//! Look of the interface: design tokens (colours, type, spacing), Windows fonts (Segoe UI,
+//! Segoe Fluent Icons, Consolas) and the egui style built from them.
 
 use std::sync::Arc;
 
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Pos2, Rect,
-    Shadow, Stroke, TextStyle, Vec2,
+    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Margin, Shadow,
+    Stroke, TextStyle, Vec2,
 };
 
-pub const BG: Color32 = Color32::from_rgb(0x0f, 0x10, 0x12); // viewer background
-pub const PANEL: Color32 = Color32::from_rgb(0x17, 0x18, 0x1b);
-pub const SURFACE: Color32 = Color32::from_rgb(0x1f, 0x21, 0x25);
-pub const SURFACE_HI: Color32 = Color32::from_rgb(0x29, 0x2c, 0x31);
-pub const BORDER: Color32 = Color32::from_rgb(0x2a, 0x2d, 0x33);
-pub const TEXT: Color32 = Color32::from_rgb(0xe4, 0xe6, 0xe9);
-pub const TEXT_WEAK: Color32 = Color32::from_rgb(0x8a, 0x90, 0x99);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x5c, 0x61, 0x6a);
-pub const ACCENT: Color32 = Color32::from_rgb(0xf2, 0xa9, 0x3b);
-pub const ACCENT_BG: Color32 = Color32::from_rgba_premultiplied(0x3a, 0x29, 0x0e, 0xff);
-pub const DANGER: Color32 = Color32::from_rgb(0xe5, 0x5d, 0x50);
+// ---- Colours: neutral greys, one blue accent. Amber is kept for pins only.
+/// Canvas behind the texture.
+pub const BG: Color32 = Color32::from_rgb(0x13, 0x14, 0x17);
+/// Panels and bars.
+pub const PANEL: Color32 = Color32::from_rgb(0x1c, 0x1d, 0x21);
+/// Fields and wells, darker than the panel.
+pub const WELL: Color32 = Color32::from_rgb(0x15, 0x16, 0x19);
+/// Raised controls: buttons, hovered rows.
+pub const SURFACE: Color32 = Color32::from_rgb(0x27, 0x29, 0x2e);
+pub const SURFACE_HI: Color32 = Color32::from_rgb(0x32, 0x35, 0x3c);
+/// Hairlines between regions.
+pub const BORDER: Color32 = Color32::from_rgb(0x2c, 0x2e, 0x34);
+pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xe9, 0xeb);
+pub const TEXT_WEAK: Color32 = Color32::from_rgb(0xa1, 0xa6, 0xae);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x69, 0x6f, 0x79);
+pub const ACCENT: Color32 = Color32::from_rgb(0x5b, 0x9b, 0xff);
+/// Accent tint for selected rows and active toggles.
+pub const ACCENT_BG: Color32 = Color32::from_rgb(0x1f, 0x30, 0x52);
+pub const DANGER: Color32 = Color32::from_rgb(0xf0, 0x63, 0x5a);
+pub const OK: Color32 = Color32::from_rgb(0x3e, 0xcf, 0x8e);
+/// Pins on the texture.
+pub const PIN: Color32 = Color32::from_rgb(0xff, 0xb0, 0x20);
 
-pub const SEMIBOLD: &str = "semibold";
+/// Selected piece (accent) and its mirror, as RGB for highlight textures.
+pub const SELECTION_RGB: [u8; 3] = [0x5b, 0x9b, 0xff];
+pub const MIRROR_RGB: [u8; 3] = [0x2e, 0xc4, 0xa6];
+
+pub const RADIUS: u8 = 6;
+
+const SEMIBOLD: &str = "semibold";
+const ICONS: &str = "icons";
+
+pub fn body(size: f32) -> FontId {
+    FontId::proportional(size)
+}
 
 pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(SEMIBOLD.into()))
@@ -30,12 +52,46 @@ pub fn mono(size: f32) -> FontId {
     FontId::new(size, FontFamily::Monospace)
 }
 
+pub fn icons(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(ICONS.into()))
+}
+
+/// Glyphs of Segoe Fluent Icons (same code points in Segoe MDL2 Assets on Windows 10).
+pub mod icon {
+    pub const EYE: char = '\u{E890}';
+    pub const EYE_OFF: char = '\u{ED1A}';
+    pub const CHEVRON_RIGHT: char = '\u{E76C}';
+    pub const CHEVRON_DOWN: char = '\u{E70D}';
+    pub const FOLDER: char = '\u{E8B7}';
+    pub const FOLDER_OPEN: char = '\u{E838}';
+    pub const IMAGE: char = '\u{E8B9}';
+    pub const ADJUST: char = '\u{E9E9}';
+    pub const LAYERS: char = '\u{E81E}';
+    pub const PIN: char = '\u{E718}';
+    pub const SEARCH: char = '\u{E721}';
+    pub const SETTINGS: char = '\u{E713}';
+    pub const DELETE: char = '\u{E74D}';
+    pub const CLOSE: char = '\u{E711}';
+    pub const PLUS: char = '\u{E710}';
+    pub const MINUS: char = '\u{E738}';
+    pub const FIT: char = '\u{E9A6}';
+    pub const HELP: char = '\u{E897}';
+    pub const WARNING: char = '\u{E7BA}';
+    pub const OPEN_FILE: char = '\u{E8E5}';
+    pub const CAR: char = '\u{E804}';
+    pub const WIRE: char = '\u{F0E2}';
+    pub const MATERIALS: char = '\u{E790}';
+    pub const OUTLINES: char = '\u{E799}';
+    pub const AXIS: char = '\u{E8AB}';
+    pub const TARGET: char = '\u{E81D}';
+}
+
 /// Installs fonts and style. Missing Windows fonts fall back to egui's own.
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();
     let load = |file: &str| std::fs::read(format!("C:/Windows/Fonts/{file}")).ok();
-    let mut add = |name: &str, file: &str, family: FontFamily, first: bool| {
-        if let Some(bytes) = load(file) {
+    let mut add = |name: &str, files: &[&str], family: FontFamily, first: bool| {
+        if let Some(bytes) = files.iter().find_map(|f| load(f)) {
             fonts
                 .font_data
                 .insert(name.into(), Arc::new(FontData::from_owned(bytes)));
@@ -47,46 +103,55 @@ pub fn apply(ctx: &egui::Context) {
             }
         }
     };
-    add("segoe", "segoeui.ttf", FontFamily::Proportional, true);
-    add("consolas", "consola.ttf", FontFamily::Monospace, true);
+    add("segoe", &["segoeui.ttf"], FontFamily::Proportional, true);
+    add("consolas", &["consola.ttf"], FontFamily::Monospace, true);
     add(
         "segoe-symbol",
-        "seguisym.ttf",
+        &["seguisym.ttf"],
         FontFamily::Proportional,
         false,
     );
     add(
         "segoe-sb",
-        "seguisb.ttf",
+        &["seguisb.ttf", "segoeuib.ttf"],
         FontFamily::Name(SEMIBOLD.into()),
         true,
     );
-    // Fallbacks for the semibold family (glyphs Segoe UI Semibold lacks).
+    add(
+        "segoe-icons",
+        &["SegoeIcons.ttf", "segmdl2.ttf"],
+        FontFamily::Name(ICONS.into()),
+        true,
+    );
+    // Fallbacks, so a missing font never leaves a family empty.
     let proportional = fonts.families[&FontFamily::Proportional].clone();
-    fonts
-        .families
-        .entry(FontFamily::Name(SEMIBOLD.into()))
-        .or_default()
-        .extend(proportional);
+    for family in [SEMIBOLD, ICONS] {
+        fonts
+            .families
+            .entry(FontFamily::Name(family.into()))
+            .or_default()
+            .extend(proportional.clone());
+    }
     ctx.set_fonts(fonts);
 
     ctx.all_styles_mut(|style| {
         style.text_styles = [
-            (TextStyle::Small, FontId::proportional(11.5)),
-            (TextStyle::Body, FontId::proportional(13.5)),
-            (TextStyle::Button, FontId::proportional(13.5)),
+            (TextStyle::Small, body(11.5)),
+            (TextStyle::Body, body(13.0)),
+            (TextStyle::Button, body(13.0)),
             (TextStyle::Heading, semibold(15.0)),
-            (TextStyle::Monospace, mono(12.5)),
+            (TextStyle::Monospace, mono(12.0)),
         ]
         .into();
 
         let s = &mut style.spacing;
         s.item_spacing = Vec2::new(8.0, 6.0);
-        s.button_padding = Vec2::new(10.0, 5.0);
-        s.interact_size = Vec2::new(24.0, 26.0);
-        s.window_margin = Margin::same(16);
+        s.button_padding = Vec2::new(12.0, 5.0);
+        s.interact_size = Vec2::new(28.0, 28.0);
+        s.window_margin = Margin::same(20);
         s.menu_margin = Margin::same(6);
         s.indent = 16.0;
+        s.scroll = egui::style::ScrollStyle::thin();
 
         let v = &mut style.visuals;
         v.dark_mode = true;
@@ -97,30 +162,30 @@ pub fn apply(ctx: &egui::Context) {
         v.window_corner_radius = CornerRadius::same(10);
         v.menu_corner_radius = CornerRadius::same(8);
         v.window_shadow = Shadow {
-            offset: [0, 8],
-            blur: 24,
+            offset: [0, 12],
+            blur: 32,
             spread: 0,
-            color: Color32::from_black_alpha(140),
+            color: Color32::from_black_alpha(150),
         };
         v.popup_shadow = Shadow {
-            offset: [0, 4],
-            blur: 12,
+            offset: [0, 6],
+            blur: 16,
             spread: 0,
-            color: Color32::from_black_alpha(120),
+            color: Color32::from_black_alpha(130),
         };
-        v.extreme_bg_color = Color32::from_rgb(0x12, 0x13, 0x15);
-        v.text_edit_bg_color = Some(Color32::from_rgb(0x12, 0x13, 0x15));
+        v.extreme_bg_color = WELL;
+        v.text_edit_bg_color = Some(WELL);
         v.faint_bg_color = SURFACE;
         v.code_bg_color = SURFACE;
         v.hyperlink_color = ACCENT;
-        v.warn_fg_color = ACCENT;
+        v.warn_fg_color = PIN;
         v.error_fg_color = DANGER;
-        v.selection.bg_fill = ACCENT_BG;
+        v.selection.bg_fill = Color32::from_rgb(0x2a, 0x45, 0x7a);
         v.selection.stroke = Stroke::new(1.0, ACCENT);
         v.striped = false;
         v.indent_has_left_vline = false;
 
-        let r = CornerRadius::same(6);
+        let r = CornerRadius::same(RADIUS);
         let w = &mut v.widgets;
         w.noninteractive.bg_fill = PANEL;
         w.noninteractive.weak_bg_fill = PANEL;
@@ -140,7 +205,7 @@ pub fn apply(ctx: &egui::Context) {
         w.hovered.expansion = 0.0;
         w.active.bg_fill = SURFACE_HI;
         w.active.weak_bg_fill = SURFACE_HI;
-        w.active.bg_stroke = Stroke::new(1.0, ACCENT);
+        w.active.bg_stroke = Stroke::NONE;
         w.active.fg_stroke = Stroke::new(1.0, TEXT);
         w.active.corner_radius = r;
         w.active.expansion = 0.0;
@@ -148,67 +213,17 @@ pub fn apply(ctx: &egui::Context) {
     });
 }
 
-/// Eye icon: open when visible, dimmed and struck through when hidden.
-pub fn paint_eye(painter: &egui::Painter, center: Pos2, visible: bool, hovered: bool) {
-    let color = match (visible, hovered) {
-        (true, _) => TEXT,
-        (false, true) => TEXT_WEAK,
-        (false, false) => TEXT_FAINT,
-    };
-    let (w, h) = (7.0, 4.2);
-    let n = 16;
-    let lid = |sign: f32| -> Vec<Pos2> {
-        (0..=n)
-            .map(|i| {
-                let t = i as f32 / n as f32 * std::f32::consts::PI;
-                Pos2::new(center.x - w * t.cos(), center.y + sign * h * t.sin())
-            })
-            .collect()
-    };
-    let stroke = Stroke::new(1.3, color);
-    painter.add(egui::Shape::line(lid(1.0), stroke));
-    painter.add(egui::Shape::line(lid(-1.0), stroke));
-    if visible {
-        painter.circle_filled(center, 2.2, color);
-    } else {
-        painter.line_segment(
-            [center + Vec2::new(-6.0, 5.0), center + Vec2::new(6.0, -5.0)],
-            stroke,
-        );
-    }
-}
-
-/// Disclosure chevron, pointing right (closed) or down (open).
-pub fn paint_chevron(painter: &egui::Painter, center: Pos2, open: bool, color: Color32) {
-    let s = 3.5;
-    let pts = if open {
-        vec![
-            center + Vec2::new(-s, -s * 0.5),
-            center + Vec2::new(0.0, s * 0.6),
-            center + Vec2::new(s, -s * 0.5),
-        ]
-    } else {
-        vec![
-            center + Vec2::new(-s * 0.5, -s),
-            center + Vec2::new(s * 0.6, 0.0),
-            center + Vec2::new(-s * 0.5, s),
-        ]
-    };
-    painter.add(egui::Shape::line(pts, Stroke::new(1.5, color)));
-}
-
-/// Small folder outline for layer groups.
-pub fn paint_folder(painter: &egui::Painter, center: Pos2, color: Color32) {
-    let body = Rect::from_center_size(center + Vec2::new(0.0, 1.0), Vec2::new(13.0, 9.0));
-    let tab = Rect::from_min_size(body.min + Vec2::new(0.0, -2.5), Vec2::new(5.5, 3.0));
-    painter.rect_filled(tab, CornerRadius::same(1), color);
-    painter.rect_filled(body, CornerRadius::same(2), color);
-}
-
-/// Thin frame for cards inside panels.
-pub fn card() -> egui::Frame {
+/// Frame of floating surfaces (popups, tooltips, modals).
+pub fn popup_frame() -> egui::Frame {
     egui::Frame::new()
-        .fill(SURFACE)
-        .corner_radius(CornerRadius::same(8))
-        .inner_margin(Margin::same(10))
+        .fill(PANEL)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(CornerRadius::same(10))
+        .inner_margin(Margin::same(12))
+        .shadow(Shadow {
+            offset: [0, 8],
+            blur: 24,
+            spread: 0,
+            color: Color32::from_black_alpha(150),
+        })
 }
