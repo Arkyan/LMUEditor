@@ -193,6 +193,8 @@ struct EditorApp {
     editing_pin: Option<pins_panel::Editing>,
     hovered_pin: Option<String>,
     viewer: viewer::Viewer,
+    /// The livery's layers the materials view was built for.
+    materials_of: Option<Vec<EditLayer>>,
     /// Template being opened in the background.
     loading: Option<Receiver<OpenResult>>,
     layers: layers_panel::LayersPanel,
@@ -571,6 +573,30 @@ impl EditorApp {
             .and_then(|l| l.materials.clone())
     }
 
+    /// The material map the materials view shows: with a livery of the library, the one its
+    /// export writes (its logos as sticker, the materials chosen for its layers); else the
+    /// shown livery image's, or the template's.
+    fn materials_map(&self) -> Option<Vec<u8>> {
+        let (Some(doc), Some(project), Some(composite), Some(pieces)) =
+            (&self.doc, &self.project, &self.composite, &self.pieces)
+        else {
+            return self.livery_materials().map(|m| m.to_vec());
+        };
+        let (rasters, uses) = doc.edit.rasters(&doc.project.layers);
+        let frozen = composite.read().ok()?.freeze().with_livery(rasters);
+        let base = self.livery.as_ref().and_then(|l| l.materials.clone());
+        lmueditor_core::export::region_map(
+            &frozen,
+            &project.cache,
+            pieces,
+            base.as_deref().map(|m| m.as_slice()),
+            &default_visibility(project.layers()),
+            &uses,
+        )
+        .map_err(|e| tracing::warn!(error = %e, "materials of the livery"))
+        .ok()
+    }
+
     /// Overlays that exist for what is on screen (the livery can bring its own materials).
     fn refresh_available(&mut self) {
         let mut available = Vec::new();
@@ -583,7 +609,10 @@ impl EditorApp {
         }
         if let Some(p) = &self.pieces {
             available.push(Overlay::Pieces);
-            if !p.region_layers.is_empty() || self.livery_materials().is_some() {
+            if !p.region_layers.is_empty()
+                || self.livery_materials().is_some()
+                || self.doc.is_some()
+            {
                 available.push(Overlay::Materials);
             }
         }
@@ -916,6 +945,13 @@ impl EditorApp {
             }
             Ok(None) => {}
             Err(e) => self.error = Some(e),
+        }
+        // The materials view follows the livery's layers.
+        if self.viewer.shown.materials
+            && self.viewer.has_overlay(Overlay::Materials)
+            && self.materials_of.as_ref() != Some(&doc.project.layers)
+        {
+            self.viewer.drop_overlay(Overlay::Materials);
         }
     }
 
@@ -1869,10 +1905,13 @@ impl EditorApp {
                         }
                     }
                 }
-                (Overlay::Materials, _, Some(p)) => Some(match self.livery_materials() {
-                    Some(map) => overlays::materials_from(p.size, &map),
-                    None => overlays::materials(p),
-                }),
+                (Overlay::Materials, _, Some(p)) => {
+                    self.materials_of = self.doc.as_ref().map(|d| d.project.layers.clone());
+                    Some(match self.materials_map() {
+                        Some(map) => overlays::materials_from(p.size, &map),
+                        None => overlays::materials(p),
+                    })
+                }
                 (Overlay::Pieces, _, Some(p)) => Some(overlays::piece_outlines(p)),
                 _ => None,
             };
@@ -2840,6 +2879,7 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use lmueditor_core::game::GameFolders;
+    use lmueditor_core::pieces::Material;
 
     /// Steps until the template (and the livery image) opening in the background is there.
     fn wait_until_open(h: &mut Harness<'static, EditorApp>) {
@@ -3758,6 +3798,27 @@ mod tests {
             .state_mut()
             .run_command("fit_layer", serde_json::json!({"id": off}));
         assert!(refused.is_err());
+
+        // The materials view shows the logo as the export writes it: sticker, then the
+        // material chosen for it; it is rebuilt when the layer changes.
+        let (x, y) = {
+            let p = *layers(&h)[0].placement().unwrap();
+            (p.x as u32, p.y as u32)
+        };
+        h.state_mut().viewer.shown.materials = true;
+        h.run_steps(3);
+        let t0 = std::time::Instant::now();
+        let map = h.state().materials_map().unwrap();
+        eprintln!("materials map in {:?}", t0.elapsed());
+        assert_eq!(map[(y * 4096 + x) as usize], Material::Sticker as u8);
+        assert_eq!(h.state().materials_of.as_ref(), Some(&layers(&h)));
+        h.state_mut().doc.as_mut().unwrap().project.layers[0]
+            .set_region_material(Some(Material::Other));
+        h.run_steps(3);
+        assert_eq!(h.state().materials_of.as_ref(), Some(&layers(&h)));
+        let map = h.state().materials_map().unwrap();
+        assert_eq!(map[(y * 4096 + x) as usize], Material::Other as u8);
+        shot(&mut h, "materials_view");
         std::fs::remove_dir_all(&root).unwrap();
     }
 }
