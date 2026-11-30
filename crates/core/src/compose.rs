@@ -10,6 +10,7 @@ use std::sync::Arc;
 use rayon::prelude::*;
 
 use crate::cache::LayerCache;
+use crate::pieces::Pieces;
 use crate::psd::{LayerInfo, PsdError, RgbaImage};
 pub use crate::pyramid::{Pyramid, Rect, TILE};
 
@@ -35,6 +36,17 @@ pub struct Composite {
     /// RGBA, straight alpha, with mip levels.
     pub image: Pyramid,
     decoded: HashMap<usize, Arc<RgbaImage>>,
+    top: Option<TopImage>,
+}
+
+/// An image drawn over the layers: a livery on its template.
+#[derive(Clone)]
+pub struct TopImage {
+    /// Same size as the composite.
+    pub image: Arc<RgbaImage>,
+    /// When given, the image is drawn inside the pieces only (outside stays the template's).
+    pub pieces: Option<Arc<Pieces>>,
+    pub visible: bool,
 }
 
 impl Composite {
@@ -45,6 +57,7 @@ impl Composite {
             visible,
             image: Pyramid::new(size),
             decoded: HashMap::new(),
+            top: None,
         };
         c.recompose(cache, [0, 0, size, size])?;
         Ok(c)
@@ -101,6 +114,30 @@ impl Composite {
         (r[2] > r[0] && r[3] > r[1]).then(|| r.map(|v| v as u32))
     }
 
+    /// Sets or removes the image drawn over the layers, and recomposes everything.
+    pub fn set_top(&mut self, cache: &LayerCache, top: Option<TopImage>) -> Result<(), PsdError> {
+        debug_assert!(top.as_ref().is_none_or(|t| t.image.width == self.size));
+        self.top = top;
+        self.recompose(cache, [0, 0, self.size, self.size])
+    }
+
+    /// Shows or hides the top image; returns true if something changed.
+    pub fn set_top_visible(&mut self, cache: &LayerCache, visible: bool) -> Result<bool, PsdError> {
+        match &mut self.top {
+            Some(t) if t.visible != visible => {
+                t.visible = visible;
+                self.recompose(cache, [0, 0, self.size, self.size])?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// The top image is set and shown.
+    pub fn top_visible(&self) -> bool {
+        self.top.as_ref().is_some_and(|t| t.visible)
+    }
+
     /// Visible layers drawing something at (x, y), top to bottom, with their alpha there.
     pub fn layers_at(&self, layers: &[LayerInfo], x: u32, y: u32) -> Vec<(usize, u8)> {
         let (x, y) = (x as i32, y as i32);
@@ -147,6 +184,7 @@ impl Composite {
             .collect();
         let size = self.size as usize;
         let [x0, y0, x1, y1] = rect.map(|v| v as usize);
+        let top = self.top.as_ref().filter(|t| t.visible);
         self.image.levels[0]
             .par_chunks_mut(size * 4)
             .enumerate()
@@ -157,6 +195,24 @@ impl Composite {
                 row.fill(0);
                 for (info, img) in &stack {
                     blend_row(row, x0 as i32, y as i32, info, img);
+                }
+                if let Some(t) = top {
+                    let src = &t.image.pixels[(y * size + x0) * 4..(y * size + x1) * 4];
+                    let labels = t
+                        .pieces
+                        .as_ref()
+                        .map(|p| &p.labels[y * size + x0..y * size + x1]);
+                    for (i, (d, s)) in row
+                        .as_chunks_mut::<4>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<4>().0)
+                        .enumerate()
+                    {
+                        if labels.is_none_or(|l| l[i] != 0) {
+                            over(d, s);
+                        }
+                    }
                 }
             });
         self.image.rebuild_mips(rect);

@@ -66,8 +66,12 @@ pub fn wire(cache: &LayerCache, size: u32) -> Result<Option<Pyramid>, PsdError> 
 }
 
 pub fn materials(pieces: &Pieces) -> Pyramid {
-    let px: Vec<u8> = pieces
-        .materials
+    materials_from(pieces.size, &pieces.materials)
+}
+
+/// Material overlay from a map of `Material as u8` (the template's, or a livery's region map).
+pub fn materials_from(size: u32, map: &[u8]) -> Pyramid {
+    let px: Vec<u8> = map
         .par_iter()
         .flat_map_iter(|&m| {
             let m = match m {
@@ -79,7 +83,7 @@ pub fn materials(pieces: &Pieces) -> Pyramid {
             material_color(m)
         })
         .collect();
-    Pyramid::from_rgba(pieces.size, px)
+    Pyramid::from_rgba(size, px)
 }
 
 /// One-pixel outline of every piece.

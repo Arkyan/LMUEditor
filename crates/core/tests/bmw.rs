@@ -281,3 +281,69 @@ fn profile_matches_template() {
     }
     assert_eq!(l[67].name, "Rectangle 6");
 }
+
+#[test]
+fn livery_is_drawn_inside_the_pieces_only() {
+    use lmueditor_core::compose::{Composite, TopImage, default_visibility};
+    use lmueditor_core::livery::Livery;
+    use lmueditor_core::pieces::Pieces;
+    use lmueditor_core::psd::RgbaImage;
+    use std::sync::Arc;
+    let Some(path) = common::template(PSD, ENV) else {
+        return;
+    };
+    let p = Project::open(&path).unwrap();
+    let pieces = Arc::new(Pieces::load(&p.cache, 4096).unwrap());
+    let mut c = Composite::new(&p.cache, 4096, default_visibility(p.layers())).unwrap();
+    let template = c.image.levels[0].clone();
+
+    // A plain green "livery": green inside the pieces, template untouched outside.
+    let green = RgbaImage {
+        width: 4096,
+        height: 4096,
+        pixels: [10u8, 200, 30, 255].repeat(4096 * 4096),
+    };
+    c.set_top(
+        &p.cache,
+        Some(TopImage {
+            image: Arc::new(green),
+            pieces: Some(pieces.clone()),
+            visible: true,
+        }),
+    )
+    .unwrap();
+    assert_eq!(c.image.pixel(2545, 3465), Some([10, 200, 30, 255])); // left flank
+    assert_eq!(pieces.piece_at(2, 2), None);
+    assert_eq!(c.image.pixel(2, 2), Some([0, 0, 0, 255])); // outside any piece: the mask layer
+    // Hidden, then removed: back to the template, byte for byte.
+    assert!(c.set_top_visible(&p.cache, false).unwrap());
+    assert!(c.image.levels[0] == template);
+    assert!(c.set_top_visible(&p.cache, true).unwrap());
+    c.set_top(&p.cache, None).unwrap();
+    assert!(c.image.levels[0] == template);
+
+    // The test livery rebuilt by tools/build_test_livery.py, when it is on this machine.
+    let skin = std::env::var_os("LMU_TEST_LIVERY")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            "C:/Users/didry/.lmueditor-ref/livree_bmw_raccoon/customskin.tga".into()
+        });
+    if skin.is_file() {
+        let livery = Livery::load(&skin, 4096).unwrap();
+        assert_eq!(livery.source_size, (4096, 4096));
+        // Centre stripe on the roof is white, the door is anthracite: the image is the right way up.
+        let px = |x: usize, y: usize| &livery.image.pixels[(y * 4096 + x) * 4..][..3];
+        assert_eq!(px(2300, 2659), &[242, 242, 240]);
+        assert_eq!(px(1700, 3700), &[50, 53, 58]);
+        // Its region map is read, and the skirts are paint there (carbon in the template).
+        let m = livery
+            .materials
+            .as_ref()
+            .expect("customskin_region.tga next to it");
+        let skirt = pieces.shares_in(122, m).unwrap();
+        assert!(skirt[1] < 0.01, "carbon on the skirt: {skirt:?}");
+        assert!(pieces.piece(122).unwrap().materials[1] > 0.05);
+    } else {
+        eprintln!("test livery not found at {}: skipped", skin.display());
+    }
+}

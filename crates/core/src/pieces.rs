@@ -55,7 +55,7 @@ impl Material {
         Material::Sticker,
     ];
 
-    fn from_u8(v: u8) -> Self {
+    pub fn from_u8(v: u8) -> Self {
         match v {
             1 => Material::Carbon,
             2 => Material::Other,
@@ -119,6 +119,25 @@ impl Pieces {
 
     pub fn piece(&self, id: u16) -> Option<&Piece> {
         self.pieces.get((id as usize).checked_sub(1)?)
+    }
+
+    /// Share of each material inside a piece, read in another material map of the same size
+    /// (a livery's region map).
+    pub fn shares_in(&self, id: u16, materials: &[u8]) -> Option<[f32; 4]> {
+        let piece = self.piece(id)?;
+        let n = self.size as usize;
+        let [x0, y0, x1, y1] = piece.bbox.map(|v| v as usize);
+        let mut counts = [0u64; 4];
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let p = y * n + x;
+                if self.labels[p] == id {
+                    counts[(materials[p] as usize).min(3)] += 1;
+                }
+            }
+        }
+        let total = counts.iter().sum::<u64>().max(1) as f32;
+        Some(counts.map(|c| c as f32 / total))
     }
 
     pub fn mirror_point(&self, x: u32, y: u32) -> Option<(u32, u32)> {
