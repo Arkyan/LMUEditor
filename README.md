@@ -14,19 +14,39 @@ C:\Users\didry\.cargo-target\lmueditor\release\LMUEditor.exe
 ```
 
 Le dossier de compilation est hors de OneDrive (`.cargo/config.toml`). Au premier lancement,
-« Dossiers du jeu » (en haut à droite) indique le dossier des templates (`Support\LiveryTemplates`
+« Dossiers » (en haut à droite) indique le dossier des templates (`Support\LiveryTemplates`
 du jeu ou une copie) et celui des livrées (`UserData\Liveries`, seulement mémorisé en v0).
 
-Une livrée s'ouvre par-dessus le template : bouton « Ouvrir une livrée », glisser-déposer du
-fichier sur la fenêtre, ou en argument (`LMUEditor.exe <template.psd> <customskin.tga>`). TGA,
-PNG, JPEG et BMP sont acceptés ; si `<nom>_region.tga` est à côté, la vue « Matières » et
-l'inspecteur prennent les matières de la livrée. `L` l'affiche ou la masque, et elle se recharge
-toute seule quand le fichier change sur le disque. La livrée n'est jamais modifiée.
+L'accueil liste « Mes livrées ». « Nouvelle livrée » demande un nom et une voiture, puis range
+la livrée dans son propre dossier ; le menu « … » d'une carte (ou un clic droit) la renomme, la
+duplique, ouvre son dossier ou l'envoie à la corbeille. « Templates » ouvre un template seul.
+
+```text
+<Mes livrées>\BMW M4 LMGT3\Raccoon Racing Club\
+    livree.json            le projet : voiture, template, épingles, calques masqués
+    customskin.tga         l'image de la livrée (importée, ou écrite là par un script)
+    customskin_region.tga  sa carte des matières
+    apercu.png             la vignette de l'accueil
+    sources\               logos, scripts : ce qui a servi à la faire
+```
+
+Dans une livrée, « Importer une image » (ou un glisser-déposer) copie le TGA dans ce dossier ;
+un script qui y réécrit `customskin.tga` met l'écran à jour tout seul. `Ctrl+S` enregistre, et
+la livrée est aussi enregistrée en revenant à l'accueil ou en fermant. Le PSD du template n'est
+que référencé, jamais copié ni modifié.
+
+Sur un template ouvert seul, une image s'affiche aussi par-dessus sans être copiée : bouton
+« Ouvrir une livrée », glisser-déposer, ou en argument
+(`LMUEditor.exe <template.psd> <customskin.tga>` ; `LMUEditor.exe <dossier de livrée>` ouvre
+une livrée de la bibliothèque). TGA, PNG, JPEG et BMP sont acceptés ; si `<nom>_region.tga` est
+à côté, la vue « Matières » et l'inspecteur prennent les matières de la livrée. `L` l'affiche
+ou la masque.
 
 | Où | Quoi |
 | --- | --- |
 | `%LOCALAPPDATA%\LMUEditor\cache` | calques décodés et pièces (cache, se reconstruit tout seul) |
-| `%APPDATA%\LMUEditor\settings.json` | réglages (dossiers du jeu) |
+| `%USERPROFILE%\LMUEditor\Livrées` | mes livrées (dossier modifiable dans « Dossiers ») |
+| `%APPDATA%\LMUEditor\settings.json` | réglages (dossiers) |
 | `%APPDATA%\LMUEditor\profiles\*.toml` | profils voiture perso (remplacent ceux de `profiles/`) |
 | `<psd>.pins.json` à côté du PSD | épingles (dans `%APPDATA%\LMUEditor\pins` si le PSD est dans le dossier du jeu) |
 
@@ -73,6 +93,14 @@ cargo test --release --workspace
 
 Les tests comparent au code Python du skill (`tools/make_reference.py`, `tools/make_composite.py`)
 sur les templates de `reference/LiveryTemplates/` (non versionnés) ; sans eux, ils sont sautés.
+L'interface est testée sans fenêtre (`egui_kittest`) : l'accueil et ses dialogues, et le
+parcours ouvrir, modifier, enregistrer, rouvrir. Pour garder une image de chaque étape de
+l'accueil :
+
+```powershell
+$env:LMUEDITOR_UI_SHOTS = "C:\Temp\captures"; cargo test --release -p lmueditor-app
+```
+
 Tests longs sur les 60 templates :
 
 ```powershell
