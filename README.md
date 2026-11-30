@@ -54,6 +54,13 @@ L'onglet « Livrée » (à gauche) tient l'image de base et les calques de la li
 - **Texte** : une police Windows (Arial Black, Impact, Bahnschrift…), sa taille, sa couleur,
   un contour et une ombre.
 
+**Copie en miroir** (inspecteur, « Autre côté ») : le calque est aussi dessiné de l'autre côté
+de la voiture, et la copie suit chaque modification. Un aplat ou une zone est reflété sur la
+pièce symétrique ; un logo ou un texte reste lisible : retourné (180° moins son angle) sur
+l'autre flanc, identique sur une pièce qui fait le tour de la voiture ou qui est sur l'axe (nez,
+pare-chocs, capot, toit), comme les logos du côté droit de la livrée BMW du skill. « Sens »
+force l'un ou l'autre ; « Séparer la copie » en fait un calque à part, à retoucher à la main.
+
 Le calque sélectionné se déplace, se redimensionne (coins) et tourne (poignée du haut, `Maj` par
 pas de 15°) sur la texture ; ses réglages sont dans l'inspecteur à droite, avec les couleurs
 déjà utilisées dans la livrée en un clic. Chaque calque peut écrire une **matière** dans la
@@ -132,7 +139,7 @@ y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
 `add_layer` (aplat, partie de pièce, zone, bande, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière…), `update_layer`, `remove_layer`, `export` (avec
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.
