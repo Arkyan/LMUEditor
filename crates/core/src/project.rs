@@ -46,7 +46,7 @@ mod tests {
         let path = dir.join("t.psd");
         std::fs::write(&path, crate::psd::test_header(1, 64, 64, 16, 3)).unwrap();
         assert!(matches!(Project::open(&path), Err(PsdError::Depth(16))));
-        assert!(!dir.join(".lmucache").exists());
+        assert!(!crate::cache::cache_dir(&path).exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
