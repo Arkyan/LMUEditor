@@ -255,6 +255,24 @@ pub fn piece_facts(x: u32, y: u32, size: &str, area: &str) -> String {
 
 pub const REMOVE_CARBON: &str = "Retirer le carbone";
 pub const REMOVE_CARBON_HINT: &str = "Le carbone du template sur cette pièce devient de la peinture (un calque « matière seule » invisible, qui s'annule avec Ctrl+Z). Pour un bout de pièce seulement : Ajouter un calque › Gomme à carbone.";
+pub const ADD_BORDER: &str = "Liseré de bord";
+pub const ADD_BORDER_HINT: &str = "Des bandes de couleur le long des bords de la pièce choisie ou autour de ses ouvertures (vitres, prises d'air), au pixel près : même largeur partout, sans trou";
+pub const BORDER_NAME: &str = "Liseré";
+pub const BORDER_NEEDS_PIECE: &str =
+    "Choisissez d'abord la pièce (cliquez-la sur la texture), puis ajoutez le liseré.";
+pub const FIELD_EDGES: &str = "Bords";
+pub const EDGES_ALL: &str = "Tous les bords";
+pub const EDGES_ALL_HINT: &str = "Le contour de la pièce et ses ouvertures";
+pub const EDGES_OUTER: &str = "Contour extérieur";
+pub const EDGES_OUTER_HINT: &str = "Le contour extérieur de la pièce seulement";
+pub const EDGES_HOLES: &str = "Ouvertures (vitres…)";
+pub const EDGES_HOLES_HINT: &str =
+    "Seulement autour des ouvertures dans la pièce : vitres, prises d'air, feux";
+pub const FIELD_BANDS: &str = "Bandes";
+pub const REMOVE_BAND: &str = "Retirer cette bande";
+pub const ADD_BORDER_BAND: &str = "+ Bande";
+pub const ADD_BORDER_BAND_HINT: &str =
+    "Une bande de plus, à l'intérieur des autres (la première longe le bord)";
 pub const ADD_ERASER: &str = "Gomme à carbone";
 pub const ADD_ERASER_HINT: &str = "Une zone invisible à placer et étirer : sous elle, le carbone du template devient de la peinture (à l'export et dans la vue Matières)";
 pub const ERASER_NAME: &str = "Gomme à carbone";
@@ -618,6 +636,7 @@ pub const FIELD_PROFILE: &str = "Profil";
 pub const FIELD_PROFILE_FILE: &str = "Fichier";
 pub const OUTSIDE_PIECES: &str = "hors pièce";
 pub const UNNAMED_PIECE: &str = "Pièce sans nom";
+pub const BORDER_OTHER_CAR: &str = "Un liseré suit les bords d'une pièce de sa voiture : il ne se colle pas sur une autre voiture.";
 pub const MATERIALS: &str = "Matières";
 pub const FRAME_PIECE: &str = "Cadrer";
 pub const NO_PROFILE: &str = "aucun pour ce template";

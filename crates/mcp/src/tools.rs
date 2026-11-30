@@ -1,4 +1,4 @@
-//! The MCP tools: eight that read, five that change the livery open in the editor (its own
+//! The MCP tools: nine that read, the others change the livery open in the editor (its own
 //! layers, never the template). One tool set, two backends:
 //! * `Local`: inside the editor, reads the shared state directly (served over HTTP);
 //! * `Remote`: in the `lmueditor-mcp` stdio bridge, forwards each call to the editor and
@@ -44,7 +44,10 @@ not have (find it with list_layers or probe). To remove the template's carbon so
 zone (or a fill of the piece) with material \"paint\" and material_only true: a carbon eraser that \
 draws nothing; render_region with the materials overlay shows the result at once. Keep a long \
 layer list tidy with folders (the folder tool, or the folder field of add_layer). A stripe or a \
-liseré is one path layer (add_layer type path, points from piece_edge), never a chain of zones. Check the result with render_region, then \
+liseré along a piece's edge or round its openings (windows, vents) is one border layer (add_layer \
+type border: bands of colour from the edge inwards, exact to the texel, no gap); a stripe across a \
+piece is one path layer; never a chain of zones. For details to the texel, draw paints pixels, \
+rectangles, lines and polygons on a drawing layer, placed 1:1. Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
 // ---------------------------------------------------------------- arguments
@@ -99,7 +102,9 @@ pub struct RenderRegionArgs {
     /// Any of "wire", "materials", "pieces", "pins", "axis".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlays: Option<Vec<String>>,
-    /// Longest side of the PNG in pixels (default 1024). The image is never enlarged.
+    /// Longest side of the PNG in pixels (default 1024). A region of 256 texels or less is
+    /// enlarged by a whole factor (up to 16), each texel a sharp square: zoom on a small
+    /// region to check a drawing to the texel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_size: Option<u32>,
 }
@@ -111,8 +116,10 @@ pub struct NoArgs {}
 #[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LayerArgs {
     /// add_layer: "fill", "zone" (rectangle or ellipse), "band" (a zone along the car, on its
-    /// axis, with pinstripes), "path" (a smooth line through `points`: a pinstripe, a liseré
-    /// along an edge, a curve; one layer however long), "image" or "text".
+    /// axis, with pinstripes), "border" (bands of colour along the edges of `piece`, exact to
+    /// the texel: a liseré round a window, an opening or the piece's outline), "path" (a smooth
+    /// line through `points`: a stripe or a curve across the piece; one layer however long),
+    /// "image" or "text".
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     /// Name shown in the editor's layer list ("TOTAL left door").
@@ -162,6 +169,19 @@ pub struct LayerArgs {
     /// Path: back to its first point.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<bool>,
+    /// Border: its bands from the piece's edge inwards, each `width` texels of `color`
+    /// ([{"width": 6, "color": "#a0a0a0"}, {"width": 8, "color": "#d01010"}]: 6 px of grey
+    /// along the edge, then 8 px of red). Exact to the texel, the same width all round, no gap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bands: Option<Vec<BandArgs>>,
+    /// Border: which edges of `piece` it follows: "all" (default), "outer" (its outline) or
+    /// "holes" (the openings inside it: windows, vents, light holes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edges: Option<String>,
+    /// Border or fill: only within this box [x0, y0, x1, y1] (ends excluded), e.g. around one
+    /// window of a piece with several; [] = the whole piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<Vec<u32>>,
     /// Image or text: centre x. Default for a new layer: the roomiest point of `piece`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<f32>,
@@ -241,6 +261,66 @@ pub struct LayerArgs {
     /// axis, like the nose, bumpers, bonnet, roof), "turned" (180 - rotation) or "same".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_turn: Option<String>,
+}
+
+/// One band of a border.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct BandArgs {
+    /// Texels (fractions allowed: 2.5 gives a soft last texel).
+    pub width: f32,
+    /// "#rrggbb"
+    pub color: String,
+}
+
+/// One drawing operation of the draw tool.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DrawOpArgs {
+    /// "pixels" (each point is one texel), "rect" (points: two corners [x0, y0], [x1, y1],
+    /// texels x0..x1-1, y0..y1-1), "line" (through the points' texels, `width` thick; 1 without
+    /// antialias = one texel, no gap) or "polygon" (filled; its corners in texel-corner
+    /// coordinates, a texel is in when its centre is).
+    pub shape: String,
+    /// Texture texels [x, y].
+    pub points: Vec<[f32; 2]>,
+    /// "#rrggbb" (default white).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// pixels: a colour per point, "#rrggbb" (else `color`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<Vec<String>>,
+    /// line: thickness in texels (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    /// Smooth edges for lines and polygons (default false: whole texels).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antialias: Option<bool>,
+    /// 0 to 1 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    /// Makes what it covers transparent again (an eraser for the drawing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erase: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DrawArgs {
+    /// A drawing layer to draw on again (its id); without it, a new drawing layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<u32>,
+    /// The operations, in order.
+    pub ops: Vec<DrawOpArgs>,
+    /// New layer: its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// New layer: the piece it is cut to (nothing drawn outside it), 0 or none = not cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<u16>,
+    /// New layer: its folder, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// New layer: just above this layer id (default: on top).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -720,7 +800,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "PNG image of a region of the texture as the editor shows it, with optional overlays: wire (mesh lines), materials (red carbon, green other, blue sticker), pieces (outlines), pins, axis. Longest side <= max_size (default 1024)."
+        description = "PNG image of a region of the texture as the editor shows it, with optional overlays: wire (mesh lines), materials (red carbon, green other, blue sticker), pieces (outlines), pins, axis. Longest side <= max_size (default 1024); a small region (256 texels or less) is enlarged, each texel a sharp square, to check work to the texel."
     )]
     async fn render_region(
         &self,
@@ -779,7 +859,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Adds a layer to the livery: type fill (colour over a piece, every piece with piece 0, or a named part of it), zone (a rectangle or ellipse of colour, width x height, with optional pinstripes), band (a long zone on the car's axis), image (a logo file, placed by its centre and width; its background can be removed, it can be recoloured, outlined, shadowed) or text (text, font, size, colour, outline, shadow). Zones, images and texts go by default on the roomiest point of `piece` and are cut at its edges. material sets what the region map says there. mirror adds its copy on the other side of the car. Returns the new layer and its id."
+        description = "Adds a layer to the livery: type fill (colour over a piece, every piece with piece 0, or a named part of it), zone (a rectangle or ellipse of colour, width x height, with optional pinstripes), band (a long zone on the car's axis), border (bands of colour along a piece's edges or round its openings, exact to the texel: the way to make a liseré), path (a line through points), image (a logo file, placed by its centre and width; its background can be removed, it can be recoloured, outlined, shadowed) or text (text, font, size, colour, outline, shadow). Zones, images and texts go by default on the roomiest point of `piece` and are cut at its edges. material sets what the region map says there. mirror adds its copy on the other side of the car. Returns the new layer and its id."
     )]
     async fn add_layer(
         &self,
@@ -831,6 +911,17 @@ impl LmuTools {
     ) -> Result<CallToolResult, McpError> {
         let forward = serde_json::to_value(&args).unwrap_or_default();
         self.command("folder", forward).await
+    }
+
+    #[tool(
+        description = "Draws to the texel on a drawing layer (an image placed 1:1 on the texture, no resampling): pixels one by one (each with its colour if wanted), rectangles, lines (1 texel thick without gap, or any width) and filled polygons, with or without antialias, or erases parts of the drawing. Without `layer` it makes a new drawing layer (cut to `piece` if given); with it, it draws on that one again. Use it for exact finishes a layer type cannot give; check with render_region. Returns the layer and its box."
+    )]
+    async fn draw(
+        &self,
+        Parameters(args): Parameters<DrawArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("draw", forward).await
     }
 
     #[tool(description = "Removes a livery layer (the user can undo it).")]

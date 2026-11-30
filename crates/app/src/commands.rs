@@ -2,13 +2,16 @@
 //! layers. They are checked before they are applied: a layer that cannot be drawn is refused
 //! with the reason, so Claude can fix its call.
 
+use lmueditor_core::border::{Band, Edges};
+use lmueditor_core::draw;
 use lmueditor_core::edit::{
-    self, Assets, Clip, Edge, EditLayer, Kind, MirrorCopy, Outline, Shadow, Turn, ZoneShape,
+    self, Assets, Clip, Edge, EditLayer, Kind, MirrorCopy, Outline, Placement, Shadow, Turn,
+    ZoneShape,
 };
 use lmueditor_core::library;
 use lmueditor_core::pieces::{Material, Pieces};
 use lmueditor_core::profile::Profile;
-use lmueditor_mcp::LayerArgs;
+use lmueditor_mcp::{DrawArgs, LayerArgs};
 
 use crate::editing;
 
@@ -124,6 +127,25 @@ fn apply_shadow(s: &mut Option<Shadow>, a: &LayerArgs) -> Result<(), String> {
     Ok(())
 }
 
+/// "all", "outer", "holes".
+fn parse_edges(s: &str) -> Result<Edges, String> {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "all" | "" => Ok(Edges::All),
+        "outer" | "outline" => Ok(Edges::Outer),
+        "holes" | "openings" | "inner" => Ok(Edges::Holes),
+        other => Err(format!("edges {other:?}: expected all, outer or holes")),
+    }
+}
+
+/// A box [x0, y0, x1, y1] ([] = none).
+fn parse_area(v: &[u32]) -> Result<Option<[u32; 4]>, String> {
+    match v {
+        [] => Ok(None),
+        [x0, y0, x1, y1] if x1 > x0 && y1 > y0 => Ok(Some([*x0, *y0, *x1, *y1])),
+        _ => Err("area: [x0, y0, x1, y1] with x1 > x0 and y1 > y0, or [] for none".into()),
+    }
+}
+
 /// Applies the fields given to a layer (an update, or the details of a new layer).
 pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(), String> {
     if let Some(n) = &a.name {
@@ -150,6 +172,9 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
             if let Some(v) = piece {
                 *p = v;
                 *area = None;
+            }
+            if let Some(v) = &a.area {
+                *area = parse_area(v)?;
             }
             if let Some(name) = &a.part {
                 *area = if name.trim().is_empty() {
@@ -207,6 +232,47 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
             }
             if let Some(v) = piece {
                 place.clip = clip_of(v);
+            }
+        }
+        Kind::Border {
+            piece: p,
+            bands,
+            edges,
+            area,
+        } => {
+            if let Some(v) = piece {
+                *p = v.ok_or("a border follows one piece's edges: piece 1 or more")?;
+                *area = None;
+            }
+            if let Some(list) = &a.bands {
+                if list.is_empty() || list.len() > 16 {
+                    return Err("bands: 1 to 16".into());
+                }
+                *bands = list
+                    .iter()
+                    .map(|b| {
+                        Ok(Band {
+                            width: b.width.clamp(0.25, 512.0),
+                            color: parse_color(&b.color)?,
+                        })
+                    })
+                    .collect::<Result<_, String>>()?;
+            } else if color.is_some() || a.width.is_some() {
+                // One band: the colour and width given, the rest kept from the first.
+                let first = bands.first().copied().unwrap_or(Band {
+                    width: 8.0,
+                    color: [245, 245, 245],
+                });
+                *bands = vec![Band {
+                    width: a.width.map_or(first.width, |w| w.clamp(0.25, 512.0)),
+                    color: color.unwrap_or(first.color),
+                }];
+            }
+            if let Some(e) = &a.edges {
+                *edges = parse_edges(e)?;
+            }
+            if let Some(v) = &a.area {
+                *area = parse_area(v)?;
             }
         }
         Kind::Path {
@@ -412,6 +478,23 @@ pub fn new_layer(
                 },
             )
         }
+        "border" => {
+            let p = piece.ok_or(
+                "a border layer needs `piece` (the piece whose edges it follows, 1 or more)",
+            )?;
+            (
+                "Liseré".to_owned(),
+                Kind::Border {
+                    piece: p,
+                    bands: vec![Band {
+                        width: 8.0,
+                        color: [245, 245, 245],
+                    }],
+                    edges: Edges::All,
+                    area: None,
+                },
+            )
+        }
         "path" => {
             let abs = a
                 .points
@@ -473,7 +556,7 @@ pub fn new_layer(
         }
         other => {
             return Err(format!(
-                "type {other:?}: expected \"fill\", \"zone\", \"band\", \"path\", \"image\" or \"text\""
+                "type {other:?}: expected \"fill\", \"zone\", \"band\", \"border\", \"path\", \"image\" or \"text\""
             ));
         }
     };
@@ -495,6 +578,212 @@ pub fn new_layer(
     };
     apply(&mut layer, &details, t)?;
     Ok(layer)
+}
+
+/// The draw tool's operations.
+fn draw_ops(a: &DrawArgs) -> Result<Vec<draw::Op>, String> {
+    if a.ops.is_empty() || a.ops.len() > 20_000 {
+        return Err("ops: 1 to 20000".into());
+    }
+    let total: usize = a.ops.iter().map(|o| o.points.len()).sum();
+    if total > 2_000_000 {
+        return Err("ops: at most 2000000 points in all".into());
+    }
+    a.ops
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            let at = |e: String| format!("ops[{i}]: {e}");
+            if o.points
+                .iter()
+                .any(|p| !p[0].is_finite() || !p[1].is_finite())
+            {
+                return Err(at("points: numbers only".into()));
+            }
+            let color = o
+                .color
+                .as_deref()
+                .map(parse_color)
+                .transpose()
+                .map_err(at)?
+                .unwrap_or([255, 255, 255]);
+            let px = |p: &[f32; 2]| [p[0].round() as i32, p[1].round() as i32];
+            let shape = match o.shape.trim().to_ascii_lowercase().as_str() {
+                "pixels" | "pixel" => draw::Shape::Pixels {
+                    points: o.points.iter().map(px).collect(),
+                    colors: o
+                        .colors
+                        .iter()
+                        .flatten()
+                        .map(|c| parse_color(c))
+                        .collect::<Result<_, _>>()
+                        .map_err(at)?,
+                },
+                "rect" | "rectangle" => {
+                    let [a, b] = o.points.as_slice() else {
+                        return Err(at("rect: two corners [x0, y0], [x1, y1]".into()));
+                    };
+                    let (a, b) = (px(a), px(b));
+                    draw::Shape::Rect {
+                        x0: a[0].min(b[0]),
+                        y0: a[1].min(b[1]),
+                        x1: a[0].max(b[0]),
+                        y1: a[1].max(b[1]),
+                    }
+                }
+                "line" => {
+                    if o.points.is_empty() {
+                        return Err(at("line: at least one point".into()));
+                    }
+                    draw::Shape::Line {
+                        points: o.points.clone(),
+                        width: o.width.unwrap_or(1.0).clamp(0.5, 512.0),
+                    }
+                }
+                "polygon" => {
+                    if o.points.len() < 3 {
+                        return Err(at("polygon: at least three corners".into()));
+                    }
+                    draw::Shape::Polygon {
+                        points: o.points.clone(),
+                    }
+                }
+                other => {
+                    return Err(at(format!(
+                        "shape {other:?}: expected pixels, rect, line or polygon"
+                    )));
+                }
+            };
+            Ok(draw::Op {
+                shape,
+                color,
+                opacity: o.opacity.unwrap_or(1.0),
+                antialias: o.antialias.unwrap_or(false),
+                erase: o.erase.unwrap_or(false),
+            })
+        })
+        .collect()
+}
+
+/// A drawing layer's canvas: an image layer shown 1:1, unturned, as it is.
+fn canvas_of(layer: &EditLayer, assets: &mut Assets) -> Result<draw::Canvas, String> {
+    let not = || {
+        format!(
+            "layer {} is not a drawing (an image at its own size, not turned, recoloured nor \
+             cut out): draw without `layer` for a new one",
+            layer.id
+        )
+    };
+    let Kind::Image {
+        file,
+        width,
+        place,
+        remove_background: false,
+        recolor: None,
+        ..
+    } = &layer.kind
+    else {
+        return Err(not());
+    };
+    let img = assets.image(file).map_err(|e| e.to_string())?;
+    if img.width() as f32 != width.round() || editing::normalize_angle(place.rotation) != 0.0 {
+        return Err(not());
+    }
+    let (w, h) = (img.width() as f32, img.height() as f32);
+    Ok(draw::Canvas {
+        origin: [
+            (place.x - w / 2.0).round() as i32,
+            (place.y - h / 2.0).round() as i32,
+        ],
+        image: (*img).clone(),
+    })
+}
+
+/// Draws on a drawing layer (`layer`) or a new one: the canvas is saved as a new PNG of the
+/// livery's sources (the old one stays for undo) and the layer placed on it 1:1.
+pub fn draw(a: &DrawArgs, layer: Option<&EditLayer>, t: &mut Target) -> Result<EditLayer, String> {
+    let ops = draw_ops(a)?;
+    let mut canvas = match layer {
+        Some(l) => canvas_of(l, t.assets)?,
+        None => draw::Canvas {
+            origin: [0, 0],
+            image: image::RgbaImage::new(0, 0),
+        },
+    };
+    canvas.draw(&ops, t.pieces.size);
+    let (w, h) = canvas.image.dimensions();
+    if w == 0 || h == 0 {
+        return Err("the drawing would be empty (remove_layer removes a layer)".into());
+    }
+    let folder = t.dir.join(library::SOURCES_DIR).join("dessins");
+    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    let mut n = 1;
+    let name = loop {
+        let name = format!("dessin-{n}.png");
+        if !folder.join(&name).exists() {
+            break name;
+        }
+        n += 1;
+    };
+    canvas
+        .image
+        .save(folder.join(&name))
+        .map_err(|e| e.to_string())?;
+    let file = format!("{}/dessins/{name}", library::SOURCES_DIR);
+    let centre = [
+        canvas.origin[0] as f32 + w as f32 / 2.0,
+        canvas.origin[1] as f32 + h as f32 / 2.0,
+    ];
+    let mut out = match layer {
+        Some(l) => l.clone(),
+        None => EditLayer {
+            id: 0,
+            name: a.name.clone().unwrap_or_else(|| "Dessin".to_owned()),
+            visible: true,
+            opacity: 1.0,
+            kind: Kind::Image {
+                file: String::new(),
+                width: 0.0,
+                place: Placement {
+                    x: 0.0,
+                    y: 0.0,
+                    rotation: 0.0,
+                    clip: match a.piece {
+                        Some(p) => check_piece(t.pieces, p)?.map_or(Clip::Pieces, Clip::Piece),
+                        None => Clip::Pieces,
+                    },
+                    sticker: false,
+                },
+                remove_background: false,
+                recolor: None,
+                outline: None,
+                shadow: None,
+            },
+            material: None,
+            mirror: None,
+            material_only: false,
+        },
+    };
+    if let Kind::Image {
+        file: f,
+        width,
+        place,
+        ..
+    } = &mut out.kind
+    {
+        *f = file;
+        *width = w as f32;
+        place.x = centre[0];
+        place.y = centre[1];
+        place.rotation = 0.0;
+    }
+    if layer.is_some()
+        && let Some(n) = &a.name
+    {
+        out.name = n.clone();
+    }
+    edit::rasterize_with_copy(&out, t.pieces, t.profile, t.assets).map_err(|e| e.to_string())?;
+    Ok(out)
 }
 
 #[cfg(test)]

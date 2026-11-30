@@ -79,6 +79,7 @@ async fn tools_over_http_on_the_bmw() {
         names,
         [
             "add_layer",
+            "draw",
             "export",
             "fill_piece",
             "fit_layer",

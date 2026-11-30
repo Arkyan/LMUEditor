@@ -1,8 +1,10 @@
 //! Everything the editor does, independent of any user interface.
 
+pub mod border;
 pub mod cache;
 pub mod compose;
 pub mod decompose;
+pub mod draw;
 pub mod edit;
 pub mod export;
 pub mod fit;

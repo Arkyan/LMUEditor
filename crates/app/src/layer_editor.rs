@@ -440,6 +440,94 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
                 });
             }
         }
+        Kind::Border {
+            piece,
+            bands,
+            edges,
+            area,
+        } => {
+            let (pick, _) = target(
+                ui,
+                texts::FIELD_PIECE,
+                Some(*piece),
+                cx.profile,
+                cx.picking == Some(Pick::Fill(id)),
+            );
+            if pick {
+                action = EditorAction::Pick(Pick::Fill(id));
+            }
+            field(ui, texts::FIELD_EDGES, |ui| {
+                use lmueditor_core::border::Edges;
+                let choices = [
+                    (Edges::All, texts::EDGES_ALL, texts::EDGES_ALL_HINT),
+                    (Edges::Outer, texts::EDGES_OUTER, texts::EDGES_OUTER_HINT),
+                    (Edges::Holes, texts::EDGES_HOLES, texts::EDGES_HOLES_HINT),
+                ];
+                let shown = choices
+                    .iter()
+                    .find(|c| c.0 == *edges)
+                    .map_or(texts::EDGES_ALL, |c| c.1);
+                egui::ComboBox::from_id_salt(("edges", id))
+                    .selected_text(RichText::new(shown).size(12.5))
+                    .width(ui.available_width() - 4.0)
+                    .show_ui(ui, |ui| {
+                        for (v, label, hint) in choices {
+                            ui.selectable_value(edges, v, label).on_hover_text(hint);
+                        }
+                    });
+            });
+            // Its bands, from the edge inwards.
+            let mut remove = None;
+            let many = bands.len() > 1;
+            for (k, b) in bands.iter_mut().enumerate() {
+                let label = if k == 0 { texts::FIELD_BANDS } else { "" };
+                field(ui, label, |ui| {
+                    let w = ui.available_width() - if many { 34.0 } else { 0.0 };
+                    ui.allocate_ui(Vec2::new(w.max(40.0), 26.0), |ui| {
+                        ui.horizontal(|ui| {
+                            number(ui, &mut b.width, 0.5, " px", (0.25, 512.0));
+                            if !material_only {
+                                color(ui, &mut b.color, palette);
+                            }
+                        });
+                    });
+                    if many
+                        && widgets::icon_button(ui, theme::icon::CLOSE, texts::REMOVE_BAND)
+                            .clicked()
+                    {
+                        remove = Some(k);
+                    }
+                });
+            }
+            if let Some(k) = remove {
+                bands.remove(k);
+            }
+            field(ui, "", |ui| {
+                if ui
+                    .button(RichText::new(texts::ADD_BORDER_BAND).size(12.0))
+                    .on_hover_text(texts::ADD_BORDER_BAND_HINT)
+                    .clicked()
+                    && bands.len() < 16
+                {
+                    let last = bands
+                        .last()
+                        .copied()
+                        .unwrap_or(lmueditor_core::border::Band {
+                            width: 8.0,
+                            color: [245, 245, 245],
+                        });
+                    bands.push(last);
+                }
+            });
+            if area.is_some() {
+                field(ui, texts::FIELD_PART, |ui| {
+                    ui.label(RichText::new(texts::CUSTOM_PART).size(12.5));
+                    if widgets::icon_button(ui, theme::icon::CLOSE, texts::WHOLE_PIECE).clicked() {
+                        *area = None;
+                    }
+                });
+            }
+        }
         Kind::Path {
             points,
             width,
@@ -689,6 +777,7 @@ pub fn palette(layers: &[EditLayer]) -> Vec<[u8; 3]> {
                 }
             }
             Kind::Path { colors, .. } => colors.iter().for_each(|c| add(*c)),
+            Kind::Border { bands, .. } => bands.iter().for_each(|b| add(b.color)),
             Kind::Text { color, outline, .. } => {
                 add(*color);
                 if let Some(o) = outline {

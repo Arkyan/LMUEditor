@@ -46,10 +46,16 @@ numéros) restent au-dessus de la livrée : pour en retirer un, masque son calqu
 set_template_layers (trouve-le avec probe ou list_layers). Pour retirer le carbone du template \
 à un endroit, pose une gomme : une zone (ou un aplat de la pièce) en matière « paint » avec \
 material_only, qui ne dessine rien. Range les calques dans des dossiers (outil folder, ou le \
-champ folder d'add_layer) quand la livrée en a beaucoup. Un liseré, une bande qui suit un \
-bord ou une courbe se dessine en UN calque path (add_layer type path, points donnés par \
-piece_edge, colors pour plusieurs couleurs à parts égales, la pièce en piece) : jamais une suite \
-de petites zones, qui laisse des marches. Tu n'as ni terminal ni accès aux fichiers : pour une \
+champ folder d'add_layer) quand la livrée en a beaucoup. Un liseré le long du bord d'une \
+pièce ou autour de ses ouvertures (vitres, prises d'air, feux) est UN calque border (add_layer \
+type border, piece, bands : [{width, color}] du bord vers l'intérieur, edges all / outer / holes, \
+area pour une seule ouverture) : calculé au pixel près, même largeur partout, sans trou ni \
+jonction ; ne le trace jamais à la main avec des points. Une bande ou une courbe qui traverse \
+une pièce est UN calque path (points, piece_edge pour suivre un bord, colors pour plusieurs \
+couleurs). Jamais une suite de petites zones, qui laisse des marches. Pour une finition au \
+pixel près (un raccord, un coin, un détail), l'outil draw peint des pixels un par un, des \
+rectangles, des lignes et des polygones sur un calque de dessin posé 1:1 (antialias au choix, \
+erase pour gommer) ; zoome avec render_region sur une petite zone pour vérifier au pixel. Tu n'as ni terminal ni accès aux fichiers : pour une \
 image, l'utilisateur la joint au message (tu la vois, son chemin suit « Image jointe ») et \
 add_layer la copie dans la livrée avec ce chemin. L'utilisateur voit \
 chaque changement aussitôt et peut l'annuler avec Ctrl+Z ; n'exporte ou n'envoie au jeu que s'il \

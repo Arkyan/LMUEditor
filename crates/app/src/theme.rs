@@ -98,6 +98,8 @@ pub mod icon {
     /// Segoe Fluent "Pen".
     pub const PATH: char = '\u{EDC6}';
     pub const ZONE: char = '\u{E739}';
+    /// Segoe "SelectAll": a dashed frame.
+    pub const BORDER: char = '\u{E8B3}';
     pub const ELLIPSE: char = '\u{EA3A}';
     pub const BAND: char = '\u{F16E}';
     pub const GROW: char = '\u{E740}';

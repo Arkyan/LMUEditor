@@ -28,6 +28,8 @@ pub enum LiveryAction {
     AddZone(ZoneKind),
     /// An invisible zone that turns the template's carbon under it into paint.
     AddEraser,
+    /// A border along the edges of the selected piece.
+    AddBorder,
     AddImage,
     AddText,
     /// Layer dragged to this place (index in the bottom-to-top list), into this folder (or out
@@ -56,6 +58,7 @@ pub fn kind_icon(kind: &Kind) -> char {
         Kind::Fill { .. } => theme::icon::FILL,
         Kind::Zone { .. } => theme::icon::ZONE,
         Kind::Path { .. } => theme::icon::PATH,
+        Kind::Border { .. } => theme::icon::BORDER,
         Kind::Image { .. } => theme::icon::IMAGE,
         Kind::Text { .. } => theme::icon::FONT,
     }
@@ -139,7 +142,7 @@ pub fn ui(
         .inner;
     egui::Popup::menu(&add).show(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        let items: [(char, &str, &str, LiveryAction); 7] = [
+        let items: [(char, &str, &str, LiveryAction); 8] = [
             (
                 theme::icon::FILL,
                 texts::ADD_FILL,
@@ -163,6 +166,12 @@ pub fn ui(
                 texts::ADD_BAND,
                 texts::ADD_BAND_HINT,
                 LiveryAction::AddZone(ZoneKind::Band),
+            ),
+            (
+                theme::icon::BORDER,
+                texts::ADD_BORDER,
+                texts::ADD_BORDER_HINT,
+                LiveryAction::AddBorder,
             ),
             (
                 theme::icon::ERASER,

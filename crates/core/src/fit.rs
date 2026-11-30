@@ -190,7 +190,7 @@ pub fn largest(
         }
         Kind::Image { width, .. } => *width = (*width * scale).floor().max(4.0),
         Kind::Text { size, .. } => *size = (*size * scale).floor().max(4.0),
-        Kind::Fill { .. } => return Err(FitError::NotPlaced),
+        Kind::Fill { .. } | Kind::Border { .. } => return Err(FitError::NotPlaced),
     }
     let p = out.placement_mut().expect("placed");
     p.x = best.0.round();

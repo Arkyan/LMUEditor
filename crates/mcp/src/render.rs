@@ -144,9 +144,23 @@ pub fn render_region(inp: &RenderInput) -> Result<(Vec<u8>, f32), String> {
         }
     }
 
-    // Scale down to fit max_size (never up), then draw the thin marks at output resolution.
-    let scale = (inp.max_size as f32 / w.max(h) as f32).min(1.0);
-    if scale < 1.0 {
+    // Scale down to fit max_size; a small region (256 texels or less) is enlarged by a whole
+    // factor, each texel a sharp square, to check a drawing to the texel. Then the thin marks
+    // are drawn at output resolution.
+    let longest = w.max(h).max(1);
+    let zoom = if longest <= 256 {
+        (inp.max_size / longest).clamp(1, 16)
+    } else {
+        1
+    };
+    let scale = if zoom > 1 {
+        zoom as f32
+    } else {
+        (inp.max_size as f32 / longest as f32).min(1.0)
+    };
+    if zoom > 1 {
+        img = imageops::resize(&img, w * zoom, h * zoom, imageops::FilterType::Nearest);
+    } else if scale < 1.0 {
         let (ow, oh) = (
             ((w as f32 * scale).round() as u32).max(1),
             ((h as f32 * scale).round() as u32).max(1),

@@ -1153,6 +1153,7 @@ impl EditorApp {
                 .find(|l| Some(l.id) == doc.edit.selected)?;
             match &l.kind {
                 Kind::Fill { piece, .. } => *piece,
+                Kind::Border { piece, .. } => Some(*piece),
                 Kind::Zone { place, .. }
                 | Kind::Path { place, .. }
                 | Kind::Image { place, .. }
@@ -1287,6 +1288,36 @@ impl EditorApp {
         );
         // Its effect shows in the materials view.
         self.viewer.shown.materials = true;
+    }
+
+    /// A border of the selected piece (or of the selected layer's): one white band along all
+    /// its edges, to set.
+    fn add_border(&mut self) {
+        let Some(piece) = self.target_piece() else {
+            self.error = Some(texts::BORDER_NEEDS_PIECE.to_owned());
+            return;
+        };
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name: texts::BORDER_NAME.to_owned(),
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Border {
+                    piece,
+                    bands: vec![lmueditor_core::border::Band {
+                        width: 8.0,
+                        color: [245, 245, 245],
+                    }],
+                    edges: lmueditor_core::border::Edges::All,
+                    area: None,
+                },
+                material: None,
+                mirror: None,
+                material_only: false,
+            },
+            false,
+        );
     }
 
     /// A rectangle, an ellipse, or a band along the car (on its axis, with pinstripes, as
@@ -1466,6 +1497,7 @@ impl EditorApp {
             A::AddFill => self.add_fill(),
             A::AddZone(k) => self.add_zone(k),
             A::AddEraser => self.add_eraser(),
+            A::AddBorder => self.add_border(),
             A::Move(id, to, folder) => {
                 if let Some(doc) = &mut self.doc
                     && let Some(from) = doc.project.layers.iter().position(|l| l.id == id)
@@ -1649,6 +1681,10 @@ impl EditorApp {
             {
                 match (&mut l.kind, pick) {
                     (Kind::Fill { piece: p, .. }, editing::Pick::Fill(_)) => *p = Some(piece),
+                    (Kind::Border { piece: p, area, .. }, editing::Pick::Fill(_)) => {
+                        *p = piece;
+                        *area = None;
+                    }
                     (
                         Kind::Zone { place, .. }
                         | Kind::Image { place, .. }
@@ -1733,6 +1769,10 @@ impl EditorApp {
                 Kind::Fill { piece, area, .. } => {
                     *piece = None;
                     *area = None;
+                }
+                Kind::Border { .. } => {
+                    self.error = Some(texts::BORDER_OTHER_CAR.to_owned());
+                    return;
                 }
                 Kind::Zone { place, .. }
                 | Kind::Path { place, .. }
@@ -2338,6 +2378,63 @@ impl EditorApp {
                     put_in_named_folder(&mut doc.project.folders, u.id, name);
                 }
                 Ok(out)
+            }
+            "draw" => {
+                let a: lmueditor_mcp::DrawArgs =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                let i = match a.layer {
+                    Some(id) => Some(
+                        layers
+                            .iter()
+                            .position(|l| l.id == id)
+                            .ok_or(format!("no layer {id}"))?,
+                    ),
+                    None => None,
+                };
+                let mut layer = commands::draw(&a, i.map(|i| &layers[i]), &mut target)?;
+                let id = match i {
+                    Some(i) => {
+                        layers[i] = layer.clone();
+                        layer.id
+                    }
+                    None => {
+                        layer.id = edit::next_id(layers);
+                        let at = match a.above {
+                            Some(id) => {
+                                layers
+                                    .iter()
+                                    .position(|l| l.id == id)
+                                    .ok_or(format!("no layer {id}"))?
+                                    + 1
+                            }
+                            None => layers.len(),
+                        };
+                        layers.insert(at, layer.clone());
+                        if let Some(name) = &a.folder {
+                            put_in_named_folder(&mut doc.project.folders, layer.id, name);
+                        }
+                        layer.id
+                    }
+                };
+                doc.edit.selected = Some(id);
+                doc.shown = true;
+                let (w, h) = match &layer.kind {
+                    Kind::Image { file, .. } => doc
+                        .edit
+                        .assets
+                        .image(file)
+                        .map(|i| (i.width(), i.height()))
+                        .unwrap_or_default(),
+                    _ => (0, 0),
+                };
+                let (x, y) = layer.placement().map_or((0.0, 0.0), |p| (p.x, p.y));
+                let x0 = (x - w as f32 / 2.0).round() as i32;
+                let y0 = (y - h as f32 / 2.0).round() as i32;
+                Ok(serde_json::json!({
+                    "id": id,
+                    "layer": layer,
+                    "box": [x0, y0, x0 + w as i32, y0 + h as i32],
+                }))
             }
             "folder" => {
                 let f: lmueditor_mcp::FolderArgs =
@@ -5024,6 +5121,90 @@ mod tests {
             .frame([bb[0], bb[1], bb[0] + 520, bb[1] + 420]);
         h.run_steps(4);
         shot(&mut h, "tour_10_path");
+        let px = |h: &Harness<'static, EditorApp>, x, y| {
+            h.state()
+                .composite
+                .as_ref()
+                .unwrap()
+                .read()
+                .unwrap()
+                .image
+                .pixel(x, y)
+        };
+        // A grey then red liseré round the window of the rear piece: exact to the texel.
+        let rear = h
+            .state()
+            .pieces
+            .as_ref()
+            .unwrap()
+            .piece_at(3000, 600)
+            .unwrap();
+        cmd(
+            &mut h,
+            "add_layer",
+            serde_json::json!({"type": "border", "piece": rear, "edges": "holes",
+                "bands": [{"width": 6, "color": "#a0a0a0"}, {"width": 8, "color": "#d01010"}],
+                "name": "Liseré vitre"}),
+        );
+        // The window spans x 3100..3600: 6 texels of grey left of it, then 8 of red.
+        for (x, want) in [
+            (3099, Some([160, 160, 160])),
+            (3094, Some([160, 160, 160])),
+            (3093, Some([208, 16, 16])),
+            (3086, Some([208, 16, 16])),
+        ] {
+            assert_eq!(px(&h, x, 620).map(|p| [p[0], p[1], p[2]]), want, "x {x}");
+        }
+        assert_ne!(
+            px(&h, 3085, 620).map(|p| [p[0], p[1], p[2]]),
+            Some([208, 16, 16])
+        );
+        // Pixels one by one and a one-texel line, on a drawing layer placed 1:1.
+        let drawn = h
+            .state_mut()
+            .run_command(
+                "draw",
+                serde_json::json!({"name": "Détails", "piece": rear, "ops": [
+                    {"shape": "pixels", "points": [[3200, 330], [3202, 330]], "color": "#00ff00"},
+                    {"shape": "line", "points": [[3150, 350], [3250, 360]], "color": "#ffff00"},
+                    {"shape": "rect", "points": [[3300, 330], [3304, 334]], "color": "#0000ff"}
+                ]}),
+            )
+            .unwrap();
+        h.run_steps(2);
+        assert_eq!(drawn["box"], serde_json::json!([3150, 330, 3304, 361]));
+        assert_eq!(px(&h, 3200, 330), Some([0, 255, 0, 255]));
+        assert_ne!(px(&h, 3201, 330), Some([0, 255, 0, 255]));
+        assert_eq!(px(&h, 3303, 333), Some([0, 0, 255, 255]));
+        assert_ne!(px(&h, 3304, 333), Some([0, 0, 255, 255]));
+        // Drawn on again: erased, and grown.
+        h.state_mut()
+            .run_command(
+                "draw",
+                serde_json::json!({"layer": drawn["id"], "ops": [
+                    {"shape": "pixels", "points": [[3200, 330]], "erase": true},
+                    {"shape": "pixels", "points": [[3140, 345]], "color": "#ff00ff"}
+                ]}),
+            )
+            .unwrap();
+        h.run_steps(2);
+        assert_ne!(px(&h, 3200, 330), Some([0, 255, 0, 255]));
+        assert_eq!(px(&h, 3202, 330), Some([0, 255, 0, 255]));
+        assert_eq!(px(&h, 3140, 345), Some([255, 0, 255, 255]));
+        let border = h
+            .state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .project
+            .layers
+            .iter()
+            .find(|l| l.name == "Liseré vitre")
+            .map(|l| l.id);
+        h.state_mut().doc.as_mut().unwrap().edit.selected = border;
+        h.state_mut().viewer.frame([3040, 300, 3660, 880]);
+        h.run_steps(4);
+        shot(&mut h, "tour_11_border");
         // A folder closed stays closed once the livery is reopened.
         let sponsors = h
             .state()

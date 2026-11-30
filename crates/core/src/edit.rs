@@ -164,6 +164,17 @@ pub enum Kind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shadow: Option<Shadow>,
     },
+    /// Bands of colour along a piece's edges, at exact distances from them (texel by texel):
+    /// a liseré around a window, the same width everywhere, with no gap against the edge.
+    /// `edges` says which edges it follows; `area` limits it to a part of the piece.
+    Border {
+        piece: u16,
+        bands: Vec<crate::border::Band>,
+        #[serde(default)]
+        edges: crate::border::Edges,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        area: Option<[u32; 4]>,
+    },
     /// A line through points (a pinstripe, a liseré along an edge): `width` thick, round ends,
     /// smooth through its points if asked, in one colour or several in equal parts along its
     /// length (a tricolour). Cut by its piece like a zone: a line along a piece's edge, half
@@ -271,6 +282,25 @@ impl EditLayer {
                 };
                 *piece = Some(mirror_piece(pieces, profile, p)?);
             }
+            Kind::Border { piece, area, .. } => {
+                let p = *piece;
+                let (kind, _) = profile::mirror_of(pieces, profile, p)?;
+                let flip = |a: [u32; 4]| {
+                    [
+                        a[0],
+                        axis.saturating_sub(a[3]),
+                        a[2],
+                        axis.saturating_sub(a[1]).min(pieces.size),
+                    ]
+                };
+                *area = match (*area, kind) {
+                    (Some(a), _) => Some(flip(a)),
+                    (None, Mirror::PartOf(_)) => Some(flip(pieces.piece(p)?.bbox)),
+                    (None, Mirror::Centered) => return None,
+                    (None, _) => None,
+                };
+                *piece = mirror_piece(pieces, profile, p)?;
+            }
             Kind::Zone { place, .. } => {
                 let y = axis as f32 - place.y;
                 place.clip = mirror_clip(place.clip, place.x, y, pieces, profile);
@@ -314,7 +344,7 @@ impl EditLayer {
 
     pub fn placement(&self) -> Option<&Placement> {
         match &self.kind {
-            Kind::Fill { .. } => None,
+            Kind::Fill { .. } | Kind::Border { .. } => None,
             Kind::Zone { place, .. }
             | Kind::Path { place, .. }
             | Kind::Image { place, .. }
@@ -324,7 +354,7 @@ impl EditLayer {
 
     pub fn placement_mut(&mut self) -> Option<&mut Placement> {
         match &mut self.kind {
-            Kind::Fill { .. } => None,
+            Kind::Fill { .. } | Kind::Border { .. } => None,
             Kind::Zone { place, .. }
             | Kind::Path { place, .. }
             | Kind::Image { place, .. }
@@ -460,6 +490,8 @@ pub struct Assets {
     /// Images prepared (background removed, recoloured) and scaled: (file, prep, w, h).
     scaled: HashMap<(PathBuf, Prep, u32, u32), Arc<image::RgbaImage>>,
     fonts: HashMap<PathBuf, Arc<FontVec>>,
+    /// Distances to the edges of a piece, for borders: (piece, edges).
+    distances: HashMap<(u16, crate::border::Edges), Option<Arc<crate::border::Distances>>>,
 }
 
 /// Folders searched for a font given by file name.
@@ -517,6 +549,19 @@ impl Assets {
         } else {
             self.dir.join(p)
         }
+    }
+
+    /// Distances to a piece's edges, computed once for the livery.
+    pub fn distances(
+        &mut self,
+        pieces: &Pieces,
+        piece: u16,
+        edges: crate::border::Edges,
+    ) -> Option<Arc<crate::border::Distances>> {
+        self.distances
+            .entry((piece, edges))
+            .or_insert_with(|| crate::border::distances(pieces, piece, edges).map(Arc::new))
+            .clone()
     }
 
     /// An image of the livery folder, decoded once (again when the file changes).
@@ -1290,6 +1335,32 @@ pub fn rasterize(
             let placed = self::place(&img, place.x, place.y, place.rotation);
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
+        Kind::Border {
+            piece,
+            bands,
+            edges,
+            area,
+        } => {
+            pieces.piece(*piece).ok_or(EditError::NoPiece(*piece))?;
+            let Some(d) = assets.distances(pieces, *piece, *edges) else {
+                return Ok(None);
+            };
+            let Some((x0, y0, w, h, mut pixels)) = crate::border::render(&d, bands, *area) else {
+                return Ok(None);
+            };
+            if alpha < 255 {
+                for p in pixels.as_chunks_mut::<4>().0 {
+                    p[3] = (p[3] as u32 * alpha as u32 / 255) as u8;
+                }
+            }
+            Raster::Pixels {
+                x0,
+                y0,
+                w,
+                h,
+                pixels,
+            }
+        }
         Kind::Path {
             points,
             width,
@@ -1381,7 +1452,7 @@ pub(crate) fn drawing(
     assets: &mut Assets,
 ) -> Result<Option<image::RgbaImage>, EditError> {
     Ok(match &layer.kind {
-        Kind::Fill { .. } => None,
+        Kind::Fill { .. } | Kind::Border { .. } => None,
         Kind::Zone {
             color,
             width,
@@ -1431,7 +1502,7 @@ fn shifted(place: &Placement, sx: f32, sy: f32) -> (f32, f32) {
 /// Size of an image or text layer before rotation (texture pixels), for handles on screen.
 pub fn natural_size(layer: &EditLayer, assets: &mut Assets) -> Option<(f32, f32)> {
     match &layer.kind {
-        Kind::Fill { .. } => None,
+        Kind::Fill { .. } | Kind::Border { .. } => None,
         Kind::Zone { width, height, .. } => Some((*width, *height)),
         Kind::Path {
             points,

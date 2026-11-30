@@ -98,8 +98,14 @@ Dans l'onglet « Livrée », « Ajouter » propose :
   tourner et étirer (poignées des côtés), limité à une pièce.
 - **Bande** : une bande sur l'axe de la voiture, avec un liseré de chaque côté (la bande
   centrale du skill : blanc, écart, rouge), à étirer et recolorer.
-- **Tracé** : une ligne lisse et antialiasée par des points (un liseré, une bande qui suit un
-  bord, une courbe), d'une épaisseur donnée, en une couleur ou en plusieurs à parts égales sur sa
+- **Liseré de bord** : des bandes de couleur le long des bords de la pièce choisie, du bord
+  vers l'intérieur (par exemple 6 px de gris puis 8 px de rouge), autour de tous ses bords, de
+  son contour seulement ou de ses ouvertures seulement (vitres, prises d'air, feux). Il est
+  calculé au pixel près à partir du vrai bord de la pièce (distance exacte de chaque pixel au
+  bord) : même largeur partout, sans trou, sans jonction, avec des courbes propres. Claude en
+  pose avec `add_layer` (type `border`, `bands`, `edges`, `area` pour une seule ouverture).
+- **Tracé** : une ligne lisse et antialiasée par des points (une bande qui traverse une pièce,
+  une courbe), d'une épaisseur donnée, en une couleur ou en plusieurs à parts égales sur sa
   longueur (un tricolore en un seul calque), limitée à sa pièce : un tracé posé à cheval sur le
   bord d'une pièce s'arrête net sur ce bord. Sur la fiche d'une pièce, « Tracer le bord » en pose
   un qui fait le tour de la pièce, juste à l'intérieur ; Claude en dessine avec `add_layer`
@@ -246,8 +252,8 @@ l'antibrouillard, puis demander « regarde mon épingle » → Claude répond «
 y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
-`add_layer` (aplat, partie de pièce, zone, bande, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `piece_edge` (les points du bord d'une pièce, entre deux endroits ou tout autour, décalés vers l'intérieur, pour un tracé qui le suit), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Template » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
+`add_layer` (aplat, partie de pièce, zone, bande, liseré de bord, tracé, image, texte, avec les mêmes réglages que
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `draw` (dessin au pixel près sur un calque de dessin posé 1:1 sur la texture : pixels un par un, rectangles, lignes d'un pixel sans trou ou plus épaisses, polygones pleins, avec ou sans antialiasing, et gomme ; `render_region` agrandit une petite zone, chaque pixel en carré net, pour vérifier), `piece_edge` (les points du bord d'une pièce, entre deux endroits ou tout autour, décalés vers l'intérieur, pour un tracé qui le suit), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Template » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.
