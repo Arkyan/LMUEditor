@@ -15,6 +15,7 @@ eframe.workspace = true
 rfd.workspace = true
 image.workspace = true
 serde.workspace = true
+base64 = "0.23"
 serde_json.workspace = true
 trash.workspace = true
 tracing.workspace = true

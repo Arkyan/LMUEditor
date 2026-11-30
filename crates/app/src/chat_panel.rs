@@ -10,14 +10,37 @@ pub enum ChatAction {
     Send,
     Stop,
     Clear,
+    /// Pick images to attach.
+    Attach,
+    /// Use this model (Claude Code's alias; `None`: its default).
+    Model(Option<String>),
 }
 
 /// Tallest the field grows before it scrolls.
 const INPUT_MAX_H: f32 = 132.0;
 
-fn message(ui: &mut egui::Ui, item: &Item) {
+/// File name of a path, for a chip.
+fn file_name(path: &str) -> String {
+    // Both separators: a conversation saved on Windows reads the same everywhere.
+    path.rsplit(['\\', '/']).next().unwrap_or(path).to_owned()
+}
+
+/// A file attached to a message: icon and name.
+fn file_chip(ui: &mut egui::Ui, name: &str) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        ui.label(widgets::icon(theme::icon::IMAGE, 12.0, theme::TEXT_WEAK));
+        ui.add(egui::Label::new(RichText::new(name).size(12.0).color(theme::TEXT_WEAK)).truncate());
+    });
+}
+
+fn message(
+    ui: &mut egui::Ui,
+    item: &Item,
+    textures: &mut std::collections::HashMap<u64, egui::TextureHandle>,
+) {
     match item {
-        Item::User { text } => {
+        Item::User { text, files } => {
             ui.with_layout(Layout::top_down(Align::Max), |ui| {
                 egui::Frame::new()
                     .fill(theme::ACCENT_BG)
@@ -25,7 +48,12 @@ fn message(ui: &mut egui::Ui, item: &Item) {
                     .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width() * 0.86);
-                        ui.add(egui::Label::new(RichText::new(text).size(13.0)).wrap());
+                        for f in files {
+                            file_chip(ui, &file_name(f));
+                        }
+                        if !text.is_empty() {
+                            ui.add(egui::Label::new(RichText::new(text).size(13.0)).wrap());
+                        }
                     });
             });
         }
@@ -41,6 +69,7 @@ fn message(ui: &mut egui::Ui, item: &Item) {
             detail,
             done,
             error,
+            shots,
             ..
         } => {
             ui.horizontal(|ui| {
@@ -60,6 +89,19 @@ fn message(ui: &mut egui::Ui, item: &Item) {
                     );
                 }
             });
+            // What Claude looked at (a render of the texture), as small as fits.
+            for shot in shots {
+                let texture = textures.entry(shot.id).or_insert_with(|| {
+                    ui.ctx().load_texture(
+                        format!("chat-shot-{}", shot.id),
+                        (*shot.image).clone(),
+                        egui::TextureOptions::LINEAR,
+                    )
+                });
+                let size = texture.size_vec2();
+                let scale = (ui.available_width() / size.x).min(1.0);
+                ui.add(egui::Image::new((texture.id(), size * scale)).corner_radius(theme::RADIUS));
+            }
         }
         Item::Notice { text, error } => {
             // A quiet line: the icon says it went wrong, the text stays readable.
@@ -185,6 +227,29 @@ fn composer(ui: &mut egui::Ui, chat: &mut Chat, input: egui::Id, action: &mut Ch
         .corner_radius(10)
         .inner_margin(egui::Margin::symmetric(6, 6))
         .show(ui, |ui| {
+            // Images to send with the message, each with a button to take it off.
+            let mut remove = None;
+            for (i, path) in chat.attachments.iter().enumerate() {
+                let name = file_name(&path.display().to_string());
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    file_chip(ui, &name);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if widgets::icon_button(
+                            ui,
+                            theme::icon::CLOSE,
+                            &texts::chat_remove_attachment(&name),
+                        )
+                        .clicked()
+                        {
+                            remove = Some(i);
+                        }
+                    });
+                });
+            }
+            if let Some(i) = remove {
+                chat.attachments.remove(i);
+            }
             egui::ScrollArea::vertical()
                 .id_salt("chat-input-scroll")
                 .max_height(INPUT_MAX_H)
@@ -200,6 +265,7 @@ fn composer(ui: &mut egui::Ui, chat: &mut Chat, input: egui::Id, action: &mut Ch
                     );
                 });
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
                 if !chat.items.is_empty() {
                     ui.add_enabled_ui(!chat.busy, |ui| {
                         if widgets::icon_button(ui, theme::icon::PLUS, texts::CHAT_CLEAR).clicked()
@@ -208,19 +274,21 @@ fn composer(ui: &mut egui::Ui, chat: &mut Chat, input: egui::Id, action: &mut Ch
                         }
                     });
                 }
+                if widgets::icon_button(ui, theme::icon::ATTACH, texts::CHAT_ATTACH).clicked() {
+                    *action = ChatAction::Attach;
+                }
+                model_menu(ui, chat.model(), action);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
                     if chat.busy {
                         if round_button(ui, theme::icon::CLOSE, texts::CHAT_STOP, false).clicked() {
                             *action = ChatAction::Stop;
                         }
-                        ui.add(egui::Spinner::new().size(13.0));
-                        ui.label(
-                            RichText::new(texts::CHAT_WORKING)
-                                .size(12.0)
-                                .color(theme::TEXT_WEAK),
-                        );
+                        ui.add(egui::Spinner::new().size(13.0))
+                            .on_hover_text(texts::CHAT_WORKING);
                     } else {
-                        ui.add_enabled_ui(!chat.input.trim().is_empty(), |ui| {
+                        let ready = !chat.input.trim().is_empty() || !chat.attachments.is_empty();
+                        ui.add_enabled_ui(ready, |ui| {
                             if round_button(ui, theme::icon::UP, texts::CHAT_SEND, true).clicked() {
                                 *action = ChatAction::Send;
                             }
@@ -229,6 +297,42 @@ fn composer(ui: &mut egui::Ui, chat: &mut Chat, input: egui::Id, action: &mut Ch
                 });
             });
         });
+}
+
+/// Name of a model in the menu.
+fn model_label(model: Option<&str>) -> String {
+    match model {
+        None => texts::CHAT_MODEL_DEFAULT.to_owned(),
+        Some(m) => {
+            let mut c = m.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or_default()
+        }
+    }
+}
+
+/// The model Claude runs, chosen in a small menu.
+fn model_menu(ui: &mut egui::Ui, current: Option<&str>, action: &mut ChatAction) {
+    let resp = egui::ComboBox::from_id_salt("chat-model")
+        .selected_text(RichText::new(model_label(current)).size(12.0))
+        .width(84.0)
+        .show_ui(ui, |ui| {
+            for m in crate::chat::MODELS {
+                if ui
+                    .selectable_label(current == *m, model_label(*m))
+                    .clicked()
+                    && current != *m
+                {
+                    *action = ChatAction::Model(m.map(str::to_owned));
+                }
+            }
+        });
+    resp.response.on_hover_text(format!(
+        "{} : {}",
+        texts::CHAT_MODEL,
+        texts::CHAT_MODEL_HINT
+    ));
 }
 
 /// The tab. `unavailable` says why Claude cannot be reached (the editor's MCP server is down).
@@ -251,6 +355,7 @@ pub fn ui(ui: &mut egui::Ui, chat: &mut Chat, unavailable: Option<&str>) -> Chat
                         text: why.to_owned(),
                         error: true,
                     },
+                    &mut Default::default(),
                 );
             }
             None => composer(ui, chat, input, &mut action),
@@ -275,7 +380,7 @@ pub fn ui(ui: &mut egui::Ui, chat: &mut Chat, unavailable: Option<&str>) -> Chat
                             ui.add_space(-6.0);
                         }
                         after_tool = tool;
-                        message(ui, item);
+                        message(ui, item, &mut chat.textures);
                     }
                     if std::mem::take(&mut chat.scroll) {
                         ui.scroll_to_cursor(Some(Align::BOTTOM));
@@ -339,6 +444,7 @@ mod tests {
         let conversation = vec![
             Item::User {
                 text: "Tu peux retirer la petite flèche, au niveau de l'épingle P1 ?".into(),
+                files: vec![r"C:\Users\didry\Pictures\fleche.png".into()],
             },
             Item::Tool {
                 id: "1".into(),
@@ -346,6 +452,7 @@ mod tests {
                 detail: String::new(),
                 done: true,
                 error: false,
+                shots: Vec::new(),
             },
             Item::Tool {
                 id: "2".into(),
@@ -353,12 +460,20 @@ mod tests {
                 detail: "layers [87] · visible false".into(),
                 done: true,
                 error: false,
+                shots: vec![crate::chat::Shot {
+                    id: 1,
+                    image: std::sync::Arc::new(egui::ColorImage::filled(
+                        [280, 140],
+                        egui::Color32::from_rgb(40, 70, 150),
+                    )),
+                }],
             },
             Item::Assistant {
                 text: "C'est fait : la flèche était le calque « arrow » du template, je l'ai masqué. Tu peux le réafficher dans l'onglet Calques.".into(),
             },
             Item::User {
                 text: "Mets le toit en noir mat".into(),
+                files: Vec::new(),
             },
             Item::Notice {
                 text: texts::CHAT_NOT_LOGGED_IN.into(),
@@ -386,6 +501,9 @@ mod tests {
             );
             h.state_mut().items = items;
             h.state_mut().busy = busy;
+            if busy {
+                h.state_mut().attachments = vec!["logo-sponsor.png".into()];
+            }
             // (A spinner keeps repainting: no settling to wait for.)
             h.run_steps(3);
             // Every tab can be reached by its name, shown or not.
@@ -404,6 +522,13 @@ mod tests {
                     .unwrap();
             }
         }
+    }
+
+    #[test]
+    fn file_names_of_any_path() {
+        assert_eq!(file_name(r"C:\Users\didry\logo.png"), "logo.png");
+        assert_eq!(file_name("/tmp/logo.png"), "logo.png");
+        assert_eq!(file_name("logo.png"), "logo.png");
     }
 
     #[test]

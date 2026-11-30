@@ -167,6 +167,11 @@ chemin. Claude Code y est lancé sans terminal ni accès aux fichiers, avec les 
 l'éditeur (le serveur HTTP `http://127.0.0.1:47821/mcp`, sans rien installer), depuis
 `%LOCALAPPDATA%\LMUEditor\claude`.
 
+Le trombone (ou une image glissée sur l'onglet) joint une image au message : Claude la voit, et
+peut la poser sur la livrée comme logo. Les rendus de la texture que Claude regarde pour vérifier
+son travail s'affichent dans la discussion, sous l'outil qui les a faits. Le menu à côté choisit
+le modèle (Opus, Sonnet, Haiku, ou celui de Claude Code par défaut) ; le choix est gardé.
+
 Une discussion par livrée : elle est gardée dans son dossier (`discussion.json`) et reprise à la
 réouverture, Claude se souvenant de la conversation. Le bouton `+` du champ de saisie en démarre
 une nouvelle. Quand le panneau est trop étroit pour les quatre noms d'onglets, seul l'onglet

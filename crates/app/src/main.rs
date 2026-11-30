@@ -908,6 +908,11 @@ impl EditorApp {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
+        // On the Claude tab, images go with the next message.
+        if self.tab == SideTab::Claude && self.project.is_some() && !dropped.is_empty() {
+            self.chat.attach(dropped);
+            return;
+        }
         self.open_files(dropped);
     }
 
@@ -2681,6 +2686,20 @@ impl EditorApp {
             chat_panel::ChatAction::Send => self.chat.send(&ctx, lmueditor_mcp::port()),
             chat_panel::ChatAction::Stop => self.chat.stop(),
             chat_panel::ChatAction::Clear => self.chat.clear(),
+            chat_panel::ChatAction::Attach => {
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter(texts::DIALOG_FILTER_IMAGE, chat::ATTACH_EXTENSIONS)
+                    .pick_files()
+                {
+                    self.chat.attach(files);
+                }
+            }
+            chat_panel::ChatAction::Model(m) => {
+                self.settings.claude_model = m;
+                if let Err(e) = self.save_settings() {
+                    tracing::warn!(error = %e, "settings not saved");
+                }
+            }
         }
     }
 
@@ -2961,6 +2980,7 @@ impl eframe::App for EditorApp {
             let dir = self.doc.as_ref().map(|d| d.dir.clone());
             self.chat.open(dir.as_deref());
         }
+        self.chat.set_model(self.settings.claude_model.clone());
         self.chat.poll(&ctx);
         self.handle_commands(&ctx);
         self.livery_keys(&ctx);
@@ -3281,6 +3301,7 @@ mod tests {
             },
             library: Some(lib.clone()),
             sent: None,
+            claude_model: None,
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
@@ -3698,6 +3719,7 @@ mod tests {
             },
             library: Some(lib.clone()),
             sent: None,
+            claude_model: None,
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();

@@ -14,6 +14,9 @@ pub struct Settings {
     pub library: Option<PathBuf>,
     /// The livery LMUEditor last sent to the game.
     pub sent: Option<crate::export::Sent>,
+    /// The model of the Claude tab (Claude Code's alias: `opus`, `sonnet`...; `None`: its
+    /// default).
+    pub claude_model: Option<String>,
 }
 
 pub fn settings_path() -> PathBuf {
@@ -83,6 +86,7 @@ mod tests {
             },
             library: Some("D:/Livrées".into()),
             sent: None,
+            claude_model: Some("sonnet".into()),
         };
         s.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), s);

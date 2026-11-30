@@ -8,7 +8,11 @@
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
+
+use base64::Engine;
+use eframe::egui;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -19,6 +23,15 @@ use crate::texts;
 const SERVER: &str = "lmueditor";
 /// What the panel shows of a livery's conversation, in the livery's folder.
 pub const TRANSCRIPT_FILE: &str = "discussion.json";
+/// Longest side of an image sent to Claude (larger ones are scaled down: Claude would anyway).
+const SENT_MAX: u32 = 1568;
+/// Longest side of a render shown in the conversation.
+const SHOT_MAX: u32 = 560;
+/// Image files that can be attached.
+pub const ATTACH_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "tga", "bmp", "webp"];
+/// Models offered: Claude Code's aliases (`None`: its own default).
+pub const MODELS: &[Option<&str>] = &[None, Some("opus"), Some("sonnet"), Some("haiku")];
+
 /// Lines of Claude Code's error output kept to explain a failure.
 const STDERR_LINES: usize = 12;
 
@@ -31,7 +44,8 @@ la demande en dépend (« ici », « ce logo », « mon épingle »), et vérifi
 render_region avant de dire que c'est fait. Les stickers du template (flèches, logos, \
 numéros) restent au-dessus de la livrée : pour en retirer un, masque son calque avec \
 set_template_layers (trouve-le avec probe ou list_layers). Tu n'as ni terminal ni accès aux fichiers : pour une \
-image, l'utilisateur donne son chemin et add_layer la copie dans la livrée. L'utilisateur voit \
+image, l'utilisateur la joint au message (tu la vois, son chemin suit « Image jointe ») et \
+add_layer la copie dans la livrée avec ce chemin. L'utilisateur voit \
 chaque changement aussitôt et peut l'annuler avec Ctrl+Z ; n'exporte ou n'envoie au jeu que s'il \
 le demande.";
 
@@ -41,6 +55,9 @@ le demande.";
 pub enum Item {
     User {
         text: String,
+        /// Images attached to the message (their paths).
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
     },
     Assistant {
         text: String,
@@ -54,6 +71,9 @@ pub enum Item {
         done: bool,
         #[serde(default)]
         error: bool,
+        /// Images the tool gave Claude (a render of the texture): shown, not kept.
+        #[serde(skip)]
+        shots: Vec<Shot>,
     },
     /// Interrupted, failed: said by the editor, not by Claude.
     Notice {
@@ -61,6 +81,83 @@ pub enum Item {
         #[serde(default)]
         error: bool,
     },
+}
+
+/// An image a tool gave Claude, ready to show.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shot {
+    /// Unique in the session: the key of its texture.
+    pub id: u64,
+    pub image: Arc<egui::ColorImage>,
+}
+
+/// Decodes an image of a tool result (`{"type":"image","source":{"data":…}}`, or MCP's
+/// `{"type":"image","data":…}`), scaled down to be shown.
+fn shot_of(block: &Value, id: u64) -> Option<Shot> {
+    let data = block["source"]["data"]
+        .as_str()
+        .or_else(|| block["data"].as_str())?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()?;
+    let img = image::load_from_memory(&bytes).ok()?;
+    let img = if img.width().max(img.height()) > SHOT_MAX {
+        img.resize(SHOT_MAX, SHOT_MAX, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgba = img.into_rgba8();
+    let size = [rgba.width() as usize, rgba.height() as usize];
+    Some(Shot {
+        id,
+        image: Arc::new(egui::ColorImage::from_rgba_unmultiplied(
+            size,
+            rgba.as_raw(),
+        )),
+    })
+}
+
+/// An attached image as a content block for Claude: scaled down, as PNG.
+fn image_block(path: &Path) -> Result<Value, String> {
+    let img = image::ImageReader::open(path)
+        .and_then(|r| r.with_guessed_format())
+        .map_err(|e| e.to_string())?
+        .decode()
+        .map_err(|e| e.to_string())?;
+    let img = if img.width().max(img.height()) > SENT_MAX {
+        img.resize(SENT_MAX, SENT_MAX, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let mut png = Vec::new();
+    img.into_rgba8()
+        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({
+        "type": "image",
+        "source": {
+            "type": "base64",
+            "media_type": "image/png",
+            "data": base64::engine::general_purpose::STANDARD.encode(png),
+        },
+    }))
+}
+
+/// What a message sends: its images, then its text with their paths (Claude can put an image
+/// on the livery: add_layer copies it there). Also says which images could not be read.
+fn content_of(text: &str, files: &[PathBuf]) -> (Vec<Value>, Vec<String>) {
+    let mut content = Vec::new();
+    let mut errors = Vec::new();
+    let mut text = text.to_owned();
+    for f in files {
+        match image_block(f) {
+            Ok(block) => content.push(block),
+            Err(e) => errors.push(texts::chat_attach_error(&f.display().to_string(), &e)),
+        }
+        text.push_str(&texts::chat_attached(&f.display().to_string()));
+    }
+    content.push(json!({ "type": "text", "text": text.trim_start() }));
+    (content, errors)
 }
 
 /// What is kept of a livery's conversation.
@@ -108,6 +205,14 @@ pub struct Chat {
     pub scroll: bool,
     /// Requests sent to Claude Code, to number them.
     requests: u32,
+    /// Images to send with the next message.
+    pub attachments: Vec<PathBuf>,
+    /// The model Claude Code runs (an alias; `None`: its default).
+    model: Option<String>,
+    /// Renders shown so far, to number them.
+    shots: u64,
+    /// Textures of the renders shown, by shot id.
+    pub textures: std::collections::HashMap<u64, egui::TextureHandle>,
 }
 
 /// A program to start Claude Code, found on the PATH or where its installers put it.
@@ -276,6 +381,9 @@ impl Chat {
         if let Some(s) = &self.session {
             cmd.args(["--resume", s]);
         }
+        if let Some(m) = &self.model {
+            cmd.args(["--model", m]);
+        }
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -338,11 +446,15 @@ impl Chat {
     /// Sends what the user typed. `port` is the editor's MCP server.
     pub fn send(&mut self, ctx: &eframe::egui::Context, port: u16) {
         let text = self.input.trim().to_owned();
-        if text.is_empty() || self.busy {
+        if (text.is_empty() && self.attachments.is_empty()) || self.busy {
             return;
         }
         self.input.clear();
-        self.items.push(Item::User { text: text.clone() });
+        let files = std::mem::take(&mut self.attachments);
+        self.items.push(Item::User {
+            text: text.clone(),
+            files: files.iter().map(|f| f.display().to_string()).collect(),
+        });
         self.scroll = true;
         // Claude Code's commands (/login...) only work in its own terminal.
         if text.starts_with('/') && !text.contains(char::is_whitespace) {
@@ -360,9 +472,13 @@ impl Chat {
                 }
             }
         }
+        let (content, errors) = content_of(&text, &files);
+        for e in errors {
+            self.notice(&e, true);
+        }
         let message = json!({
             "type": "user",
-            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+            "message": { "role": "user", "content": content },
         });
         match self.write(&message) {
             Ok(()) => self.busy = true,
@@ -372,6 +488,33 @@ impl Chat {
             }
         }
         self.save();
+    }
+
+    /// The model to use from the next message on (Claude Code starts again with it, the
+    /// conversation goes on).
+    pub fn set_model(&mut self, model: Option<String>) {
+        if self.model != model {
+            self.model = model;
+            if !self.busy {
+                self.running = None;
+            }
+        }
+    }
+
+    pub fn model(&self) -> Option<&str> {
+        self.model.as_deref()
+    }
+
+    /// Adds images to the next message (the ones that are images).
+    pub fn attach(&mut self, paths: impl IntoIterator<Item = PathBuf>) {
+        for p in paths {
+            let image = p
+                .extension()
+                .is_some_and(|e| ATTACH_EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)));
+            if image && !self.attachments.contains(&p) {
+                self.attachments.push(p);
+            }
+        }
     }
 
     /// Asks Claude to stop the answer under way (the conversation goes on).
@@ -480,6 +623,7 @@ impl Chat {
                         detail: tool_detail(&block["input"]),
                         done: false,
                         error: false,
+                        shots: Vec::new(),
                     });
                     self.scroll = true;
                 }
@@ -494,17 +638,27 @@ impl Chat {
                     }
                     let id = block["tool_use_id"].as_str().unwrap_or_default();
                     let failed = block["is_error"].as_bool() == Some(true);
+                    let mut found = Vec::new();
+                    for c in block["content"].as_array().into_iter().flatten() {
+                        if c["type"] == "image" {
+                            self.shots += 1;
+                            found.extend(shot_of(c, self.shots));
+                        }
+                    }
                     for item in self.items.iter_mut().rev() {
                         if let Item::Tool {
                             id: tid,
                             done,
                             error,
+                            shots,
                             ..
                         } = item
                             && tid == id
                         {
                             *done = true;
                             *error = failed;
+                            shots.extend(found);
+                            self.scroll = true;
                             break;
                         }
                     }
@@ -593,7 +747,8 @@ mod tests {
                     name: "fill_piece".into(),
                     detail: "piece 12 · color #d01010".into(),
                     done: true,
-                    error: false
+                    error: false,
+                    shots: Vec::new()
                 },
                 Item::Assistant {
                     text: "C'est fait.".into()
@@ -634,7 +789,8 @@ mod tests {
                     name: "probe".into(),
                     detail: "x 10 · y 20".into(),
                     done: true,
-                    error: false
+                    error: false,
+                    shots: Vec::new()
                 },
                 Item::Notice {
                     text: texts::CHAT_INTERRUPTED.into(),
@@ -666,6 +822,7 @@ mod tests {
         assert!(chat.items.is_empty());
         chat.items.push(Item::User {
             text: "Bonjour".into(),
+            files: Vec::new(),
         });
         chat.session = Some("abc".into());
         chat.close();
@@ -745,6 +902,68 @@ mod tests {
             })
         );
         assert!(!chat.busy);
+    }
+
+    #[test]
+    fn renders_attachments_and_models() {
+        let dir = std::env::temp_dir().join(format!("lmueditor-attach-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // A render given back by a tool: decoded, scaled down, shown under the tool.
+        let big = image::RgbaImage::from_pixel(2000, 1000, image::Rgba([10, 200, 30, 255]));
+        let mut png = Vec::new();
+        big.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let data = base64::engine::general_purpose::STANDARD.encode(&png);
+        let mut chat = Chat {
+            busy: true,
+            ..Chat::default()
+        };
+        let tool_use = json!({"type": "assistant", "parent_tool_use_id": null, "message": {"content": [
+            {"type": "tool_use", "id": "r1", "name": "mcp__lmueditor__render_region", "input": {}}]}});
+        let result = json!({"type": "user", "parent_tool_use_id": null, "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "r1", "content": [
+                {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}},
+                {"type": "text", "text": "ok"}]}]}});
+        chat.handle(&tool_use);
+        chat.handle(&result);
+        let Some(Item::Tool { shots, done, .. }) = chat.items.last() else {
+            panic!("{:?}", chat.items)
+        };
+        assert!(done);
+        assert_eq!(shots.len(), 1);
+        assert_eq!(
+            shots[0].image.size,
+            [SHOT_MAX as usize, SHOT_MAX as usize / 2]
+        );
+
+        // Attached: images only, once each.
+        let logo = dir.join("logo.png");
+        image::RgbaImage::from_pixel(4, 4, image::Rgba([255, 0, 0, 255]))
+            .save(&logo)
+            .unwrap();
+        chat.attach([logo.clone(), dir.join("notes.txt"), logo.clone()]);
+        assert_eq!(chat.attachments, std::slice::from_ref(&logo));
+        // Sent: the image, then the text with its path; an unreadable one is reported.
+        let broken = dir.join("broken.png");
+        std::fs::write(&broken, b"not an image").unwrap();
+        let (content, errors) = content_of("Pose ce logo", &[logo.clone(), broken.clone()]);
+        assert_eq!(content.len(), 2);
+        assert_eq!(content[0]["type"], "image");
+        assert_eq!(content[0]["source"]["media_type"], "image/png");
+        let text = content[1]["text"].as_str().unwrap();
+        assert!(text.starts_with("Pose ce logo"));
+        assert!(text.contains(&logo.display().to_string()));
+        assert_eq!(errors.len(), 1);
+        // A message of images alone.
+        let (content, _) = content_of("", std::slice::from_ref(&logo));
+        assert!(content[1]["text"].as_str().unwrap().starts_with('['));
+
+        // Another model: Claude Code starts again (the conversation goes on).
+        chat.busy = false;
+        chat.set_model(Some("sonnet".into()));
+        assert_eq!(chat.model(), Some("sonnet"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
