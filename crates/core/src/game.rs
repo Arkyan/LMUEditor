@@ -1,5 +1,5 @@
 //! The game's folders: where Le Mans Ultimate keeps its livery templates (read here) and the
-//! `UserData\Liveries` folder for custom liveries (only recorded in v0; export comes in v1).
+//! `UserData\Liveries` folder, where the game reads the active custom livery.
 
 use std::path::{Path, PathBuf};
 

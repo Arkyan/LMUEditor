@@ -12,6 +12,8 @@ pub struct Settings {
     pub game: GameFolders,
     /// Where the user's liveries are kept (`None`: the default folder).
     pub library: Option<PathBuf>,
+    /// The livery LMUEditor last sent to the game.
+    pub sent: Option<crate::export::Sent>,
 }
 
 pub fn settings_path() -> PathBuf {
@@ -80,6 +82,7 @@ mod tests {
                 liveries: None,
             },
             library: Some("D:/Livrées".into()),
+            sent: None,
         };
         s.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), s);
