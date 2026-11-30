@@ -82,6 +82,7 @@ pub mod icon {
     pub const MATERIALS: char = '\u{E790}';
     pub const OUTLINES: char = '\u{E799}';
     pub const TARGET: char = '\u{E81D}';
+    pub const BRUSH: char = '\u{E771}';
 }
 
 /// Installs fonts and style. Missing Windows fonts fall back to egui's own.

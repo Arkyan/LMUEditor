@@ -23,6 +23,8 @@ pub struct InfoContext<'a> {
     pub profile: Option<&'a LoadedProfile>,
     pub profile_error: Option<&'a str>,
     pub composite: &'a Composite,
+    /// Livery shown over the template: file name, and its region map if it has one.
+    pub livery: Option<(&'a str, Option<&'a [u8]>)>,
     pub layers: &'a [LayerInfo],
     pub hover: Option<(u32, u32)>,
     pub selected: Option<u16>,
@@ -99,7 +101,7 @@ fn under_cursor(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
     widgets::prop(
         ui,
         texts::FIELD_MATERIAL,
-        match (piece, cx.pieces.and_then(|p| p.material_at(x, y))) {
+        match (piece, material_at(cx, x, y)) {
             (Some(_), Some(m)) => RichText::new(texts::material(m)),
             _ => dash(),
         },
@@ -132,11 +134,16 @@ fn under_cursor(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
         }
         None => widgets::prop(ui, texts::FIELD_COLOR, dash()),
     }
-    let here: Vec<String> = cx
-        .composite
-        .layers_at(cx.layers, x, y)
+    // Inside a piece the livery is what is seen, over the template's layers.
+    let livery = (cx.livery.is_some() && piece.is_some()).then(|| texts::LIVERY.to_owned());
+    let here: Vec<String> = livery
         .into_iter()
-        .map(|(i, _)| cx.layers[i].name.clone())
+        .chain(
+            cx.composite
+                .layers_at(cx.layers, x, y)
+                .into_iter()
+                .map(|(i, _)| cx.layers[i].name.clone()),
+        )
         .collect();
     widgets::prop(
         ui,
@@ -194,8 +201,13 @@ fn selected_piece(
             .color(theme::TEXT_WEAK),
     );
     ui.add_space(2.0);
+    // With a livery that has a region map, the materials are the livery's.
+    let shares = cx
+        .livery
+        .and_then(|(_, map)| p.shares_in(piece.id, map?))
+        .unwrap_or(piece.materials);
     for m in Material::ALL {
-        let share = piece.materials[m as usize];
+        let share = shares[m as usize];
         if share >= 0.0005 {
             material_bar(ui, m, share);
         }
@@ -207,7 +219,35 @@ fn selected_piece(
     }
 }
 
+/// Material under a point: the livery's region map when there is one, else the template's.
+fn material_at(cx: &InfoContext, x: u32, y: u32) -> Option<Material> {
+    let pieces = cx.pieces?;
+    match cx.livery.and_then(|(_, map)| map) {
+        Some(map) => map
+            .get((y * pieces.size + x) as usize)
+            .map(|&m| Material::from_u8(m)),
+        None => pieces.material_at(x, y),
+    }
+}
+
 fn template(ui: &mut egui::Ui, cx: &InfoContext, prof: Option<&Profile>) {
+    if let Some((name, map)) = cx.livery {
+        widgets::prop(
+            ui,
+            texts::FIELD_LIVERY,
+            RichText::new(name).color(theme::ACCENT),
+        );
+        widgets::prop(
+            ui,
+            texts::FIELD_LIVERY_REGION,
+            RichText::new(if map.is_some() {
+                texts::LIVERY_REGION_FOUND
+            } else {
+                texts::LIVERY_REGION_MISSING
+            })
+            .color(theme::TEXT_WEAK),
+        );
+    }
     widgets::prop(
         ui,
         texts::FIELD_PROFILE,
@@ -251,7 +291,11 @@ pub fn piece_tooltip(ctx: &egui::Context, at: Pos2, profile: Option<&LoadedProfi
                 .corner_radius(theme::RADIUS)
                 .inner_margin(egui::Margin::symmetric(10, 6))
                 .show(ui, |ui| {
-                    ui.label(RichText::new(name).size(12.5));
+                    // Never wrapped: the area has no width of its own on its first frame.
+                    ui.add(
+                        egui::Label::new(RichText::new(name).size(12.5))
+                            .wrap_mode(egui::TextWrapMode::Extend),
+                    );
                 });
         });
 }

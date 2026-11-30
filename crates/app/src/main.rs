@@ -10,7 +10,7 @@ mod theme;
 mod viewer;
 mod widgets;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, RwLock};
 use std::time::Instant;
@@ -18,7 +18,8 @@ use std::time::Instant;
 use eframe::egui::{self, Align, Align2, Layout, Margin, Rect, RichText, Sense, Vec2};
 use eframe::{egui_wgpu, wgpu};
 use layers_panel::LayerAction;
-use lmueditor_core::compose::{Composite, default_visibility};
+use lmueditor_core::compose::{Composite, TopImage, default_visibility};
+use lmueditor_core::livery::{self, Livery, LiveryError};
 use lmueditor_core::overlays::{self, Overlay};
 use lmueditor_core::pieces::Pieces;
 use lmueditor_core::pins::Pins;
@@ -77,6 +78,34 @@ struct Opened {
 
 type OpenResult = (PathBuf, Result<Opened, PsdError>);
 
+/// Name shown for a livery: its file, or its folder when the file is the game's
+/// `customskin.tga` (every livery has one, the folder tells them apart).
+fn livery_name(path: &Path) -> String {
+    let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned());
+    let generic = path
+        .file_stem()
+        .is_some_and(|s| s.eq_ignore_ascii_case("customskin"));
+    generic
+        .then(|| path.parent().and_then(name))
+        .flatten()
+        .or_else(|| name(path))
+        .unwrap_or_default()
+}
+
+/// The livery shown over the template.
+struct OpenLivery {
+    path: PathBuf,
+    /// File name, for display.
+    name: String,
+    /// Its region map, if `<name>_region` sits next to it.
+    materials: Option<Arc<Vec<u8>>>,
+    /// Dates of its files when loaded: a change reloads it.
+    stamp: livery::Stamp,
+    visible: bool,
+}
+
+type LiveryResult = (PathBuf, livery::Stamp, Result<Livery, LiveryError>);
+
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum SideTab {
     #[default]
@@ -94,6 +123,13 @@ struct EditorApp {
     help_open: bool,
     /// Where the "?" button is: a click on it must not count as "clicked elsewhere".
     help_button: Option<Rect>,
+    livery: Option<OpenLivery>,
+    /// Livery being loaded (or reloaded) in the background.
+    livery_loading: Option<Receiver<LiveryResult>>,
+    /// Last time the livery's files were checked for changes.
+    livery_checked: Option<Instant>,
+    /// Livery to show as soon as the template being opened is ready.
+    livery_pending: Option<PathBuf>,
     tab: SideTab,
     project: Option<Project>,
     composite: Option<Arc<RwLock<Composite>>>,
@@ -160,9 +196,8 @@ impl EditorApp {
                 .map_err(|e| texts::mcp_error(&e.to_string())),
         );
         app.templates.reload(app.settings.game.templates.as_deref());
-        if let Some(path) = std::env::args_os().nth(1) {
-            app.open(PathBuf::from(path));
-        }
+        // `LMUEditor <template.psd> [livery.tga]`
+        app.open_files(std::env::args_os().skip(1).map(PathBuf::from).collect());
         app
     }
 
@@ -229,6 +264,8 @@ impl EditorApp {
                     }
                 }
                 self.viewer.shown = Default::default();
+                self.livery = None;
+                self.livery_loading = None;
                 self.pieces = pieces;
                 self.pieces_error = error;
                 self.selected_pin = None;
@@ -268,14 +305,20 @@ impl EditorApp {
                             .unwrap_or_default(),
                         selection: None,
                         view: None,
+                        livery: None,
+                        livery_materials: None,
                     });
                 }
                 self.tab = SideTab::Layers;
                 // The opened template now has a cache: refresh the markers.
                 self.templates
                     .reload(self.settings.game.templates.as_deref());
+                if let Some(livery) = self.livery_pending.take() {
+                    self.open_livery(livery);
+                }
             }
             Err(e) => {
+                self.livery_pending = None;
                 tracing::warn!(path = %shown, error = %e, "open failed");
                 self.error = Some(texts::open_error(&shown, &e));
             }
@@ -291,6 +334,215 @@ impl EditorApp {
             .pick_file()
         {
             self.open(path);
+        }
+    }
+
+    // ------------------------------------------------------------------ livery
+
+    /// Region map of the livery, while the livery is shown.
+    fn livery_materials(&self) -> Option<Arc<Vec<u8>>> {
+        self.livery
+            .as_ref()
+            .filter(|l| l.visible)
+            .and_then(|l| l.materials.clone())
+    }
+
+    /// Overlays that exist for what is on screen (the livery can bring its own materials).
+    fn refresh_available(&mut self) {
+        let mut available = Vec::new();
+        if let Some(p) = &self.project
+            && p.layers()
+                .iter()
+                .any(|l| l.has_pixels && lmueditor_core::compose::is_wire(l))
+        {
+            available.push(Overlay::Wire);
+        }
+        if let Some(p) = &self.pieces {
+            available.push(Overlay::Pieces);
+            if !p.region_layers.is_empty() || self.livery_materials().is_some() {
+                available.push(Overlay::Materials);
+            }
+        }
+        if !available.contains(&Overlay::Materials) {
+            self.viewer.shown.materials = false;
+        }
+        self.viewer.available = available;
+        // The materials overlay follows the livery: rebuild it when shown next.
+        self.viewer.drop_overlay(Overlay::Materials);
+    }
+
+    /// Loads a livery in the background and shows it over the open template.
+    fn open_livery(&mut self, path: PathBuf) {
+        if self.loading.is_some() {
+            // A template is on its way: the livery goes on top of it once it is open.
+            self.livery_pending = Some(path);
+            return;
+        }
+        let Some(project) = &self.project else {
+            self.error = Some(texts::LIVERY_NEEDS_TEMPLATE.to_owned());
+            return;
+        };
+        if self.livery_loading.is_some() {
+            return;
+        }
+        self.error = None;
+        let size = project.header.width;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let stamp = livery::stamp(&path);
+            let result = Livery::load(&path, size);
+            let _ = tx.send((path, stamp, result));
+        });
+        self.livery_loading = Some(rx);
+    }
+
+    fn poll_livery(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.livery_loading else {
+            return;
+        };
+        let Ok((path, stamp, result)) = rx.try_recv() else {
+            return;
+        };
+        self.livery_loading = None;
+        let shown = path.display().to_string();
+        let loaded = match result {
+            Ok(l) => l,
+            Err(e) => {
+                tracing::warn!(path = %shown, error = %e, "livery not loaded");
+                self.error = Some(texts::livery_error(&shown, &e.to_string()));
+                // Keep what is on screen, and do not retry until the file changes again.
+                if let Some(l) = &mut self.livery
+                    && l.path == path
+                {
+                    l.stamp = stamp;
+                }
+                return;
+            }
+        };
+        let (Some(project), Some(composite)) = (&self.project, &self.composite) else {
+            return;
+        };
+        // A reload keeps the livery shown or hidden as it was.
+        let visible = self
+            .livery
+            .as_ref()
+            .filter(|l| l.path == path)
+            .is_none_or(|l| l.visible);
+        let top = TopImage {
+            image: Arc::new(loaded.image),
+            pieces: self.pieces.clone(),
+            visible,
+        };
+        if let Ok(mut c) = composite.write() {
+            if let Err(e) = c.set_top(&project.cache, Some(top)) {
+                self.error = Some(e.to_string());
+                return;
+            }
+            let tiles = c.image.all_tiles();
+            self.viewer.update(ctx, &c.image, &tiles);
+        }
+        tracing::info!(path = %shown, region = loaded.region_path.is_some(), "livery shown");
+        self.livery = Some(OpenLivery {
+            name: livery_name(&path),
+            path,
+            materials: loaded.materials.map(Arc::new),
+            stamp,
+            visible,
+        });
+        self.refresh_available();
+    }
+
+    fn set_livery_visible(&mut self, ctx: &egui::Context, visible: bool) {
+        let (Some(project), Some(composite), Some(l)) =
+            (&self.project, &self.composite, &mut self.livery)
+        else {
+            return;
+        };
+        l.visible = visible;
+        if let Ok(mut c) = composite.write() {
+            match c.set_top_visible(&project.cache, visible) {
+                Ok(true) => {
+                    let tiles = c.image.all_tiles();
+                    self.viewer.update(ctx, &c.image, &tiles);
+                }
+                Ok(false) => {}
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        self.refresh_available();
+    }
+
+    fn close_livery(&mut self, ctx: &egui::Context) {
+        if let (Some(project), Some(composite)) = (&self.project, &self.composite)
+            && let Ok(mut c) = composite.write()
+        {
+            match c.set_top(&project.cache, None) {
+                Ok(()) => {
+                    let tiles = c.image.all_tiles();
+                    self.viewer.update(ctx, &c.image, &tiles);
+                }
+                Err(e) => self.error = Some(e.to_string()),
+            }
+        }
+        self.livery = None;
+        self.refresh_available();
+    }
+
+    fn pick_livery(&mut self) {
+        let mut dialog =
+            rfd::FileDialog::new().add_filter(texts::DIALOG_FILTER_LIVERY, livery::EXTENSIONS);
+        let start = self
+            .livery
+            .as_ref()
+            .and_then(|l| l.path.parent().map(|p| p.to_path_buf()))
+            .or_else(|| self.settings.game.liveries.clone())
+            .filter(|d| d.is_dir());
+        if let Some(dir) = start {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.open_livery(path);
+        }
+    }
+
+    /// Once a second: reload the livery if its files changed (the script rebuilt it).
+    fn watch_livery(&mut self) {
+        let Some(l) = &self.livery else { return };
+        if self.livery_loading.is_some()
+            || self
+                .livery_checked
+                .is_some_and(|t| t.elapsed().as_secs_f32() < 1.0)
+        {
+            return;
+        }
+        self.livery_checked = Some(Instant::now());
+        if livery::stamp(&l.path) != l.stamp {
+            let path = l.path.clone();
+            self.open_livery(path);
+        }
+    }
+
+    /// Files dropped on the window: a PSD opens as a template, an image as a livery.
+    fn handle_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            i.raw
+                .dropped_files
+                .iter()
+                .map(|f| f.path().to_path_buf())
+                .collect()
+        });
+        self.open_files(dropped);
+    }
+
+    /// Opens files given together: the template first, then the livery that goes on it.
+    fn open_files(&mut self, paths: Vec<PathBuf>) {
+        let (liveries, templates): (Vec<_>, Vec<_>) =
+            paths.into_iter().partition(|p| livery::is_livery_file(p));
+        if let Some(path) = templates.into_iter().next() {
+            self.open(path);
+        }
+        if let Some(path) = liveries.into_iter().next() {
+            self.open_livery(path);
         }
     }
 
@@ -319,6 +571,9 @@ impl EditorApp {
             return;
         };
         state.selection = self.selected;
+        let shown = self.livery.as_ref().filter(|l| l.visible);
+        state.livery = shown.map(|l| l.path.clone());
+        state.livery_materials = shown.and_then(|l| l.materials.clone());
         state.view =
             self.viewer
                 .visible_texture_rect()
@@ -460,7 +715,10 @@ impl EditorApp {
                         }
                     }
                 }
-                (Overlay::Materials, _, Some(p)) => Some(overlays::materials(p)),
+                (Overlay::Materials, _, Some(p)) => Some(match self.livery_materials() {
+                    Some(map) => overlays::materials_from(p.size, &map),
+                    None => overlays::materials(p),
+                }),
                 (Overlay::Pieces, _, Some(p)) => Some(overlays::piece_outlines(p)),
                 _ => None,
             };
@@ -492,6 +750,46 @@ impl EditorApp {
             }
 
             if self.project.is_some() {
+                divider(ui);
+                let ctx = ui.ctx().clone();
+                match self
+                    .livery
+                    .as_ref()
+                    .map(|l| (l.visible, l.path.display().to_string()))
+                {
+                    None => {
+                        let mut off = false;
+                        if widgets::toggle(
+                            ui,
+                            theme::icon::BRUSH,
+                            texts::OPEN_LIVERY,
+                            &mut off,
+                            texts::OPEN_LIVERY_HINT,
+                        )
+                        .clicked()
+                        {
+                            self.pick_livery();
+                        }
+                    }
+                    Some((visible, path)) => {
+                        let mut on = visible;
+                        widgets::toggle(
+                            ui,
+                            theme::icon::BRUSH,
+                            texts::LIVERY,
+                            &mut on,
+                            &texts::livery_tip(&path),
+                        );
+                        if on != visible {
+                            self.set_livery_visible(&ctx, on);
+                        }
+                        if widgets::icon_button(ui, theme::icon::CLOSE, texts::CLOSE_LIVERY)
+                            .clicked()
+                        {
+                            self.close_livery(&ctx);
+                        }
+                    }
+                }
                 divider(ui);
                 let has = |o: Overlay| self.viewer.available.contains(&o);
                 let (wire, materials, outlines) = (
@@ -838,6 +1136,19 @@ impl eframe::App for EditorApp {
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::O)) {
             self.pick_and_open();
         }
+        self.poll_livery(&ctx);
+        self.watch_livery();
+        self.handle_dropped_files(&ctx);
+        if self.livery.is_some() || self.livery_loading.is_some() {
+            // Keep ticking so a rebuilt livery shows up without touching the mouse.
+            ctx.request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        if !ctx.egui_wants_keyboard_input()
+            && ctx.input(|i| i.key_pressed(egui::Key::L))
+            && let Some(visible) = self.livery.as_ref().map(|l| l.visible)
+        {
+            self.set_livery_visible(&ctx, !visible);
+        }
 
         let bar = |h: i8, v: i8| {
             egui::Frame::new()
@@ -899,6 +1210,9 @@ impl eframe::App for EditorApp {
                             profile: self.profile.as_ref(),
                             profile_error: self.profile_error.as_deref(),
                             composite: &c,
+                            livery: self.livery.as_ref().filter(|l| l.visible).map(|l| {
+                                (l.name.as_str(), l.materials.as_ref().map(|m| m.as_slice()))
+                            }),
                             layers: project.layers(),
                             hover: self.viewer.hover,
                             selected: self.selected,
@@ -973,7 +1287,7 @@ impl eframe::App for EditorApp {
         self.build_overlays(&ctx);
         self.sync_shared();
 
-        // Piece under the cursor: its name and traps next to the pointer.
+        // Piece under the cursor: its name next to the pointer.
         if let (Some((x, y)), Some(p)) = (self.viewer.hover, &self.pieces)
             && self.hovered_pin.is_none()
             && self.editing_pin.is_none()

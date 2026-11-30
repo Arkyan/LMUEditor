@@ -24,6 +24,28 @@ pub const TIP_WIRE: &str = "Lignes du maillage de la voiture (W)";
 pub const TIP_MATERIALS: &str = "Matières : carbone en rouge, autre en vert, sticker en bleu (M)";
 pub const TIP_OUTLINES: &str = "Contours des pièces (P)";
 pub const TIP_PINS: &str = "Épingles (E)";
+pub const LIVERY: &str = "Livrée";
+pub const OPEN_LIVERY: &str = "Ouvrir une livrée";
+pub const OPEN_LIVERY_HINT: &str = "Afficher un customskin.tga (ou PNG) sur ce template. On peut aussi glisser le fichier sur la fenêtre.";
+pub const CLOSE_LIVERY: &str = "Fermer la livrée";
+pub const DIALOG_FILTER_LIVERY: &str = "Livrée (TGA, PNG, JPEG, BMP)";
+pub const LIVERY_NEEDS_TEMPLATE: &str =
+    "Ouvre d'abord le template de la voiture : la livrée s'affiche par-dessus.";
+pub const FIELD_LIVERY: &str = "Livrée";
+pub const FIELD_LIVERY_REGION: &str = "Matières";
+pub const LIVERY_REGION_FOUND: &str = "carte des matières lue";
+pub const LIVERY_REGION_MISSING: &str = "celles du template";
+
+pub fn livery_tip(path: &str) -> String {
+    format!(
+        "Afficher / masquer la livrée (L)\n{path}\nElle se recharge toute seule quand le fichier change."
+    )
+}
+
+pub fn livery_error(path: &str, e: &str) -> String {
+    format!("Impossible d'ouvrir la livrée {path} : {e}")
+}
+
 pub const ZOOM_IN: &str = "Zoomer";
 pub const ZOOM_OUT: &str = "Dézoomer";
 pub const ZOOM_FIT: &str = "Ajuster à la fenêtre (F)";
@@ -39,6 +61,8 @@ pub const SHORTCUTS: &[(&str, &str)] = &[
     ("Double-clic, F", "Ajuster à la fenêtre"),
     ("1", "Zoom 100 %"),
     ("W  M  P  E", "Lignes, matières, contours, épingles"),
+    ("L", "Afficher / masquer la livrée"),
+    ("Glisser un fichier", "Ouvrir un PSD ou une livrée"),
     ("Alt + clic sur un œil", "Isoler un calque"),
     ("Suppr", "Supprimer l'épingle sélectionnée"),
     ("Ctrl + O", "Ouvrir un PSD"),

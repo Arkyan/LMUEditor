@@ -185,6 +185,11 @@ impl Viewer {
         self.overlays.contains_key(&o)
     }
 
+    /// Forgets an overlay: it is rebuilt the next time it is shown (its source changed).
+    pub fn drop_overlay(&mut self, o: Overlay) {
+        self.overlays.remove(&o);
+    }
+
     pub fn set_overlay(&mut self, ctx: &egui::Context, o: Overlay, p: &Pyramid) {
         let name = match o {
             Overlay::Wire => "wire",
