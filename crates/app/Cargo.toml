@@ -14,6 +14,7 @@ lmueditor-mcp = { path = "../mcp" }
 eframe.workspace = true
 rfd.workspace = true
 image.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 trash.workspace = true
 tracing.workspace = true

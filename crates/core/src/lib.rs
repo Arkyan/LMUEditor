@@ -2,6 +2,7 @@
 
 pub mod cache;
 pub mod compose;
+pub mod decompose;
 pub mod edit;
 pub mod export;
 pub mod fit;

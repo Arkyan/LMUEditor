@@ -18,7 +18,9 @@ pub use state::{
     reply_channel, shared,
 };
 pub use tools::{Backend, LmuTools};
-pub use tools::{FillPieceArgs, FitLayerArgs, LayerArgs, LayerIdArgs, UpdateLayerArgs};
+pub use tools::{
+    FillPieceArgs, FitLayerArgs, LayerArgs, LayerIdArgs, SetTemplateLayersArgs, UpdateLayerArgs,
+};
 
 /// Port of the editor's MCP endpoint, overridable with `LMUEDITOR_MCP_PORT`.
 pub fn port() -> u16 {

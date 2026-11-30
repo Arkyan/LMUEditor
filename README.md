@@ -29,8 +29,40 @@ duplique, ouvre son dossier ou l'envoie à la corbeille. « Templates » ouvre u
     customskin.tga         la livrée exportée, telle que le jeu la lit
     customskin_region.tga  sa carte des matières
     apercu.png             la vignette de l'accueil
+    discussion.json        la discussion avec Claude (onglet « Claude »)
     sources\               logos, polices, scripts, et l'image de base (base.tga)
 ```
+
+### Reprendre une livrée du jeu
+
+« Importer du jeu » (accueil) liste les livrées du dossier `UserData\Liveries` du jeu et de ses
+sous-dossiers (la livrée active `customskin.tga`, celles rangées dans `ancienne_livree\`, tout
+TGA ou PNG qui s'y trouve), avec leur date et la présence de leur carte des matières. On en
+choisit une, on lui donne un nom et sa voiture (le fichier ne dit pas pour quelle voiture il
+est fait), et elle devient une livrée de la bibliothèque : l'image et sa carte des matières sont
+copiées dans `sources\base.tga` et `sources\base_region.tga`, les fichiers du jeu ne sont pas
+touchés. Case cochée, elle est aussitôt découpée en calques (ci-dessous).
+
+**Découper en calques** (onglet « Livrée », sous l'image de base) refait l'image de base en
+calques modifiables :
+
+- la couleur qui couvre le plus la voiture devient la couleur de base (aplat de toutes les
+  pièces), chaque pièce d'une autre couleur un aplat à elle ;
+- ce qui se détache de la couleur de sa pièce (logos, numéros, lettrages, bandes) devient un
+  calque image découpé dans la livrée, à sa place exacte et à sa taille (fichiers
+  `sources\elements\element-001.png`…), limité à sa pièce. Les marques à moins de 6 px l'une
+  de l'autre restent ensemble (les lettres d'un mot) ; une pièce sans couleur dominante
+  (dégradé, photo, camouflage) est gardée entière en une image ; les points isolés de moins de
+  4 px sont laissés à la couleur de la pièce ;
+- ce que le template dessine par-dessus (ses stickers affichés, à partir d'environ 10 %
+  d'opacité) n'est pas repris : le template le redessine ;
+- avec une carte des matières, chaque aplat et chaque élément reprend sa matière (sticker,
+  carbone, chrome…), sinon les éléments sont des stickers.
+
+Les calques se placent sous ceux qui existaient déjà, puis l'image de base est retirée (le
+fichier reste dans `sources`) : les calques seuls redonnent la même texture, au pixel près hors
+des points isolés (le message de fin indique la part redonnée à l'identique). `Ctrl+Z` retire
+les calques ajoutés.
 
 ### Éditer une livrée
 
@@ -38,7 +70,7 @@ L'onglet « Livrée » (à gauche) tient l'image de base et les calques de la li
 « Ajouter un calque » propose :
 
 - **Image de base** (facultative) : un `customskin.tga` existant ou le rendu d'un script, copié
-  dans `sourcesase.tga` ; un script qui réécrit ce fichier met l'écran à jour tout seul. À
+  dans `sources\base.tga` ; un script qui réécrit ce fichier met l'écran à jour tout seul. À
   l'import, les stickers du template absents de l'image (ceux que son script avait retirés ou
   recolorés) sont masqués, et restent réactivables dans l'onglet « Calques ».
 - **Aplat** : la pièce sélectionnée (ou toutes les pièces : la couleur de base) d'une couleur,
@@ -107,6 +139,27 @@ ou la masque.
 | `%APPDATA%\LMUEditor\profiles\*.toml` | profils voiture perso (remplacent ceux de `profiles/`) |
 | `<psd>.pins.json` à côté du PSD | épingles (dans `%APPDATA%\LMUEditor\pins` si le PSD est dans le dossier du jeu) |
 
+## Parler à Claude dans l'éditeur
+
+L'onglet « Claude » (panneau de gauche) est une discussion avec Claude sur ce qui est ouvert :
+« mets le toit en noir mat », « regarde mon épingle », « agrandis le logo de la portière »,
+« découpe l'image de base en calques ». Claude agit avec les outils MCP de l'éditeur (ci-dessous)
+et chaque changement s'annule avec `Ctrl+Z`. `Entrée` envoie, `Maj+Entrée` va à la ligne,
+« Arrêter » interrompt la réponse en cours.
+
+Le panneau pilote **Claude Code installé sur le PC** (`claude -p`, en JSON) : c'est l'abonnement
+Claude de l'utilisateur qui sert, sans clé API. Il faut donc Claude Code installé et connecté
+(lancer `claude` une fois dans un terminal). LMUEditor le cherche dans le `PATH`, puis dans
+`%USERPROFILE%\.local\bin` et `%APPDATA%\npm` ; la variable `LMUEDITOR_CLAUDE` donne un autre
+chemin. Claude Code y est lancé sans terminal ni accès aux fichiers, avec les seuls outils de
+l'éditeur (le serveur HTTP `http://127.0.0.1:47821/mcp`, sans rien installer), depuis
+`%LOCALAPPDATA%\LMUEditor\claude`.
+
+Une discussion par livrée : elle est gardée dans son dossier (`discussion.json`) et reprise à la
+réouverture, Claude se souvenant de la conversation. Le bouton `+` du champ de saisie en démarre
+une nouvelle. Quand le panneau est trop étroit pour les quatre noms d'onglets, seul l'onglet
+ouvert garde le sien, les autres se réduisent à leur icône (leur nom au survol).
+
 ## Brancher Claude (MCP)
 
 L'éditeur ouvert sert les outils MCP sur `http://127.0.0.1:47821/mcp` (port changeable avec la
@@ -145,7 +198,7 @@ y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
 `add_layer` (aplat, partie de pièce, zone, bande, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `export` (avec
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Calques » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée, et ne s'annule pas avec `Ctrl+Z`), `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.

@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod chat;
+mod chat_panel;
 mod commands;
 mod editing;
 mod home;
@@ -25,6 +27,7 @@ use eframe::egui::{self, Align, Align2, Layout, Margin, Rect, RichText, Sense, V
 use eframe::{egui_wgpu, wgpu};
 use layers_panel::LayerAction;
 use lmueditor_core::compose::{Composite, TopImage, default_visibility};
+use lmueditor_core::decompose::{self, Naming};
 use lmueditor_core::edit::{self, EditLayer, Kind};
 use lmueditor_core::fit;
 use lmueditor_core::library::{self, LiveryProject};
@@ -33,7 +36,7 @@ use lmueditor_core::overlays::{self, Overlay};
 use lmueditor_core::pieces::Pieces;
 use lmueditor_core::pins::Pins;
 use lmueditor_core::profile::{self, LoadedProfile};
-use lmueditor_core::{Project, PsdError, Settings};
+use lmueditor_core::{Project, PsdError, RgbaImage, Settings};
 use settings_window::SettingsChange;
 use templates_panel::BrowserAction;
 
@@ -106,6 +109,8 @@ struct OpenLivery {
     path: PathBuf,
     /// File name, for display.
     name: String,
+    /// Its pixels, at the template's size (shared with the composite).
+    image: Arc<RgbaImage>,
     /// Its region map, if `<name>_region` sits next to it.
     materials: Option<Arc<Vec<u8>>>,
     /// Dates of its files when loaded: a change reloads it.
@@ -137,6 +142,19 @@ struct Exported {
 
 type ExportResult = Result<Exported, String>;
 
+/// The base image cut into layers (`decompose`), not yet added to the livery.
+struct Split {
+    /// The livery's folder: the layers only go to that livery.
+    dir: PathBuf,
+    /// Bottom to top, ids not given yet.
+    layers: Vec<EditLayer>,
+    fills: usize,
+    elements: usize,
+    fidelity: f32,
+}
+
+type SplitResult = Result<Split, String>;
+
 #[derive(Default, PartialEq, Eq, Clone, Copy)]
 enum SideTab {
     /// The livery's base image and layers (a livery of the library only).
@@ -144,6 +162,8 @@ enum SideTab {
     #[default]
     Layers,
     Pins,
+    /// The conversation with Claude.
+    Claude,
 }
 
 #[derive(Default)]
@@ -175,6 +195,14 @@ struct EditorApp {
     export_job: Option<Receiver<ExportResult>>,
     /// Claude's export calls waiting for it.
     export_replies: Vec<lmueditor_mcp::Reply>,
+    /// Base image being cut into layers in the background.
+    split_job: Option<Receiver<SplitResult>>,
+    /// Claude's split_base calls waiting for it.
+    split_replies: Vec<lmueditor_mcp::Reply>,
+    /// Cut the base image into layers once it is shown (a livery imported from the game).
+    split_pending: bool,
+    /// The conversation with Claude (Claude Code) about what is open.
+    chat: chat::Chat,
     /// Fonts offered for text layers.
     fonts: Vec<(&'static str, &'static str)>,
     tab: SideTab,
@@ -543,6 +571,8 @@ impl EditorApp {
         self.livery = None;
         self.livery_loading = None;
         self.livery_pending = None;
+        self.split_pending = false;
+        self.chat.close();
         self.viewer = Default::default();
         self.layers = Default::default();
         self.browser_open = false;
@@ -558,6 +588,10 @@ impl EditorApp {
         match action {
             home::HomeAction::None => {}
             home::HomeAction::Open(dir) => self.open_doc(dir),
+            home::HomeAction::Import { dir, split } => {
+                self.open_doc(dir);
+                self.split_pending = split && self.doc_pending.is_some();
+            }
             home::HomeAction::BrowseTemplates => self.browser_open = true,
             home::HomeAction::Settings => self.settings_window.open = true,
         }
@@ -675,6 +709,7 @@ impl EditorApp {
             Ok(l) => l,
             Err(e) => {
                 tracing::warn!(path = %shown, error = %e, "livery not loaded");
+                self.split_pending = false;
                 self.error = Some(texts::livery_error(&shown, &e));
                 // Keep what is on screen, and do not retry until the file changes again.
                 if let Some(l) = &mut self.livery
@@ -754,11 +789,15 @@ impl EditorApp {
         self.livery = Some(OpenLivery {
             name: livery_name(&path),
             path,
+            image,
             materials: loaded.materials.map(Arc::new),
             stamp,
             visible,
         });
         self.refresh_available();
+        if std::mem::take(&mut self.split_pending) && self.doc.is_some() {
+            self.split_base();
+        }
     }
 
     fn set_livery_visible(&mut self, ctx: &egui::Context, visible: bool) {
@@ -1175,7 +1214,10 @@ impl EditorApp {
 
     fn handle_livery_action(&mut self, ctx: &egui::Context, action: livery_panel::LiveryAction) {
         use livery_panel::LiveryAction as A;
-        let layer_change = !matches!(action, A::None | A::ImportBase | A::RemoveBase);
+        let layer_change = !matches!(
+            action,
+            A::None | A::ImportBase | A::RemoveBase | A::SplitBase
+        );
         match action {
             A::None => {}
             A::Select(id) => {
@@ -1211,6 +1253,7 @@ impl EditorApp {
             A::AddText => self.add_text(),
             A::ImportBase => self.pick_livery(),
             A::RemoveBase => self.close_livery(ctx),
+            A::SplitBase => self.split_base(),
         }
         // A layer selected or added: the piece's highlight would hide its colours.
         if layer_change
@@ -1456,6 +1499,135 @@ impl EditorApp {
     }
 
     /// Writes customskin.tga and customskin_region.tga into the livery's folder.
+    /// Cuts the base image into layers in the background: a fill per piece colour, an image
+    /// per logo or mark (see `decompose`). Claude's calls waiting for it get the answer.
+    fn split_base(&mut self) {
+        if self.split_job.is_some() {
+            return;
+        }
+        let ready = (|| {
+            let doc = self.doc.as_ref()?;
+            let livery = self.livery.as_ref()?;
+            let project = self.project.as_ref()?;
+            let pieces = self.pieces.clone()?;
+            let excluded = self
+                .composite
+                .as_ref()?
+                .read()
+                .ok()?
+                .template_over(project.layers(), decompose::TEMPLATE_ALPHA);
+            let prof = self.profile.as_ref().map(|p| &p.profile);
+            let names: std::collections::HashMap<u16, String> = pieces
+                .pieces
+                .iter()
+                .map(|p| {
+                    let name = info_panel::piece_name(prof, p.id)
+                        .unwrap_or_else(|| texts::piece_number(p.id));
+                    (p.id, name)
+                })
+                .collect();
+            Some((
+                doc.dir.clone(),
+                livery.image.clone(),
+                livery.materials.clone(),
+                pieces,
+                excluded,
+                names,
+            ))
+        })();
+        let Some((dir, image, materials, pieces, excluded, names)) = ready else {
+            let e = texts::SPLIT_NEEDS_BASE.to_owned();
+            for reply in self.split_replies.drain(..) {
+                let _ = reply.send(Err(e.clone()));
+            }
+            self.error = Some(e);
+            return;
+        };
+        self.error = None;
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let t0 = Instant::now();
+            let plan = decompose::analyse(
+                &image,
+                materials.as_deref().map(|m| m.as_slice()),
+                &pieces,
+                &excluded,
+            );
+            let piece = |id: u16| {
+                names
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| texts::piece_number(id))
+            };
+            let result = plan
+                .write_layers(&dir, &|n| match n {
+                    Naming::Base => texts::BASE_COLOR.to_owned(),
+                    Naming::Fill(id) => texts::fill_name(&piece(id)),
+                    Naming::Element(id, k) => texts::element_name(&piece(id), k),
+                    Naming::WholePiece(id) => texts::whole_piece_name(&piece(id)),
+                })
+                .map(|layers| Split {
+                    fills: plan.fills.len() + usize::from(plan.base.is_some()),
+                    elements: plan.elements.len(),
+                    fidelity: plan.fidelity,
+                    dir: dir.clone(),
+                    layers,
+                })
+                .map_err(|e| e.to_string());
+            tracing::info!(
+                dir = %dir.display(),
+                secs = t0.elapsed().as_secs_f32(),
+                fidelity = plan.fidelity,
+                "base image split into layers"
+            );
+            let _ = tx.send(result);
+        });
+        self.split_job = Some(rx);
+    }
+
+    fn poll_split(&mut self, ctx: &egui::Context) {
+        let Some(rx) = &self.split_job else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+        let Ok(result) = rx.try_recv() else { return };
+        self.split_job = None;
+        let result = result.and_then(|split| {
+            let doc = self
+                .doc
+                .as_mut()
+                .filter(|d| d.dir == split.dir)
+                .ok_or_else(|| texts::SPLIT_LIVERY_CLOSED.to_owned())?;
+            let mut layers = split.layers;
+            for (id, l) in (edit::next_id(&doc.project.layers)..).zip(layers.iter_mut()) {
+                l.id = id;
+            }
+            let answer = serde_json::json!({
+                "added": layers.len(),
+                "fills": split.fills,
+                "elements": split.elements,
+                "fidelity": (split.fidelity * 10000.0).round() / 10000.0,
+                "layers": layers.iter().map(|l| serde_json::json!({ "id": l.id, "name": l.name })).collect::<Vec<_>>(),
+            });
+            // Under the livery's own layers: they stay on top of what they were drawn on.
+            doc.project.layers.splice(0..0, layers);
+            doc.edit.selected = None;
+            doc.dirty = true;
+            doc.shown = true;
+            Ok((answer, split.fills, split.elements, split.fidelity))
+        });
+        for reply in self.split_replies.drain(..) {
+            let _ = reply.send(result.as_ref().map(|r| r.0.clone()).map_err(Clone::clone));
+        }
+        match result {
+            Ok((_, fills, elements, fidelity)) => {
+                // The layers now draw the livery: its image would stay under a moved logo.
+                self.close_livery(ctx);
+                self.tab = SideTab::Livery;
+                self.info = texts::split_done(fills, elements, fidelity);
+            }
+            Err(e) => self.error = Some(texts::split_error(&e)),
+        }
+    }
+
     fn export_doc(&mut self, to_game: bool) {
         if self.export_job.is_some() {
             return;
@@ -1601,6 +1773,16 @@ impl EditorApp {
                 self.export_doc(to_game);
                 continue;
             }
+            if cmd.tool == "set_template_layers" {
+                let result = self.set_template_layers(ctx, cmd.args);
+                replies.push((cmd.reply, result));
+                continue;
+            }
+            if cmd.tool == "split_base" {
+                self.split_replies.push(cmd.reply);
+                self.split_base();
+                continue;
+            }
             let result = self.run_command(&cmd.tool, cmd.args);
             replies.push((cmd.reply, result));
         }
@@ -1614,6 +1796,32 @@ impl EditorApp {
         for (reply, result) in replies {
             let _ = reply.send(result);
         }
+    }
+
+    /// Claude shows or hides template layers, as the eyes of the Layers tab do.
+    fn set_template_layers(
+        &mut self,
+        ctx: &egui::Context,
+        args: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let a: lmueditor_mcp::SetTemplateLayersArgs =
+            serde_json::from_value(args).map_err(|e| e.to_string())?;
+        let (Some(project), Some(composite)) = (&self.project, &self.composite) else {
+            return Err("no template open".into());
+        };
+        let layers = project.layers();
+        let mut visible = composite
+            .read()
+            .map_err(|_| "composite lock poisoned".to_owned())?
+            .visible
+            .clone();
+        let changed = layers_panel::set_shown(layers, &mut visible, &a.layers, a.visible)?;
+        let changed: Vec<_> = changed
+            .into_iter()
+            .map(|i| serde_json::json!({ "index": i, "name": layers[i].name }))
+            .collect();
+        self.set_visibility(ctx, visible);
+        Ok(serde_json::json!({ "visible": a.visible, "changed": changed }))
     }
 
     fn run_command(
@@ -2289,14 +2497,21 @@ impl EditorApp {
             texts::TAB_PINS,
             pin_count.filter(|n| *n > 0),
         ));
-        ui.columns(tabs.len(), |cols| {
-            for (col, (tab, icon, label, count)) in cols.iter_mut().zip(tabs) {
-                if widgets::tab(col, icon, label, count, self.tab == tab) {
-                    self.tab = tab;
-                }
-            }
-        });
+        tabs.push((SideTab::Claude, theme::icon::CHAT, texts::TAB_CLAUDE, None));
+        let bar: Vec<widgets::Tab> = tabs
+            .iter()
+            .map(|&(_, icon, label, count)| widgets::Tab { icon, label, count })
+            .collect();
+        let current = tabs.iter().position(|t| t.0 == self.tab).unwrap_or(0);
+        if let Some(i) = widgets::tab_bar(ui, &bar, current) {
+            self.tab = tabs[i].0;
+        }
         let mut livery_action = livery_panel::LiveryAction::None;
+        let mut chat_action = chat_panel::ChatAction::None;
+        let chat_unavailable = match &self.mcp_status {
+            Some(Err(e)) => Some(texts::chat_unavailable(e)),
+            _ => None,
+        };
         widgets::separator(ui);
         egui::Frame::new()
             .inner_margin(Margin::same(10))
@@ -2323,8 +2538,12 @@ impl EditorApp {
                             &doc.edit.errors,
                             base.as_deref(),
                             in_game.as_deref(),
+                            self.split_job.is_some(),
                         );
                     }
+                }
+                (SideTab::Claude, _, _) => {
+                    chat_action = chat_panel::ui(ui, &mut self.chat, chat_unavailable.as_deref());
                 }
                 (SideTab::Pins, Some(_), _) if self.pins.is_some() => {
                     let prof = self.profile.as_ref().map(|lp| &lp.profile);
@@ -2363,6 +2582,12 @@ impl EditorApp {
             });
         let ctx = ui.ctx().clone();
         self.handle_livery_action(&ctx, livery_action);
+        match chat_action {
+            chat_panel::ChatAction::None => {}
+            chat_panel::ChatAction::Send => self.chat.send(&ctx, lmueditor_mcp::port()),
+            chat_panel::ChatAction::Stop => self.chat.stop(),
+            chat_panel::ChatAction::Clear => self.chat.clear(),
+        }
     }
 
     fn handle_browser(&mut self, action: BrowserAction) {
@@ -2604,6 +2829,7 @@ fn title_button(
 
 impl eframe::App for EditorApp {
     fn on_exit(&mut self) {
+        self.chat.close();
         if self.doc.is_some() {
             self.save_doc();
         } else {
@@ -2635,6 +2861,13 @@ impl eframe::App for EditorApp {
             self.error = Some(e);
         }
         self.poll_export(&ctx);
+        self.poll_split(&ctx);
+        // The conversation follows the livery that is open (a template alone: a new one).
+        if self.project.is_some() && self.loading.is_none() {
+            let dir = self.doc.as_ref().map(|d| d.dir.clone());
+            self.chat.open(dir.as_deref());
+        }
+        self.chat.poll(&ctx);
         self.handle_commands(&ctx);
         self.livery_keys(&ctx);
         self.poll_livery(&ctx);
@@ -2788,6 +3021,7 @@ impl eframe::App for EditorApp {
                     loading_state(ui);
                 } else if self.viewer.is_empty() {
                     // Home: the liveries of the library.
+                    self.home.game_dir = self.settings.game.liveries.clone();
                     home_action = self.home.ui(ui);
                 } else {
                     let marks: Vec<viewer::PinMark> = self

@@ -179,6 +179,37 @@ pub const NO_BASE: &str = "Aucune : les calques se posent sur le template.";
 pub const IMPORT_BASE: &str = "Importer une image…";
 pub const REPLACE_BASE: &str = "Remplacer l'image de base";
 pub const REMOVE_BASE: &str = "Retirer l'image de base (le fichier reste dans sources)";
+pub const SPLIT_BASE: &str = "Découper en calques";
+pub const SPLITTING: &str = "Découpage…";
+pub const SPLIT_BASE_HINT: &str = "Refaire l'image de base en calques modifiables : la couleur de chaque pièce devient un aplat, les logos, numéros et motifs deviennent des images découpées à leur place (dans sources\\elements). L'image de base est ensuite retirée ; Ctrl+Z annule les calques ajoutés.";
+
+pub fn split_done(fills: usize, elements: usize, fidelity: f32) -> String {
+    format!(
+        "Image découpée : {fills} aplats et {elements} éléments ajoutés ({:.1} % de la livrée redonnés à l'identique)",
+        fidelity * 100.0
+    )
+}
+
+pub const SPLIT_NEEDS_BASE: &str =
+    "Rien à découper : ouvre une livrée qui a une image de base (onglet Livrée).";
+pub const SPLIT_LIVERY_CLOSED: &str = "la livrée a été fermée avant la fin du découpage";
+
+pub fn split_error(e: &str) -> String {
+    format!("Découpage impossible : {e}")
+}
+
+/// Name of a layer cut out of the base image.
+pub fn element_name(piece: &str, n: usize) -> String {
+    format!("{piece} – élément {n}")
+}
+
+pub fn whole_piece_name(piece: &str) -> String {
+    format!("{piece} – image")
+}
+
+pub fn piece_number(id: u16) -> String {
+    format!("Pièce {id}")
+}
 pub const LIVERY_LAYERS: &str = "Calques de la livrée";
 pub const ADD_LAYER: &str = "Ajouter un calque";
 pub const ADD_ZONE: &str = "Zone rectangulaire";
@@ -349,6 +380,68 @@ pub const SETTINGS_SAVE_FAILED: &str = "Impossible d'enregistrer les réglages";
 
 pub fn templates_found(n: usize) -> String {
     format!("{n} templates trouvés")
+}
+
+// --- Claude tab
+pub const TAB_CLAUDE: &str = "Claude";
+pub const CHAT_CLEAR: &str = "Nouvelle discussion (Claude oublie celle-ci)";
+pub const CHAT_HINT: &str = "Demande à Claude…";
+pub const CHAT_SEND: &str = "Envoyer (Entrée ; Maj+Entrée pour aller à la ligne)";
+pub const CHAT_STOP: &str = "Arrêter la réponse";
+pub const CHAT_WORKING: &str = "Claude travaille…";
+pub const CHAT_EMPTY_TITLE: &str = "Demande à Claude";
+pub const CHAT_EMPTY_HELP: &str =
+    "Il voit ce qui est ouvert et modifie la livrée. Ctrl+Z annule ses changements.";
+/// Requests offered in an empty conversation: a click writes one in the field.
+pub const CHAT_EXAMPLES: &[&str] = &[
+    "Mets le toit en noir mat",
+    "Regarde mon épingle et dis-moi ce qu'il y a dessous",
+    "Agrandis le logo de la portière au maximum",
+];
+pub const CHAT_INTERRUPTED: &str = "Interrompu.";
+pub const CHAT_NOT_LOGGED_IN: &str = "Claude Code n'est pas connecté à ton compte Claude. Dans un terminal (PowerShell), lance « claude auth login » et suis la page qui s'ouvre, puis renvoie ton message ici.";
+pub const CHAT_NO_COMMANDS: &str = "Les commandes de Claude Code (/login, /model…) ne marchent que dans son terminal. Pour te connecter : « claude auth login » dans PowerShell.";
+pub const CHAT_NO_CLAUDE: &str = "Claude Code est introuvable sur ce PC. Installe-le (claude.com/claude-code), lance « claude » une fois dans un terminal pour te connecter, puis réessaie. Un autre emplacement se donne dans la variable LMUEDITOR_CLAUDE.";
+pub const CHAT_NO_EDITOR: &str = "Claude n'a pas pu joindre les outils de l'éditeur (serveur MCP) : il ne peut pas agir sur la livrée.";
+
+pub fn chat_error(e: &str) -> String {
+    format!("Erreur de Claude : {e}")
+}
+
+pub fn chat_stopped(why: &str) -> String {
+    if why.trim().is_empty() {
+        "Claude Code s'est arrêté. Vérifie qu'il est connecté (lance « claude » dans un terminal)."
+            .to_owned()
+    } else {
+        format!("Claude Code s'est arrêté : {why}")
+    }
+}
+
+pub fn chat_start_error(program: &str, e: &str) -> String {
+    format!("Impossible de lancer Claude Code ({program}) : {e}")
+}
+
+pub fn chat_unavailable(e: &str) -> String {
+    format!("Claude ne peut pas joindre l'éditeur : {e}")
+}
+
+// --- Import from the game
+pub const IMPORT_FROM_GAME: &str = "Importer du jeu";
+pub const IMPORT_FROM_GAME_HINT: &str = "Créer une livrée à partir d'une livrée du dossier UserData\\Liveries du jeu (customskin.tga et sa carte des matières)";
+pub const IMPORT_TITLE: &str = "Importer une livrée du jeu";
+pub const IMPORT: &str = "Importer";
+pub const IMPORT_FILE: &str = "Livrée trouvée";
+pub const IMPORT_NONE: &str = "Aucune livrée (TGA, PNG…) dans ce dossier ni ses sous-dossiers.";
+pub const IMPORT_NO_FOLDER: &str = "Le dossier UserData\\Liveries du jeu n'est pas défini.";
+pub const IMPORT_CAR_HELP: &str =
+    "Le fichier ne dit pas pour quelle voiture il est fait : choisis-la.";
+pub const IMPORT_SPLIT: &str = "Découper en calques modifiables (aplats, logos, numéros)";
+pub const ACTIVE_IN_GAME: &str = "active dans le jeu";
+pub const WITH_REGION: &str = "avec carte des matières";
+pub const GAME_LIVERY_NAME: &str = "Livrée du jeu";
+
+pub fn old_livery_name(stamp: &str) -> String {
+    format!("Ancienne livrée {stamp}")
 }
 
 pub fn liveries_found(n: usize) -> String {

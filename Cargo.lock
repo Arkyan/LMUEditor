@@ -2196,6 +2196,7 @@ dependencies = [
  "lmueditor-core",
  "lmueditor-mcp",
  "rfd",
+ "serde",
  "serde_json",
  "tracing",
  "tracing-subscriber",

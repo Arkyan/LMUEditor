@@ -294,6 +294,35 @@ impl LayersPanel {
     }
 }
 
+/// Shows or hides template layers (a group: every pixel layer in it), as their eyes do.
+/// Returns the layers that changed.
+pub fn set_shown(
+    layers: &[LayerInfo],
+    visible: &mut [bool],
+    which: &[usize],
+    shown: bool,
+) -> Result<Vec<usize>, String> {
+    let mut targets = Vec::new();
+    for &i in which {
+        let l = layers.get(i).ok_or(format!("no template layer {i}"))?;
+        if l.is_group() {
+            targets.extend(descendants_with_pixels(layers, i));
+        } else if l.has_pixels {
+            targets.push(i);
+        } else {
+            return Err(format!("template layer {i} ({}) has no pixels", l.name));
+        }
+    }
+    let mut changed = Vec::new();
+    for t in targets {
+        if visible[t] != shown {
+            visible[t] = shown;
+            changed.push(t);
+        }
+    }
+    Ok(changed)
+}
+
 /// Pixel layers inside a group, at any depth (empty for a normal layer).
 fn descendants_with_pixels(layers: &[LayerInfo], i: usize) -> Vec<usize> {
     if !layers[i].is_group() {
@@ -380,4 +409,53 @@ fn details(
         texts::FIELD_OPACITY,
         format!("{} %", (l.opacity as u32 * 100 + 127) / 255),
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn layer(
+        index: usize,
+        name: &str,
+        section: u32,
+        group: Option<usize>,
+        pixels: bool,
+    ) -> LayerInfo {
+        LayerInfo {
+            index,
+            name: name.into(),
+            bbox: [0, 0, 1, 1],
+            blend: "norm".into(),
+            opacity: 255,
+            hidden_flag: false,
+            hidden: false,
+            section,
+            group,
+            mask: None,
+            has_pixels: pixels,
+        }
+    }
+
+    #[test]
+    fn layers_and_groups_are_shown_or_hidden() {
+        // 0: group "Car Stickers" holding 1 "arrow" and 2 "logo"; 3: "Base".
+        let layers = [
+            layer(0, "Car Stickers", 1, None, false),
+            layer(1, "arrow", 0, Some(0), true),
+            layer(2, "logo", 0, Some(0), true),
+            layer(3, "Base", 0, None, true),
+        ];
+        let mut v = vec![false, true, true, true];
+        assert_eq!(set_shown(&layers, &mut v, &[1], false), Ok(vec![1]));
+        assert_eq!(v, [false, false, true, true]);
+        // Hidden already: nothing changes.
+        assert_eq!(set_shown(&layers, &mut v, &[1], false), Ok(vec![]));
+        assert_eq!(set_shown(&layers, &mut v, &[0], false), Ok(vec![2]));
+        assert_eq!(set_shown(&layers, &mut v, &[0], true), Ok(vec![1, 2]));
+        assert!(set_shown(&layers, &mut v, &[9], false).is_err());
+        let mut empty = layers.clone();
+        empty[3].has_pixels = false;
+        assert!(set_shown(&empty, &mut v, &[3], false).is_err());
+    }
 }

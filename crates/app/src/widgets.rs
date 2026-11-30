@@ -203,65 +203,175 @@ pub fn danger_button(ui: &mut egui::Ui, c: Option<char>, label: &str) -> Respons
     resp
 }
 
-/// Underlined tab with an icon and an optional count. Returns true when clicked.
-pub fn tab(ui: &mut egui::Ui, c: char, label: &str, count: Option<usize>, selected: bool) -> bool {
-    let (rect, resp) =
-        ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, label));
-    let fg = if selected || resp.hovered() {
-        theme::TEXT
-    } else {
-        theme::TEXT_WEAK
+/// One tab of a [`tab_bar`].
+pub struct Tab<'a> {
+    pub icon: char,
+    pub label: &'a str,
+    /// A number shown with the tab (how many pins).
+    pub count: Option<usize>,
+}
+
+/// Width of a tab reduced to its icon.
+const TAB_ICON_W: f32 = 42.0;
+/// Space on each side of a tab's content.
+const TAB_PAD: f32 = 10.0;
+
+/// A row of tabs over the whole width. Each tab shows its name when they all fit; otherwise
+/// only the selected one does and the others are reduced to their icon (their name in a
+/// tooltip), so names never run into each other. Returns the tab clicked.
+pub fn tab_bar(ui: &mut egui::Ui, tabs: &[Tab], selected: usize) -> Option<usize> {
+    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 36.0), Sense::hover());
+    let id = ui.scope_id().with("tab-bar");
+    let label_w = |t: &Tab| {
+        ui.painter()
+            .layout_no_wrap(t.label.to_owned(), theme::semibold(13.0), theme::TEXT)
+            .size()
+            .x
     };
-    let p = ui.painter();
-    let font = if selected {
-        theme::semibold(13.0)
-    } else {
-        theme::body(13.0)
+    let count_w = |t: &Tab| {
+        t.count.map_or(0.0, |n| {
+            ui.painter()
+                .layout_no_wrap(n.to_string(), theme::body(11.5), theme::TEXT)
+                .size()
+                .x
+                + 14.0
+        })
     };
-    let galley = p.layout_no_wrap(label.to_owned(), font, fg);
-    let count_text = count.map(|n| n.to_string());
-    let count_w = count_text.as_ref().map_or(0.0, |t| {
-        p.layout_no_wrap(t.clone(), theme::body(11.5), fg).size().x + 14.0
-    });
-    let total = 16.0 + 7.0 + galley.size().x + if count.is_some() { 6.0 + count_w } else { 0.0 };
-    let mut x = rect.center().x - total / 2.0;
-    p.text(
-        egui::pos2(x + 8.0, rect.center().y),
-        Align2::CENTER_CENTER,
-        c,
-        theme::icons(15.0),
-        if selected { theme::ACCENT } else { fg },
-    );
-    x += 16.0 + 7.0;
-    p.galley(
-        egui::pos2(x, rect.center().y - galley.size().y / 2.0 - 0.5),
-        galley.clone(),
-        fg,
-    );
-    x += galley.size().x + 6.0;
-    if let Some(t) = count_text {
-        let pill = Rect::from_min_size(
-            egui::pos2(x, rect.center().y - 9.0),
-            Vec2::new(count_w, 18.0),
-        );
-        p.rect_filled(pill, 9.0, theme::SURFACE);
-        p.text(
-            pill.center(),
-            Align2::CENTER_CENTER,
-            t,
-            theme::body(11.5),
-            theme::TEXT_WEAK,
-        );
+    // Icon, gap, name, and the count in its pill.
+    let content = |t: &Tab| {
+        16.0 + 7.0
+            + label_w(t)
+            + if t.count.is_some() {
+                6.0 + count_w(t)
+            } else {
+                0.0
+            }
+    };
+    let natural: Vec<f32> = tabs.iter().map(|t| content(t) + 2.0 * TAB_PAD).collect();
+    let all_named = natural.iter().sum::<f32>() <= bar.width();
+    let widths: Vec<f32> = if all_named {
+        let slack = (bar.width() - natural.iter().sum::<f32>()) / tabs.len().max(1) as f32;
+        natural.iter().map(|w| w + slack).collect()
+    } else {
+        let icons = TAB_ICON_W * tabs.len().saturating_sub(1) as f32;
+        (0..tabs.len())
+            .map(|i| {
+                if i == selected {
+                    (bar.width() - icons).max(TAB_ICON_W)
+                } else {
+                    TAB_ICON_W
+                }
+            })
+            .collect()
+    };
+    let mut clicked = None;
+    let mut x = bar.left();
+    for (i, (t, w)) in tabs.iter().zip(widths).enumerate() {
+        let rect = Rect::from_min_size(egui::pos2(x, bar.top()), Vec2::new(w, bar.height()));
+        x += w;
+        let is_selected = i == selected;
+        let named = all_named || is_selected;
+        let resp = ui.interact(rect, id.with(i), Sense::click());
+        resp.widget_info(|| WidgetInfo::selected(Role::Button, true, is_selected, t.label));
+        let fg = if is_selected || resp.hovered() {
+            theme::TEXT
+        } else {
+            theme::TEXT_WEAK
+        };
+        let p = ui.painter();
+        if resp.hovered() && !is_selected {
+            p.rect_filled(
+                rect.shrink2(Vec2::new(3.0, 5.0)),
+                theme::RADIUS,
+                theme::SURFACE,
+            );
+        }
+        let icon_color = if is_selected { theme::ACCENT } else { fg };
+        if named {
+            let font = if is_selected {
+                theme::semibold(13.0)
+            } else {
+                theme::body(13.0)
+            };
+            let galley = p.layout_no_wrap(t.label.to_owned(), font, fg);
+            let total = 16.0
+                + 7.0
+                + galley.size().x
+                + if t.count.is_some() {
+                    6.0 + count_w(t)
+                } else {
+                    0.0
+                };
+            let mut cx = (rect.center().x - total / 2.0).max(rect.left() + 4.0);
+            p.text(
+                egui::pos2(cx + 8.0, rect.center().y),
+                Align2::CENTER_CENTER,
+                t.icon,
+                theme::icons(15.0),
+                icon_color,
+            );
+            cx += 16.0 + 7.0;
+            p.galley(
+                egui::pos2(cx, rect.center().y - galley.size().y / 2.0 - 0.5),
+                galley.clone(),
+                fg,
+            );
+            cx += galley.size().x + 6.0;
+            if let Some(n) = t.count {
+                let pill = Rect::from_min_size(
+                    egui::pos2(cx, rect.center().y - 9.0),
+                    Vec2::new(count_w(t), 18.0),
+                );
+                p.rect_filled(pill, 9.0, theme::SURFACE);
+                p.text(
+                    pill.center(),
+                    Align2::CENTER_CENTER,
+                    n.to_string(),
+                    theme::body(11.5),
+                    theme::TEXT_WEAK,
+                );
+            }
+        } else {
+            p.text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                t.icon,
+                theme::icons(16.0),
+                icon_color,
+            );
+            // The count as a small badge on the icon's corner.
+            if let Some(n) = t.count {
+                let text = n.to_string();
+                let galley = p.layout_no_wrap(text, theme::body(9.5), theme::TEXT);
+                let badge = Rect::from_center_size(
+                    rect.center() + Vec2::new(10.0, -8.0),
+                    Vec2::new((galley.size().x + 7.0).max(14.0), 14.0),
+                );
+                p.rect_filled(badge, 7.0, theme::SURFACE_HI);
+                p.galley(
+                    badge.center() - galley.size() / 2.0,
+                    galley.clone(),
+                    theme::TEXT,
+                );
+            }
+        }
+        if is_selected {
+            let line = Rect::from_min_max(
+                egui::pos2(rect.left() + 8.0, rect.bottom() - 2.0),
+                egui::pos2(rect.right() - 8.0, rect.bottom()),
+            );
+            p.rect_filled(line, CornerRadius::same(1), theme::ACCENT);
+        }
+        let resp = if named {
+            resp
+        } else {
+            resp.on_hover_text(t.label)
+        };
+        if resp.clicked() {
+            clicked = Some(i);
+        }
     }
-    if selected {
-        let line = Rect::from_min_max(
-            egui::pos2(rect.left() + 12.0, rect.bottom() - 2.0),
-            egui::pos2(rect.right() - 12.0, rect.bottom()),
-        );
-        p.rect_filled(line, CornerRadius::same(1), theme::ACCENT);
-    }
-    resp.clicked()
+    clicked
 }
 
 /// Paints a tag in a given rectangle (for custom rows).

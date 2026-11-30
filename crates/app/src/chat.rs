@@ -1,0 +1,758 @@
+//! Talking to Claude from the editor: the "Claude" tab drives Claude Code installed on the
+//! user's PC (`claude -p` with streamed JSON in and out), with only LMUEditor's MCP tools, so the
+//! user's own Claude subscription is used and Claude works on what is open in the editor.
+//!
+//! One conversation per livery: its Claude Code session is resumed (`--resume`), and what the
+//! panel shows is kept next to the livery (`discussion.json`).
+
+use std::io::{BufRead, BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Receiver, channel};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use crate::texts;
+
+/// The editor's MCP server, as Claude Code knows it: its tools are `mcp__lmueditor__*`.
+const SERVER: &str = "lmueditor";
+/// What the panel shows of a livery's conversation, in the livery's folder.
+pub const TRANSCRIPT_FILE: &str = "discussion.json";
+/// Lines of Claude Code's error output kept to explain a failure.
+const STDERR_LINES: usize = 12;
+
+/// Instructions added to Claude Code's own, for every conversation of the panel.
+const SYSTEM: &str = "Tu es intégré à LMUEditor, l'éditeur de livrées Le Mans Ultimate de \
+l'utilisateur, dans le panneau « Claude » à gauche de la texture. Réponds en français, \
+brièvement, sans titres. Tu agis sur ce qui est ouvert dans l'éditeur uniquement par les outils \
+mcp__lmueditor__* : commence par get_project, list_livery_layers, get_selection ou get_view quand \
+la demande en dépend (« ici », « ce logo », « mon épingle »), et vérifie le résultat avec \
+render_region avant de dire que c'est fait. Les stickers du template (flèches, logos, \
+numéros) restent au-dessus de la livrée : pour en retirer un, masque son calque avec \
+set_template_layers (trouve-le avec probe ou list_layers). Tu n'as ni terminal ni accès aux fichiers : pour une \
+image, l'utilisateur donne son chemin et add_layer la copie dans la livrée. L'utilisateur voit \
+chaque changement aussitôt et peut l'annuler avec Ctrl+Z ; n'exporte ou n'envoie au jeu que s'il \
+le demande.";
+
+/// One entry of the conversation, as shown.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Item {
+    User {
+        text: String,
+    },
+    Assistant {
+        text: String,
+    },
+    /// A tool Claude used: its name without the server prefix, and a short view of its input.
+    Tool {
+        id: String,
+        name: String,
+        detail: String,
+        #[serde(default)]
+        done: bool,
+        #[serde(default)]
+        error: bool,
+    },
+    /// Interrupted, failed: said by the editor, not by Claude.
+    Notice {
+        text: String,
+        #[serde(default)]
+        error: bool,
+    },
+}
+
+/// What is kept of a livery's conversation.
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct Transcript {
+    /// Claude Code's session, resumed when the conversation goes on.
+    #[serde(default)]
+    session: Option<String>,
+    #[serde(default)]
+    items: Vec<Item>,
+}
+
+enum Event {
+    Line(Value),
+    /// Claude Code stopped: the end of its error output.
+    Closed(String),
+}
+
+struct Running {
+    child: Child,
+    stdin: ChildStdin,
+    events: Receiver<Event>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// The conversation of the open livery (or template) with Claude.
+#[derive(Default)]
+pub struct Chat {
+    pub items: Vec<Item>,
+    /// What the user is typing.
+    pub input: String,
+    session: Option<String>,
+    running: Option<Running>,
+    /// A message is being answered.
+    pub busy: bool,
+    /// Where the conversation is kept (a livery's folder); `None` for a template alone.
+    dir: Option<PathBuf>,
+    /// The panel should scroll to the newest message.
+    pub scroll: bool,
+    /// Requests sent to Claude Code, to number them.
+    requests: u32,
+}
+
+/// A program to start Claude Code, found on the PATH or where its installers put it.
+pub fn find_claude() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("LMUEDITOR_CLAUDE").map(PathBuf::from) {
+        return p.is_file().then_some(p);
+    }
+    let names: &[&str] = if cfg!(windows) {
+        &["claude.exe", "claude.cmd"]
+    } else {
+        &["claude"]
+    };
+    let home = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from);
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|p| std::env::split_paths(&p).collect())
+        .unwrap_or_default();
+    // Not on the PATH of a program started from the Explorer before the next sign-in.
+    if let Some(h) = &home {
+        dirs.push(h.join(".local").join("bin"));
+        dirs.push(h.join(".claude").join("local"));
+    }
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        dirs.push(PathBuf::from(appdata).join("npm"));
+    }
+    dirs.iter()
+        .flat_map(|d| names.iter().map(move |n| d.join(n)))
+        .find(|p| p.is_file())
+}
+
+/// Where Claude Code runs: always the same folder, so a session can be resumed whatever livery
+/// it belongs to, and it holds the files given to Claude Code.
+fn work_dir() -> PathBuf {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("LMUEditor")
+        .join("claude")
+}
+
+/// Short view of a tool's input: the fields that say what it does.
+fn tool_detail(input: &Value) -> String {
+    let Some(map) = input.as_object() else {
+        return String::new();
+    };
+    let keys = [
+        "name", "type", "text", "piece", "color", "id", "x", "y", "width", "size", "to_game",
+    ];
+    let parts: Vec<String> = keys
+        .iter()
+        .filter_map(|k| {
+            let v = map.get(*k)?;
+            let v = match v {
+                Value::String(s) => s.clone(),
+                Value::Null => return None,
+                other => other.to_string(),
+            };
+            Some(format!("{k} {}", v.chars().take(40).collect::<String>()))
+        })
+        .take(4)
+        .collect();
+    parts.join(" · ")
+}
+
+impl Chat {
+    /// Shows the conversation of a livery (or a new one for a template alone, `None`). The one
+    /// on screen is saved and its Claude Code stopped first.
+    pub fn open(&mut self, dir: Option<&Path>) {
+        if dir.is_some() && self.dir.as_deref() == dir {
+            return;
+        }
+        self.close();
+        let t: Transcript = dir
+            .and_then(|d| std::fs::read(d.join(TRANSCRIPT_FILE)).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        *self = Chat {
+            items: t.items,
+            session: t.session,
+            dir: dir.map(Path::to_path_buf),
+            scroll: true,
+            ..Chat::default()
+        };
+    }
+
+    /// Stops Claude Code and saves the conversation.
+    pub fn close(&mut self) {
+        if self.busy {
+            self.busy = false;
+            self.notice(texts::CHAT_INTERRUPTED, false);
+        }
+        self.running = None;
+        self.save();
+    }
+
+    /// Forgets the conversation: the next message starts a new one.
+    pub fn clear(&mut self) {
+        self.running = None;
+        self.busy = false;
+        self.items.clear();
+        self.session = None;
+        self.save();
+    }
+
+    fn save(&self) {
+        let Some(dir) = &self.dir else { return };
+        if self.items.is_empty() && self.session.is_none() {
+            let _ = std::fs::remove_file(dir.join(TRANSCRIPT_FILE));
+            return;
+        }
+        let t = Transcript {
+            session: self.session.clone(),
+            items: self.items.clone(),
+        };
+        let Ok(json) = serde_json::to_vec_pretty(&t) else {
+            return;
+        };
+        let tmp = dir.join(format!("{TRANSCRIPT_FILE}.tmp"));
+        if let Err(e) = std::fs::write(&tmp, json)
+            .and_then(|()| std::fs::rename(&tmp, dir.join(TRANSCRIPT_FILE)))
+        {
+            tracing::warn!(error = %e, "conversation not saved");
+        }
+    }
+
+    fn notice(&mut self, text: &str, error: bool) {
+        self.items.push(Item::Notice {
+            text: text.to_owned(),
+            error,
+        });
+        self.scroll = true;
+    }
+
+    /// Starts Claude Code for this conversation, resumed if it has a session.
+    fn start(&mut self, ctx: &eframe::egui::Context, port: u16) -> Result<Running, String> {
+        let program = find_claude().ok_or_else(|| texts::CHAT_NO_CLAUDE.to_owned())?;
+        let dir = work_dir();
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let mcp = dir.join("mcp.json");
+        let config = json!({ "mcpServers": { SERVER: {
+            "type": "http",
+            "url": format!("http://127.0.0.1:{port}/mcp"),
+        }}});
+        std::fs::write(&mcp, config.to_string()).map_err(|e| e.to_string())?;
+        let system = dir.join("instructions.txt");
+        std::fs::write(&system, SYSTEM).map_err(|e| e.to_string())?;
+        let mut cmd = Command::new(&program);
+        cmd.current_dir(&dir)
+            .args(["-p", "--verbose"])
+            .args(["--input-format", "stream-json"])
+            .args(["--output-format", "stream-json"])
+            .arg("--include-partial-messages")
+            // No terminal, no files: the editor's tools only, nothing else may be asked for.
+            .args(["--tools", ""])
+            .arg("--mcp-config")
+            .arg(&mcp)
+            .arg("--strict-mcp-config")
+            .args(["--allowedTools", &format!("mcp__{SERVER}")])
+            .args(["--permission-prompts", "none"])
+            .arg("--append-system-prompt-file")
+            .arg(&system)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if let Some(s) = &self.session {
+            cmd.args(["--resume", s]);
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            // No console window over the editor.
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            cmd.creation_flags(CREATE_NO_WINDOW);
+        }
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| texts::chat_start_error(&program.display().to_string(), &e.to_string()))?;
+        tracing::info!(program = %program.display(), resume = self.session.is_some(), "Claude Code started");
+        let stdin = child.stdin.take().ok_or("no stdin")?;
+        let stdout = child.stdout.take().ok_or("no stdout")?;
+        let stderr = child.stderr.take().ok_or("no stderr")?;
+        let (tx, rx) = channel();
+        let (err_tx, err_rx) = channel::<String>();
+        std::thread::spawn(move || {
+            let mut tail = std::collections::VecDeque::new();
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                tail.push_back(line);
+                if tail.len() > STDERR_LINES {
+                    tail.pop_front();
+                }
+            }
+            let _ = err_tx.send(tail.into_iter().collect::<Vec<_>>().join("\n"));
+        });
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    if tx.send(Event::Line(v)).is_err() {
+                        return;
+                    }
+                    ctx.request_repaint();
+                }
+            }
+            let tail = err_rx
+                .recv_timeout(std::time::Duration::from_secs(2))
+                .unwrap_or_default();
+            let _ = tx.send(Event::Closed(tail));
+            ctx.request_repaint();
+        });
+        Ok(Running {
+            child,
+            stdin,
+            events: rx,
+        })
+    }
+
+    fn write(&mut self, message: &Value) -> Result<(), String> {
+        let r = self.running.as_mut().ok_or("not running")?;
+        let mut line = message.to_string();
+        line.push('\n');
+        r.stdin
+            .write_all(line.as_bytes())
+            .and_then(|()| r.stdin.flush())
+            .map_err(|e| e.to_string())
+    }
+
+    /// Sends what the user typed. `port` is the editor's MCP server.
+    pub fn send(&mut self, ctx: &eframe::egui::Context, port: u16) {
+        let text = self.input.trim().to_owned();
+        if text.is_empty() || self.busy {
+            return;
+        }
+        self.input.clear();
+        self.items.push(Item::User { text: text.clone() });
+        self.scroll = true;
+        // Claude Code's commands (/login...) only work in its own terminal.
+        if text.starts_with('/') && !text.contains(char::is_whitespace) {
+            self.notice(texts::CHAT_NO_COMMANDS, false);
+            self.save();
+            return;
+        }
+        if self.running.is_none() {
+            match self.start(ctx, port) {
+                Ok(r) => self.running = Some(r),
+                Err(e) => {
+                    self.notice(&e, true);
+                    self.save();
+                    return;
+                }
+            }
+        }
+        let message = json!({
+            "type": "user",
+            "message": { "role": "user", "content": [{ "type": "text", "text": text }] },
+        });
+        match self.write(&message) {
+            Ok(()) => self.busy = true,
+            Err(e) => {
+                self.running = None;
+                self.notice(&texts::chat_error(&e), true);
+            }
+        }
+        self.save();
+    }
+
+    /// Asks Claude to stop the answer under way (the conversation goes on).
+    pub fn stop(&mut self) {
+        if !self.busy {
+            return;
+        }
+        self.requests += 1;
+        let request = json!({
+            "type": "control_request",
+            "request_id": format!("lmueditor-{}", self.requests),
+            "request": { "subtype": "interrupt" },
+        });
+        if self.write(&request).is_err() {
+            self.running = None;
+            self.busy = false;
+            self.notice(texts::CHAT_INTERRUPTED, false);
+        }
+    }
+
+    /// Takes what Claude Code said since the last frame. Keeps the editor ticking while it
+    /// answers.
+    pub fn poll(&mut self, ctx: &eframe::egui::Context) {
+        if self.busy {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        let Some(r) = &self.running else { return };
+        let events: Vec<Event> = r.events.try_iter().collect();
+        let mut ended = false;
+        for e in events {
+            match e {
+                Event::Line(v) => ended |= self.handle(&v),
+                Event::Closed(stderr) => {
+                    self.running = None;
+                    if self.busy {
+                        self.busy = false;
+                        let why = stderr.lines().last().unwrap_or_default().to_owned();
+                        self.notice(&texts::chat_stopped(&why), true);
+                        // A session that cannot be resumed would fail again: start afresh.
+                        self.session = None;
+                    }
+                    ended = true;
+                    break;
+                }
+            }
+        }
+        if ended {
+            self.save();
+        }
+    }
+
+    /// One message of Claude Code. Returns true at the end of an answer.
+    fn handle(&mut self, v: &Value) -> bool {
+        let kind = v["type"].as_str().unwrap_or_default();
+        match kind {
+            "system" if v["subtype"] == "init" => {
+                if let Some(s) = v["session_id"].as_str() {
+                    self.session = Some(s.to_owned());
+                }
+                let server_failed = v["mcp_servers"].as_array().is_some_and(|servers| {
+                    servers
+                        .iter()
+                        .any(|s| s["name"] == SERVER && s["status"] == "failed")
+                });
+                if server_failed {
+                    self.notice(texts::CHAT_NO_EDITOR, true);
+                }
+            }
+            "stream_event" => {
+                let event = &v["event"];
+                // Text of Claude's own answer (not of a subagent), as it is written.
+                if !v["parent_tool_use_id"].is_null() {
+                    return false;
+                }
+                match event["type"].as_str() {
+                    Some("content_block_start") if event["content_block"]["type"] == "text" => {
+                        self.items.push(Item::Assistant {
+                            text: String::new(),
+                        });
+                    }
+                    Some("content_block_delta") if event["delta"]["type"] == "text_delta" => {
+                        let piece = event["delta"]["text"].as_str().unwrap_or_default();
+                        match self.items.last_mut() {
+                            Some(Item::Assistant { text }) => text.push_str(piece),
+                            _ => self.items.push(Item::Assistant {
+                                text: piece.to_owned(),
+                            }),
+                        }
+                        self.scroll = true;
+                    }
+                    _ => {}
+                }
+            }
+            "assistant" if v["parent_tool_use_id"].is_null() => {
+                for block in v["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] != "tool_use" {
+                        continue;
+                    }
+                    let name = block["name"].as_str().unwrap_or_default();
+                    let name = name
+                        .strip_prefix(&format!("mcp__{SERVER}__"))
+                        .unwrap_or(name);
+                    self.items.push(Item::Tool {
+                        id: block["id"].as_str().unwrap_or_default().to_owned(),
+                        name: name.to_owned(),
+                        detail: tool_detail(&block["input"]),
+                        done: false,
+                        error: false,
+                    });
+                    self.scroll = true;
+                }
+                // Empty texts left by a block that only held a tool call.
+                self.items
+                    .retain(|i| !matches!(i, Item::Assistant { text } if text.trim().is_empty()));
+            }
+            "user" => {
+                for block in v["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] != "tool_result" {
+                        continue;
+                    }
+                    let id = block["tool_use_id"].as_str().unwrap_or_default();
+                    let failed = block["is_error"].as_bool() == Some(true);
+                    for item in self.items.iter_mut().rev() {
+                        if let Item::Tool {
+                            id: tid,
+                            done,
+                            error,
+                            ..
+                        } = item
+                            && tid == id
+                        {
+                            *done = true;
+                            *error = failed;
+                            break;
+                        }
+                    }
+                }
+            }
+            "result" => {
+                self.busy = false;
+                if let Some(s) = v["session_id"].as_str() {
+                    self.session = Some(s.to_owned());
+                }
+                self.items
+                    .retain(|i| !matches!(i, Item::Assistant { text } if text.trim().is_empty()));
+                if v["terminal_reason"] == "aborted_streaming" {
+                    self.notice(texts::CHAT_INTERRUPTED, false);
+                } else if v["is_error"] == true {
+                    let why = v["result"]
+                        .as_str()
+                        .or_else(|| v["subtype"].as_str())
+                        .unwrap_or_default()
+                        .to_owned();
+                    if why.to_lowercase().contains("not logged in") {
+                        self.notice(texts::CHAT_NOT_LOGGED_IN, true);
+                        // Started before the sign-in: the next message starts it again.
+                        self.running = None;
+                        self.session = None;
+                    } else {
+                        self.notice(&texts::chat_error(&why), true);
+                    }
+                }
+                // Tools left without an answer (interrupted): not running any more.
+                for item in &mut self.items {
+                    if let Item::Tool { done, .. } = item {
+                        *done = true;
+                    }
+                }
+                self.scroll = true;
+                return true;
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lines(chat: &mut Chat, text: &str) -> bool {
+        let mut ended = false;
+        for l in text.lines().filter(|l| !l.trim().is_empty()) {
+            ended |= chat.handle(&serde_json::from_str(l).unwrap());
+        }
+        ended
+    }
+
+    #[test]
+    fn a_streamed_answer_with_a_tool_call() {
+        let mut chat = Chat {
+            busy: true,
+            ..Chat::default()
+        };
+        let ended = lines(
+            &mut chat,
+            r##"
+{"type":"system","subtype":"init","session_id":"s1","mcp_servers":[{"name":"lmueditor","status":"connected"}]}
+{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}
+{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"Je mets "}}}
+{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"le toit en rouge."}}}
+{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"Je mets le toit en rouge."},{"type":"tool_use","id":"t1","name":"mcp__lmueditor__fill_piece","input":{"piece":12,"color":"#d01010"}}]}}
+{"type":"user","parent_tool_use_id":null,"message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"{}"}]}}
+{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}
+{"type":"stream_event","parent_tool_use_id":null,"event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"C'est fait."}}}
+"##,
+        );
+        assert!(!ended && chat.busy);
+        assert_eq!(chat.session.as_deref(), Some("s1"));
+        assert_eq!(
+            chat.items,
+            [
+                Item::Assistant {
+                    text: "Je mets le toit en rouge.".into()
+                },
+                Item::Tool {
+                    id: "t1".into(),
+                    name: "fill_piece".into(),
+                    detail: "piece 12 · color #d01010".into(),
+                    done: true,
+                    error: false
+                },
+                Item::Assistant {
+                    text: "C'est fait.".into()
+                },
+            ]
+        );
+        assert!(lines(
+            &mut chat,
+            r##"{"type":"result","subtype":"success","is_error":false,"session_id":"s1","result":"C'est fait."}"##
+        ));
+        assert!(!chat.busy);
+        assert_eq!(chat.items.len(), 3);
+    }
+
+    #[test]
+    fn interruption_failure_and_unreachable_editor() {
+        let mut chat = Chat {
+            busy: true,
+            ..Chat::default()
+        };
+        lines(
+            &mut chat,
+            r##"
+{"type":"system","subtype":"init","session_id":"s2","mcp_servers":[{"name":"lmueditor","status":"failed"}]}
+{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"tool_use","id":"t9","name":"mcp__lmueditor__probe","input":{"x":10,"y":20}}]}}
+{"type":"result","subtype":"error_during_execution","is_error":true,"terminal_reason":"aborted_streaming","session_id":"s2"}
+"##,
+        );
+        assert_eq!(
+            chat.items,
+            [
+                Item::Notice {
+                    text: texts::CHAT_NO_EDITOR.into(),
+                    error: true
+                },
+                Item::Tool {
+                    id: "t9".into(),
+                    name: "probe".into(),
+                    detail: "x 10 · y 20".into(),
+                    done: true,
+                    error: false
+                },
+                Item::Notice {
+                    text: texts::CHAT_INTERRUPTED.into(),
+                    error: false
+                },
+            ]
+        );
+        chat.busy = true;
+        lines(
+            &mut chat,
+            r##"{"type":"result","subtype":"error_max_turns","is_error":true,"result":"limite atteinte"}"##,
+        );
+        assert_eq!(
+            chat.items.last(),
+            Some(&Item::Notice {
+                text: texts::chat_error("limite atteinte"),
+                error: true
+            })
+        );
+    }
+
+    #[test]
+    fn a_conversation_is_kept_with_its_livery() {
+        let dir = std::env::temp_dir().join(format!("lmueditor-chat-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut chat = Chat::default();
+        chat.open(Some(&dir));
+        assert!(chat.items.is_empty());
+        chat.items.push(Item::User {
+            text: "Bonjour".into(),
+        });
+        chat.session = Some("abc".into());
+        chat.close();
+        assert!(dir.join(TRANSCRIPT_FILE).is_file());
+
+        // Another livery, then back: the conversation and its session come back.
+        let mut other = Chat::default();
+        other.open(Some(&dir));
+        assert_eq!(other.items.len(), 1);
+        assert_eq!(other.session.as_deref(), Some("abc"));
+        other.open(None);
+        assert!(other.items.is_empty() && other.session.is_none());
+
+        // Cleared: nothing kept.
+        chat.open(Some(&dir));
+        chat.clear();
+        assert!(!dir.join(TRANSCRIPT_FILE).exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// With Claude Code installed and signed in (`cargo test -- --ignored claude_code`): the
+    /// panel's Claude Code reaches the editor's MCP server and calls one of its tools.
+    #[test]
+    #[ignore]
+    fn claude_code_calls_the_editor_tools() {
+        let shared = lmueditor_mcp::Shared::default();
+        let server = lmueditor_mcp::serve_http(shared, 0).unwrap();
+        let ctx = eframe::egui::Context::default();
+        let mut chat = Chat {
+            input: "Appelle l'outil get_project, puis dis en une phrase ce qu'il répond.".into(),
+            ..Chat::default()
+        };
+        chat.send(&ctx, server.addr.port());
+        let t0 = std::time::Instant::now();
+        while chat.busy && t0.elapsed().as_secs() < 120 {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            chat.poll(&ctx);
+        }
+        println!("{:#?}", chat.items);
+        assert!(!chat.busy, "no answer in time");
+        assert!(chat.session.is_some());
+        assert!(
+            chat.items
+                .iter()
+                .any(|i| matches!(i, Item::Tool { name, done: true, .. } if name == "get_project"))
+        );
+        assert!(matches!(chat.items.last(), Some(Item::Assistant { .. })));
+        chat.close();
+    }
+
+    #[test]
+    fn signing_in_and_commands_are_explained() {
+        let mut chat = Chat {
+            busy: true,
+            session: Some("s".into()),
+            ..Chat::default()
+        };
+        lines(
+            &mut chat,
+            r#"{"type":"result","subtype":"success","is_error":true,"result":"Not logged in · Please run /login"}"#,
+        );
+        assert_eq!(
+            chat.items.last(),
+            Some(&Item::Notice {
+                text: texts::CHAT_NOT_LOGGED_IN.into(),
+                error: true
+            })
+        );
+        assert!(chat.session.is_none());
+        chat.input = "/login".into();
+        chat.send(&eframe::egui::Context::default(), 1);
+        assert_eq!(
+            chat.items.last(),
+            Some(&Item::Notice {
+                text: texts::CHAT_NO_COMMANDS.into(),
+                error: false
+            })
+        );
+        assert!(!chat.busy);
+    }
+
+    #[test]
+    fn tool_details_are_short() {
+        assert_eq!(
+            tool_detail(&json!({"type": "text", "text": "87", "size": 120, "font": "x"})),
+            "type text · text 87 · size 120"
+        );
+        assert_eq!(tool_detail(&json!(null)), "");
+    }
+}

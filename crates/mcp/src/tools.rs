@@ -36,9 +36,11 @@ numbered like the livery skill; the mirror of (x, y) is (x, axis2 - y). When the
 at my pin' or points at something, call list_pins / get_selection / get_view first, then probe or \
 render_region for details. A livery is built from layers (list_livery_layers): fill_piece paints \
 a piece, add_layer adds an image (logo) or a text, update_layer / remove_layer change them; fit_layer gives a \
-logo the largest size its piece allows; mirror: true \
+logo the largest size its piece allows; split_base turns an existing livery image (the base \
+image) into such layers, to rework a livery made elsewhere; mirror: true \
 copies a layer on the other side of the car (left door -> right door) and keeps it in step. The \
-template's stickers stay on top, as in the game. Check the result with render_region, then \
+template's stickers stay on top, as in the game; set_template_layers hides one the livery should \
+not have (find it with list_layers or probe). Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
 // ---------------------------------------------------------------- arguments
@@ -195,6 +197,14 @@ pub struct UpdateLayerArgs {
     pub id: u32,
     #[serde(flatten)]
     pub fields: LayerArgs,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SetTemplateLayersArgs {
+    /// Indexes of template layers (list_layers). A group shows or hides every layer in it.
+    pub layers: Vec<usize>,
+    /// true to show them, false to hide them.
+    pub visible: bool,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -681,6 +691,17 @@ impl LmuTools {
         self.command("fit_layer", forward).await
     }
 
+    #[tool(
+        description = "Shows or hides layers of the template (indexes from list_layers; a group counts for every layer in it), as the user does with the eyes of the Layers tab: a template sticker (an arrow, a logo, a number) that the livery should not have is hidden this way, since livery layers always go under the template's stickers. The choice is kept with the livery and goes into its export. Ctrl+Z does not undo it: the user ticks the layer again in the Layers tab. Returns the layers changed."
+    )]
+    async fn set_template_layers(
+        &self,
+        Parameters(args): Parameters<SetTemplateLayersArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("set_template_layers", forward).await
+    }
+
     #[tool(description = "Removes a livery layer (the user can undo it).")]
     async fn remove_layer(
         &self,
@@ -699,6 +720,13 @@ impl LmuTools {
     ) -> Result<CallToolResult, McpError> {
         let forward = serde_json::to_value(&args).unwrap_or_default();
         self.command("fill_piece", forward).await
+    }
+
+    #[tool(
+        description = "Cuts the livery's base image (an existing customskin.tga, e.g. imported from the game) into editable layers: the main colour of the car becomes a fill of every piece, each piece of another colour a fill of its own, and every logo, number, lettering or stripe an image layer cut out of the livery at its exact place and size (files in sources/elements). The livery's region map gives the layers their materials. The base image is then removed: the layers alone give the same texture. Returns the number of fills and elements, the share of the livery given back exactly (fidelity) and the new layers' ids and names. Takes a few seconds."
+    )]
+    async fn split_base(&self) -> Result<CallToolResult, McpError> {
+        self.command("split_base", json!({})).await
     }
 
     #[tool(
