@@ -51,6 +51,30 @@ pub const AXIS_MATCHES: &str = "axe conforme au profil";
 pub const NOT_IN_PROFILE: &str = "Pas encore décrite dans le profil";
 pub const FIELD_ROLE: &str = "Rôle";
 
+// --- Pins
+pub const TAB_PINS: &str = "Épingles";
+pub const OVERLAY_PINS: &str = "Épingles";
+pub const PINS: &str = "Épingles";
+pub const PINS_HELP: &str = "Clic droit sur la texture pour poser une épingle ; glisser sa tête pour la déplacer ; Suppr pour l'effacer.";
+pub const NO_PINS: &str = "Aucune épingle sur ce template.";
+pub const PIN_COMMENT_HINT: &str = "Commentaire (« logo ici », « ça déborde »…)";
+pub const PIN_KEYS: &str = "Entrée : valider · Échap : annuler";
+pub const DELETE: &str = "Supprimer";
+pub const SHOW: &str = "Voir";
+pub const OK: &str = "OK";
+
+pub fn pin_title(id: &str) -> String {
+    format!("Épingle {id}")
+}
+
+pub fn pins_file(path: &str) -> String {
+    format!("Enregistrées dans {path}")
+}
+
+pub fn pins_error(e: &str) -> String {
+    format!("Épingles illisibles : {e}")
+}
+
 pub fn mirror_declared(m: u16) -> String {
     format!("{m}  (déclarée dans le profil)")
 }

@@ -2,6 +2,7 @@
 
 mod info_panel;
 mod layers_panel;
+mod pins_panel;
 mod settings_window;
 mod templates_panel;
 mod texts;
@@ -19,6 +20,7 @@ use lmueditor_core::compose::{Composite, default_visibility};
 use lmueditor_core::game::TemplateEntry;
 use lmueditor_core::overlays::{self, Overlay};
 use lmueditor_core::pieces::{Mirror, Pieces};
+use lmueditor_core::pins::Pins;
 use lmueditor_core::profile::{self, LoadedProfile};
 use lmueditor_core::{Project, PsdError, Settings};
 use settings_window::SettingsChange;
@@ -64,6 +66,7 @@ struct Opened {
     pieces: Result<Pieces, String>,
     /// Car profile (`None`: none for this template), or why it could not be read.
     profile: Result<Option<LoadedProfile>, String>,
+    pins: Result<Pins, String>,
     secs: f32,
 }
 
@@ -74,6 +77,7 @@ enum SideTab {
     #[default]
     Templates,
     Layers,
+    Pins,
 }
 
 #[derive(Default)]
@@ -89,6 +93,10 @@ struct EditorApp {
     profile: Option<LoadedProfile>,
     profile_error: Option<String>,
     selected: Option<u16>,
+    pins: Option<Pins>,
+    selected_pin: Option<String>,
+    editing_pin: Option<pins_panel::Editing>,
+    hovered_pin: Option<String>,
     viewer: viewer::Viewer,
     /// Template being opened in the background.
     loading: Option<Receiver<OpenResult>>,
@@ -154,11 +162,13 @@ impl EditorApp {
                 let composite = Composite::new(&project.cache, size, visible)?;
                 let pieces = Pieces::load(&project.cache, size).map_err(|e| e.to_string());
                 let profile = profile::find(&path, &profile::user_dir()).map_err(|e| e.to_string());
+                let pins = Pins::load(&path).map_err(|e| e.to_string());
                 Ok(Opened {
                     project,
                     composite,
                     pieces,
                     profile,
+                    pins,
                     secs: t0.elapsed().as_secs_f32(),
                 })
             });
@@ -203,6 +213,15 @@ impl EditorApp {
                 self.viewer.shown = Default::default();
                 self.pieces = pieces;
                 self.pieces_error = error;
+                self.selected_pin = None;
+                self.editing_pin = None;
+                match o.pins {
+                    Ok(p) => self.pins = Some(p),
+                    Err(e) => {
+                        self.pins = None;
+                        self.error = Some(texts::pins_error(&e));
+                    }
+                }
                 match o.profile {
                     Ok(p) => {
                         self.profile = p;
@@ -250,6 +269,101 @@ impl EditorApp {
             }
             Ok(None) => {}
             Err(e) => self.error = Some(e.to_string()),
+        }
+    }
+
+    fn save_pins(&mut self) {
+        if let Some(p) = &self.pins
+            && let Err(e) = p.save()
+        {
+            tracing::warn!(error = %e, "pins not saved");
+            self.error = Some(texts::pins_error(&e.to_string()));
+        }
+    }
+
+    fn delete_pin(&mut self, id: &str) {
+        if let Some(p) = &mut self.pins {
+            p.remove(id);
+        }
+        if self.selected_pin.as_deref() == Some(id) {
+            self.selected_pin = None;
+        }
+        if self.editing_pin.as_ref().is_some_and(|e| e.id == id) {
+            self.editing_pin = None;
+        }
+        self.save_pins();
+    }
+
+    fn piece_at(&self, x: u32, y: u32) -> Option<u16> {
+        self.pieces.as_ref().and_then(|p| p.piece_at(x, y))
+    }
+
+    fn handle_pin_events(&mut self, events: Vec<viewer::PinEvent>) {
+        for event in events {
+            match event {
+                viewer::PinEvent::Add(x, y) => {
+                    let piece = self.piece_at(x, y);
+                    if let Some(p) = &mut self.pins {
+                        let id = p.add(x, y, piece, "");
+                        tracing::debug!(%id, x, y, ?piece, "pin added");
+                        self.selected_pin = Some(id.clone());
+                        self.editing_pin = Some(pins_panel::Editing::new(id, String::new(), true));
+                        self.save_pins();
+                    }
+                }
+                viewer::PinEvent::Clicked(id) => {
+                    let text = self
+                        .pins
+                        .as_ref()
+                        .and_then(|p| p.get(&id))
+                        .map(|p| p.comment.clone())
+                        .unwrap_or_default();
+                    self.selected_pin = Some(id.clone());
+                    self.editing_pin = Some(pins_panel::Editing::new(id, text, false));
+                }
+                viewer::PinEvent::Moved(id, x, y) => {
+                    let piece = self.piece_at(x, y);
+                    if let Some(p) = &mut self.pins {
+                        p.move_to(&id, x, y, piece);
+                    }
+                    self.selected_pin = Some(id);
+                }
+                viewer::PinEvent::Dropped(id) => {
+                    tracing::debug!(%id, "pin moved");
+                    self.save_pins();
+                }
+            }
+        }
+    }
+
+    /// Comment popup of the pin being edited.
+    fn pin_popup(&mut self, ctx: &egui::Context) {
+        let Some(editing) = &mut self.editing_pin else {
+            return;
+        };
+        let Some(pin) = self.pins.as_ref().and_then(|p| p.get(&editing.id)).cloned() else {
+            self.editing_pin = None;
+            return;
+        };
+        let at = self.viewer.screen_pos(pin.x, pin.y) - Vec2::new(0.0, 16.0);
+        let prof = self.profile.as_ref().map(|lp| &lp.profile);
+        match pins_panel::popup(ctx, at, editing, pin.piece, prof) {
+            pins_panel::PopupResult::Open => {}
+            pins_panel::PopupResult::Commit(text) => {
+                if let Some(p) = self.pins.as_mut().and_then(|p| p.get_mut(&pin.id)) {
+                    p.comment = text.trim().to_owned();
+                }
+                self.editing_pin = None;
+                self.save_pins();
+            }
+            pins_panel::PopupResult::Cancel => {
+                let remove = editing.new && pin.comment.is_empty();
+                self.editing_pin = None;
+                if remove {
+                    self.delete_pin(&pin.id);
+                }
+            }
+            pins_panel::PopupResult::Delete => self.delete_pin(&pin.id),
         }
     }
 
@@ -398,7 +512,7 @@ impl EditorApp {
         let mut to_open = None;
         theme::card().inner_margin(Margin::same(3)).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.columns(2, |cols| {
+            ui.columns(3, |cols| {
                 tab(
                     &mut cols[0],
                     &mut self.tab,
@@ -413,6 +527,13 @@ impl EditorApp {
                     texts::TAB_LAYERS,
                     self.project.is_some(),
                 );
+                tab(
+                    &mut cols[2],
+                    &mut self.tab,
+                    SideTab::Pins,
+                    texts::TAB_PINS,
+                    self.pins.is_some(),
+                );
             });
         });
         ui.add_space(8.0);
@@ -423,6 +544,21 @@ impl EditorApp {
                 {
                     let ctx = ui.ctx().clone();
                     self.set_visibility(&ctx, v);
+                }
+            }
+            (SideTab::Pins, Some(_), _) if self.pins.is_some() => {
+                let prof = self.profile.as_ref().map(|lp| &lp.profile);
+                let pins = self.pins.as_mut().unwrap();
+                match pins_panel::list(ui, pins, self.selected_pin.as_deref(), prof) {
+                    pins_panel::PinAction::None => {}
+                    pins_panel::PinAction::Edited => self.save_pins(),
+                    pins_panel::PinAction::Delete(id) => self.delete_pin(&id),
+                    pins_panel::PinAction::Show(id) => {
+                        if let Some(p) = self.pins.as_ref().and_then(|ps| ps.get(&id)) {
+                            self.viewer.frame_point(p.x, p.y);
+                        }
+                        self.selected_pin = Some(id);
+                    }
                 }
             }
             _ => {
@@ -455,6 +591,10 @@ fn tab(ui: &mut egui::Ui, current: &mut SideTab, value: SideTab, label: &str, en
 }
 
 impl eframe::App for EditorApp {
+    fn on_exit(&mut self) {
+        self.save_pins();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.frames.record(frame.info().cpu_usage);
@@ -546,6 +686,7 @@ impl eframe::App for EditorApp {
         }
 
         let mut clicked = None;
+        let mut pin_events = Vec::new();
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme::BG))
             .show(ui, |ui| {
@@ -554,20 +695,50 @@ impl eframe::App for EditorApp {
                 } else if self.viewer.is_empty() {
                     empty_state(ui, false);
                 } else {
-                    let info = self.viewer.ui(ui);
+                    let marks: Vec<viewer::PinMark> = self
+                        .pins
+                        .as_ref()
+                        .map(|p| {
+                            p.pins
+                                .iter()
+                                .map(|pin| viewer::PinMark {
+                                    id: pin.id.clone(),
+                                    x: pin.x,
+                                    y: pin.y,
+                                    selected: self.selected_pin.as_deref() == Some(pin.id.as_str()),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let info = self.viewer.ui(ui, &marks);
                     self.pixel_zoom = info.pixel_zoom;
                     clicked = info.clicked;
+                    self.hovered_pin = info.hovered_pin;
+                    pin_events = info.pin_events;
                 }
             });
         if let Some((x, y)) = clicked {
             let id = self.pieces.as_ref().and_then(|p| p.piece_at(x, y));
             tracing::debug!(x, y, piece = ?id, "click");
             self.select(&ctx, id);
+            self.selected_pin = None;
+        }
+        self.handle_pin_events(pin_events);
+        self.pin_popup(&ctx);
+        // Delete removes the selected pin (not while typing).
+        if self.editing_pin.is_none()
+            && !ctx.egui_wants_keyboard_input()
+            && let Some(id) = self.selected_pin.clone()
+            && ctx.input(|i| i.key_pressed(egui::Key::Delete))
+        {
+            self.delete_pin(&id);
         }
         self.build_overlays(&ctx);
 
         // Piece under the cursor: number, name and traps next to the pointer.
         if let (Some((x, y)), Some(p)) = (self.viewer.hover, &self.pieces)
+            && self.hovered_pin.is_none()
+            && self.editing_pin.is_none()
             && let Some(id) = p.piece_at(x, y)
             && !ctx.input(|i| i.pointer.any_down())
             && let Some(at) = ctx.pointer_hover_pos()

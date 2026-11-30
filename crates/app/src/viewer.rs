@@ -1,4 +1,4 @@
-﻿//! Texture viewer: the composite drawn as 512 px GPU tiles, with the mip level picked from the
+//! Texture viewer: the composite drawn as 512 px GPU tiles, with the mip level picked from the
 //! zoom, plus overlays (wireframe, materials, piece outlines, axis) and the highlight of the
 //! selected piece and its mirror.
 //! Wheel = zoom around the cursor, drag = move, click = select a piece, double-click or F = fit,
@@ -76,13 +76,50 @@ struct Highlight {
 }
 
 /// Which overlays are on.
-#[derive(Default, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Shown {
     pub wire: bool,
     pub materials: bool,
     pub pieces: bool,
     pub axis: bool,
+    pub pins: bool,
 }
+
+impl Default for Shown {
+    fn default() -> Self {
+        Shown {
+            wire: false,
+            materials: false,
+            pieces: false,
+            axis: false,
+            pins: true,
+        }
+    }
+}
+
+/// A pin to draw: its tip is on texel (x, y).
+pub struct PinMark {
+    pub id: String,
+    pub x: u32,
+    pub y: u32,
+    pub selected: bool,
+}
+
+/// What the user did with pins this frame.
+pub enum PinEvent {
+    /// Right-click on the texture: new pin there.
+    Add(u32, u32),
+    /// Click on a pin.
+    Clicked(String),
+    /// Pin being dragged: its tip is now on this texel.
+    Moved(String, u32, u32),
+    /// Drag finished.
+    Dropped(String),
+}
+
+/// Pin head: a disc this far above the tip.
+const PIN_STEM: f32 = 16.0;
+const PIN_HEAD: f32 = 8.0;
 
 impl Shown {
     pub fn get(&self, o: Overlay) -> bool {
@@ -116,6 +153,10 @@ pub struct Viewer {
     fitted_to: Option<Vec2>,
     /// Box to frame on the next frame.
     frame_request: Option<[u32; 4]>,
+    /// Pin being dragged, and where the pointer grabbed it relative to its tip.
+    dragging_pin: Option<(String, Vec2)>,
+    /// Screen rectangle of the view in the last frame (to place popups over pins).
+    last_rect: Option<Rect>,
 }
 
 /// What happened in the view this frame.
@@ -124,6 +165,9 @@ pub struct ViewInfo {
     pub pixel_zoom: f32,
     /// Texel clicked (a click, not the end of a drag).
     pub clicked: Option<(u32, u32)>,
+    pub pin_events: Vec<PinEvent>,
+    /// Pin under the pointer.
+    pub hovered_pin: Option<String>,
 }
 
 impl Viewer {
@@ -192,6 +236,20 @@ impl Viewer {
         self.center = Vec2::new(s / 2.0, s / 2.0 - TOOLBAR_ROOM / 2.0 / self.zoom);
     }
 
+    /// Screen position of a texel's centre in the last frame.
+    pub fn screen_pos(&self, x: u32, y: u32) -> Pos2 {
+        self.to_screen(
+            self.last_rect.unwrap_or(Rect::ZERO),
+            Vec2::new(x as f32 + 0.5, y as f32 + 0.5),
+        )
+    }
+
+    /// Frames a point with some room around it.
+    pub fn frame_point(&mut self, x: u32, y: u32) {
+        let r = 160;
+        self.frame([x.saturating_sub(r), y.saturating_sub(r), x + r, y + r]);
+    }
+
     fn to_screen(&self, rect: Rect, tex: Vec2) -> Pos2 {
         rect.center() + (tex - self.center) * self.zoom
     }
@@ -235,14 +293,17 @@ impl Viewer {
         }
     }
 
-    pub fn ui(&mut self, ui: &mut egui::Ui) -> ViewInfo {
+    pub fn ui(&mut self, ui: &mut egui::Ui, pins: &[PinMark]) -> ViewInfo {
         let (rect, resp) = ui.allocate_exact_size(ui.available_size(), Sense::click_and_drag());
+        self.last_rect = Some(rect);
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, 0.0, theme::BG);
         let ppp = ui.ctx().pixels_per_point();
         let mut info = ViewInfo {
             pixel_zoom: 0.0,
             clicked: None,
+            pin_events: Vec::new(),
+            hovered_pin: None,
         };
         if self.base.is_none() {
             return info;
@@ -300,17 +361,65 @@ impl Viewer {
                 if i.key_pressed(egui::Key::A) && self.axis_y.is_some() {
                     self.shown.axis ^= true;
                 }
+                if i.key_pressed(egui::Key::E) {
+                    self.shown.pins ^= true;
+                }
             });
         }
-        if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
+
+        // Pins: the topmost head under the pointer can be clicked or dragged.
+        let pointer = ui.input(|i| i.pointer.interact_pos().or(i.pointer.hover_pos()));
+        let head_of = |p: &PinMark| {
+            self.to_screen(rect, Vec2::new(p.x as f32 + 0.5, p.y as f32 + 0.5))
+                - Vec2::new(0.0, PIN_STEM)
+        };
+        let pin_under = if self.shown.pins {
+            pointer.and_then(|ptr| {
+                pins.iter()
+                    .rev()
+                    .find(|p| head_of(p).distance(ptr) <= PIN_HEAD + 3.0)
+                    .map(|p| p.id.clone())
+            })
+        } else {
+            None
+        };
+        if resp.drag_started()
+            && let (Some(id), Some(ptr)) = (&pin_under, pointer)
+            && let Some(p) = pins.iter().find(|p| &p.id == id)
+        {
+            let tip = self.to_screen(rect, Vec2::new(p.x as f32 + 0.5, p.y as f32 + 0.5));
+            self.dragging_pin = Some((id.clone(), ptr - tip));
+        }
+        let dragging_pin = self.dragging_pin.is_some();
+        if let Some((id, grab)) = self.dragging_pin.clone() {
+            if let Some(ptr) = pointer {
+                let t = self.to_texture(rect, ptr - grab);
+                let s = self.size as f32 - 1.0;
+                info.pin_events.push(PinEvent::Moved(
+                    id.clone(),
+                    t.x.clamp(0.0, s) as u32,
+                    t.y.clamp(0.0, s) as u32,
+                ));
+            }
+            if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                info.pin_events.push(PinEvent::Dropped(id));
+                self.dragging_pin = None;
+            }
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if resp.dragged() && resp.drag_delta() != Vec2::ZERO {
             self.center -= resp.drag_delta() / self.zoom;
             self.fitted_to = None;
         }
+        info.hovered_pin = pin_under.clone();
         if resp.double_clicked() {
             self.fit(rect);
         }
-        if resp.dragged() {
+        if dragging_pin {
+            // cursor set above
+        } else if resp.dragged() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        } else if pin_under.is_some() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
         } else if resp.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
         }
@@ -323,7 +432,16 @@ impl Viewer {
         };
         self.hover = resp.hover_pos().and_then(to_tex);
         if resp.clicked() && !resp.double_clicked() {
-            info.clicked = resp.interact_pointer_pos().and_then(to_tex);
+            match &pin_under {
+                Some(id) => info.pin_events.push(PinEvent::Clicked(id.clone())),
+                None => info.clicked = resp.interact_pointer_pos().and_then(to_tex),
+            }
+        }
+        if resp.secondary_clicked()
+            && let Some((x, y)) = resp.interact_pointer_pos().and_then(to_tex)
+        {
+            info.pin_events.push(PinEvent::Add(x, y));
+            self.shown.pins = true;
         }
 
         // Mip level: about one texel per physical pixel.
@@ -433,6 +551,33 @@ impl Viewer {
             );
         }
 
+        if self.shown.pins {
+            for p in pins {
+                let tip = self.to_screen(rect, Vec2::new(p.x as f32 + 0.5, p.y as f32 + 0.5));
+                if !rect.expand(40.0).contains(tip) {
+                    continue;
+                }
+                let head = tip - Vec2::new(0.0, PIN_STEM);
+                let hot = p.selected || pin_under.as_deref() == Some(p.id.as_str());
+                let r = if hot { PIN_HEAD + 1.5 } else { PIN_HEAD };
+                painter.line_segment([head, tip], Stroke::new(2.0, theme::BG));
+                painter.line_segment([head, tip], Stroke::new(1.2, theme::TEXT));
+                painter.circle_filled(tip, 2.0, theme::TEXT);
+                painter.circle(head, r, theme::ACCENT, Stroke::new(2.0, theme::BG));
+                if p.selected {
+                    painter.circle_stroke(head, r + 3.0, Stroke::new(1.5, theme::TEXT));
+                }
+                let galley =
+                    painter.layout_no_wrap(p.id.clone(), theme::semibold(11.5), theme::TEXT);
+                let pill = Rect::from_min_size(
+                    head + Vec2::new(r + 5.0, -galley.size().y / 2.0 - 2.0),
+                    galley.size() + Vec2::new(8.0, 4.0),
+                );
+                painter.rect_filled(pill, 4.0, theme::PANEL.gamma_multiply(0.9));
+                painter.galley(pill.min + Vec2::new(4.0, 2.0), galley, theme::TEXT);
+            }
+        }
+
         self.toolbar(ui, rect);
         info
     }
@@ -500,6 +645,7 @@ impl Viewer {
                             pieces,
                         );
                         chip(ui, &mut self.shown.axis, texts::OVERLAY_AXIS, "A", axis);
+                        chip(ui, &mut self.shown.pins, texts::OVERLAY_PINS, "E", true);
                     });
                 });
         });
