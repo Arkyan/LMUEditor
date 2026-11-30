@@ -1,0 +1,2130 @@
+{
+ "psd": "Template_GT3_CorvetteZ06LMGT3_2025.psd",
+ "size": 4096,
+ "layer_count": 102,
+ "piece_count": 129,
+ "axis2": 5243,
+ "axis_score": 0.9167,
+ "layers": [
+  {
+   "index": 0,
+   "name": "Base",
+   "bbox": [
+    0,
+    0,
+    4096,
+    4096
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": null,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "b0369eec5c75561f72cc4671817d1578fe2406ec9c55bb8a1c91cca8ba1220e3"
+  },
+  {
+   "index": 1,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 2,
+   "name": "Shape 60",
+   "bbox": [
+    2139,
+    6,
+    4091,
+    2878
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 3,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "30f72f2d01f29515583273f51e11062ffe068b2fe00922577983acd39ce0534a"
+  },
+  {
+   "index": 3,
+   "name": "Carbon",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 4,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 5,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 6,
+   "name": "2025_GT3_Numplate 4",
+   "bbox": [
+    208,
+    9,
+    2142,
+    3536
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 9,
+   "mask": [
+    639,
+    18,
+    3293,
+    773,
+    0,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "4142f032d4fef16bddf11d2527f4c78c48a1e3743a76d1cc0d4a092b391e0fb0"
+  },
+  {
+   "index": 7,
+   "name": "2025_GT3_Numplate",
+   "bbox": [
+    1374,
+    805,
+    3205,
+    3918
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 9,
+   "mask": [
+    988,
+    1334,
+    3940,
+    2889,
+    0,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "b1e7e8e5a5ea31b0c137023c2187277d14d633f9c3a28b507603f83cf7609501"
+  },
+  {
+   "index": 8,
+   "name": "2025_GT3_Numplate 1",
+   "bbox": [
+    1150,
+    484,
+    3315,
+    2245
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 9,
+   "mask": [
+    748,
+    1402,
+    2246,
+    3285,
+    0,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "dd8653771f859f27ae37420a1921251dfd1ea9ab7071dde256258a31bfa3e116"
+  },
+  {
+   "index": 9,
+   "name": "WEC",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": 15,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 10,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 11,
+   "name": "2025_GT3_Numplate 2",
+   "bbox": [
+    1033,
+    805,
+    3203,
+    4080
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": true,
+   "section": 0,
+   "group": 14,
+   "mask": [
+    988,
+    1191,
+    3975,
+    2889,
+    0,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "a64c396a61e7219eb42016c3bca7f4399a7ecb72f009659877328e245e991e54"
+  },
+  {
+   "index": 12,
+   "name": "2025_GT3_Numplate 3",
+   "bbox": [
+    1279,
+    484,
+    3316,
+    2245
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": true,
+   "section": 0,
+   "group": 14,
+   "mask": [
+    748,
+    1277,
+    2389,
+    3285,
+    0,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "1a70809df41854f42719f12633bfab6b5556611ce0528471d46586caebc536c8"
+  },
+  {
+   "index": 13,
+   "name": "2025_GT3_Numplate",
+   "bbox": [
+    156,
+    9,
+    1801,
+    3270
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": true,
+   "section": 0,
+   "group": 14,
+   "mask": [
+    639,
+    18,
+    3293,
+    773,
+    0,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "bcbe2465b69b67e2e94771aef7fa91025fbc0beb66ccbaf1995b2556b8547f8f"
+  },
+  {
+   "index": 14,
+   "name": "LM",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 2,
+   "group": 15,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 15,
+   "name": "Number Plates (Don't Move)",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 16,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 17,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 18,
+   "name": "Arrow 9 1",
+   "bbox": [
+    2201,
+    2710,
+    2215,
+    2739
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "8a4e5a5d25d0434e73de351b7fa7303f70d304bf0e04c58416979e15e67466a1"
+  },
+  {
+   "index": 19,
+   "name": "Arrow 9 1 copy 10",
+   "bbox": [
+    2042,
+    2860,
+    2072,
+    2875
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "7a51e64153ccde48f118de5e4aff269f0af0737f754cf74f5678ca192e6f59ca"
+  },
+  {
+   "index": 20,
+   "name": "Arrow 9 1 copy 11",
+   "bbox": [
+    2323,
+    2870,
+    2352,
+    2885
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "88e96cee2ffafbc6593f0ca1d9d3323b11f0a5cb2247ecec22e17ef256f2a4b4"
+  },
+  {
+   "index": 21,
+   "name": "Arrow 9 1 copy",
+   "bbox": [
+    2310,
+    2724,
+    2328,
+    2752
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "657fbae6fc53302a550417e71c60d416b888f25cf768c33243839bc939228760"
+  },
+  {
+   "index": 22,
+   "name": "Arrow 9 1 copy 2",
+   "bbox": [
+    2329,
+    2792,
+    2359,
+    2806
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "923ab59a2ee4956ab76e3817178cde9056e6d14592c94a09f296c1bb07416493"
+  },
+  {
+   "index": 23,
+   "name": "Arrow 9 1 copy 3",
+   "bbox": [
+    2318,
+    2942,
+    2348,
+    2958
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "1b6e2eaef5ff7146daf08c31db496e796127e2c736ba0e1eb7102108820338db"
+  },
+  {
+   "index": 24,
+   "name": "Arrow 9 1 copy 4",
+   "bbox": [
+    2278,
+    2997,
+    2300,
+    3023
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "59202d32c8a793b2892be1567771a17d8056c75883454dad58d7d1a98226b9a5"
+  },
+  {
+   "index": 25,
+   "name": "Arrow 9 1 copy 5",
+   "bbox": [
+    2194,
+    2998,
+    2209,
+    3028
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "1b2fced0a93c229c0ae1f0b01ba9b960a22679fbd8160623c8a0c38147a3712c"
+  },
+  {
+   "index": 26,
+   "name": "Arrow 9 1 copy 6",
+   "bbox": [
+    2068,
+    2982,
+    2091,
+    3007
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "84af8bc88e43ac6b7ffe4d60e30caa5156aeeec3814dcfd39b365228aedbd660"
+  },
+  {
+   "index": 27,
+   "name": "Arrow 9 1 copy 7",
+   "bbox": [
+    2043,
+    2958,
+    2072,
+    2974
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "9ad5635a233195a9f21ebef401c1f24350df4431bfdd5d9a69bb8d644a53b55f"
+  },
+  {
+   "index": 28,
+   "name": "Arrow 9 1 copy 8",
+   "bbox": [
+    2042,
+    2810,
+    2072,
+    2825
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "404107374492623184c5e5e648f06c396a1d28e60cdc3bc62f60ae906cfc123d"
+  },
+  {
+   "index": 29,
+   "name": "Arrow 9 1 copy 9",
+   "bbox": [
+    2068,
+    2722,
+    2094,
+    2742
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 37,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "b1f65241583cecf1de71a9faffebfc6ecd5a6f24cb26bd78379c8233fd9c36c6"
+  },
+  {
+   "index": 30,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 31,
+   "name": "Layer 840",
+   "bbox": [
+    2031,
+    2786,
+    2362,
+    3017
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": 36,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "710692eaba4b2c3a8df5b8c7867f9eb26a79c0a9bb9116732215bfa66a12d997"
+  },
+  {
+   "index": 32,
+   "name": "Arrow 9 1",
+   "bbox": [
+    2315,
+    2867,
+    2353,
+    2888
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": 36,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "de267553bfc1c7763ceb8d8bd4891c17869db5cc7c5103269a5a24b7e862ddbd"
+  },
+  {
+   "index": 33,
+   "name": "Arrow 9 1 copy",
+   "bbox": [
+    2068,
+    2975,
+    2098,
+    3008
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": 36,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "24ef9e3d93c13ca97ae48686fab796f082378275f6d265821aa189bdb7ec1f51"
+  },
+  {
+   "index": 34,
+   "name": "Arrow 9 1 copy 2",
+   "bbox": [
+    2040,
+    2856,
+    2079,
+    2878
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": 36,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "12d1abe4526b90cc8075ff1816cedd500c17fdcf8c206acf88f456e5c0c5c442"
+  },
+  {
+   "index": 35,
+   "name": "Ellipse 1",
+   "bbox": [
+    2318,
+    2291,
+    2372,
+    2345
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 36,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "4ed6b079b3bec63efadcc7e6e1258ce65b648e27a91a81d7701fd10669678ab8"
+  },
+  {
+   "index": 36,
+   "name": "Group 1",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": 37,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 37,
+   "name": "Roof Arrows",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": 66,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 38,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 39,
+   "name": "Ellipse 1",
+   "bbox": [
+    1791,
+    2954,
+    1847,
+    3010
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 41,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "d569a76f57a8ca9f63fd3aa808ac6c1c1d35add76e9e935036b8759b71c14206"
+  },
+  {
+   "index": 40,
+   "name": "Rectangle 568",
+   "bbox": [
+    1849,
+    2968,
+    1872,
+    2995
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 41,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "eecc1afc00407f589a652d52a31f94a8a7daf406659403a8220dc9e2b3e1e9bd"
+  },
+  {
+   "index": 41,
+   "name": "Left Point Circle",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": 66,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 42,
+   "name": "Layer 538",
+   "bbox": [
+    1040,
+    401,
+    1109,
+    467
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 66,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "b1b2ef2814fc7d4ffe00ba1745f4939fe404feba195fae8afaaf808913fe93a4"
+  },
+  {
+   "index": 43,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 44,
+   "name": "blue emegerby arrow copy 1",
+   "bbox": [
+    760,
+    2213,
+    838,
+    2265
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "7378a60e16c10f2978356eac42bdcec6114906f8cb08864474ede33d308d75b3"
+  },
+  {
+   "index": 45,
+   "name": "E copy 1",
+   "bbox": [
+    760,
+    2102,
+    862,
+    2206
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "24a24d5a5fcbaed2225e5170725962067a2b8b4dd5a29944b871f15b323b3fbe"
+  },
+  {
+   "index": 46,
+   "name": "arrow copy 1",
+   "bbox": [
+    851,
+    2093,
+    898,
+    2121
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "9e7d7ed51334db15449a35b08c178982740fae8a63336a3a2ad33a07682846e7"
+  },
+  {
+   "index": 47,
+   "name": "arrow",
+   "bbox": [
+    428,
+    523,
+    459,
+    607
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "e845adca21bb0bbdb6550ff7f4ae2ffc7861647888e3e4d7ffaa704a18322da7"
+  },
+  {
+   "index": 48,
+   "name": "blue emegerby arrow",
+   "bbox": [
+    763,
+    2988,
+    840,
+    3041
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "ca092fc1cc7b32e1534d6887e5ed409d46380720dcf0842eb0bc314b3edb640c"
+  },
+  {
+   "index": 49,
+   "name": "E",
+   "bbox": [
+    762,
+    3050,
+    862,
+    3153
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "9cd63714145529e0fd10ceada890b69455ed02a439838c36ad71230b9e5822d1"
+  },
+  {
+   "index": 50,
+   "name": "arrow",
+   "bbox": [
+    851,
+    3126,
+    899,
+    3154
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "e1899090928f8f5a9d53b3c98c7bb5c62f9f88f46d9485db8f67f9cc5099c7e6"
+  },
+  {
+   "index": 51,
+   "name": "arrow copy",
+   "bbox": [
+    3749,
+    996,
+    3780,
+    1032
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "18f55eebdc3985126f63faa6c1f325bd6ebcc6c6293e1e31851fc21d1e67b799"
+  },
+  {
+   "index": 52,
+   "name": "arrow copy 2",
+   "bbox": [
+    2199,
+    1307,
+    2218,
+    1345
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "e84845783b7127e9bdbc8ac3e181e5c615a1f1ca2658457e7dc102197c664055"
+  },
+  {
+   "index": 53,
+   "name": "Ellipse 529",
+   "bbox": [
+    2184,
+    1274,
+    2220,
+    1310
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "b1eefb0d5622c6fec6615f927d359878350bcc57e35fdb31435528bbf8b7cfed"
+  },
+  {
+   "index": 54,
+   "name": "OPEN",
+   "bbox": [
+    2205,
+    1345,
+    2238,
+    1418
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "ab74179fd5fd259b6c7e459a0efb126707e9aac2765e2ac9decd90304ee11fe6"
+  },
+  {
+   "index": 55,
+   "name": "arrow copy 3",
+   "bbox": [
+    2197,
+    3887,
+    2217,
+    3925
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "eb0c18fe0c0ecbdf8dc1782e1d719d6a5a8126b182d227cb007366b490af3634"
+  },
+  {
+   "index": 56,
+   "name": "Ellipse 529 copy",
+   "bbox": [
+    2183,
+    3921,
+    2219,
+    3957
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "4863fccc25d683a2043758712af879e56b09545a7bf2547e92a83e7c1dcc36e7"
+  },
+  {
+   "index": 57,
+   "name": "OPEN copy",
+   "bbox": [
+    2205,
+    3813,
+    2239,
+    3886
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "6f11137ca9d989d12c61a6e382bce2da5040d54ef51a0ea21bab09b3573c85e8"
+  },
+  {
+   "index": 58,
+   "name": "Ellipse 531",
+   "bbox": [
+    3839,
+    1839,
+    3894,
+    1894
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "8c45ee242666f850d0a28478d1c76480717fc7e896024b12cbb08a4888bed0d0"
+  },
+  {
+   "index": 59,
+   "name": "ring",
+   "bbox": [
+    3914,
+    2932,
+    3982,
+    2999
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "cfdad5bc193305b2c28129bbf74f20636eddf7018235dabaf338786adc638495"
+  },
+  {
+   "index": 60,
+   "name": "ring",
+   "bbox": [
+    3488,
+    1092,
+    3982,
+    2311
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "f060856dce07b7fc773454888fd723f67b5a3cd908797929fb415ecad6f25916"
+  },
+  {
+   "index": 61,
+   "name": "ring",
+   "bbox": [
+    3839,
+    1836,
+    3895,
+    1894
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": 62,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "d7570d6455b930cad7e8856c85c4e7833dbe7268ae19dec5b1124b5e822f3338"
+  },
+  {
+   "index": 62,
+   "name": "arrows E",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": 66,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 63,
+   "name": "2021-chevrolet-corvette-seeklogo",
+   "bbox": [
+    900,
+    2306,
+    971,
+    2934
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 66,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "ffc43474900e68c87eed60301d531bd531bd0b357b690c0fa0de17dc7762345b"
+  },
+  {
+   "index": 64,
+   "name": "Chevrolet-Logo-2010",
+   "bbox": [
+    2168,
+    677,
+    2229,
+    865
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 66,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "5e3e65e2729fd4743536aeca381a85acade8c394b0ac756b84060547f6e271c2"
+  },
+  {
+   "index": 65,
+   "name": "2021-chevrolet-corvette-seeklogo",
+   "bbox": [
+    3766,
+    2363,
+    3813,
+    2885
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 66,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "52097a4a57f337b42c6f6284ac8a93001b0fe0aa7b341e09123e98e9f5396062"
+  },
+  {
+   "index": 66,
+   "name": "Car Stickers",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 67,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 68,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 69,
+   "name": "fia aco copy 2",
+   "bbox": [
+    531,
+    2173,
+    603,
+    2311
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 72,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "3af54d3bd28c646d6cd69526e02ab7c63b31c3bc27548b130c01cdae4f5e60e4"
+  },
+  {
+   "index": 70,
+   "name": "fia aco",
+   "bbox": [
+    2159,
+    3445,
+    2291,
+    3499
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 72,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "48a913d266f522e6bf2e047ff1f5f68f0d98dd81982a4f58a65231255a2532ca"
+  },
+  {
+   "index": 71,
+   "name": "fia aco copy",
+   "bbox": [
+    2153,
+    1729,
+    2285,
+    1785
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 72,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "56969c158dded60d78716c636e66a754e60143624861b2776bfc472a17ff1d3f"
+  },
+  {
+   "index": 72,
+   "name": "FIA ACO",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": 87,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 73,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 74,
+   "name": "LMGT3",
+   "bbox": [
+    1679,
+    3688,
+    1813,
+    3826
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 78,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "8319d85e838f8ceb31c32dab8498a9e6e8352de34b437274bbf991c474adb4d2"
+  },
+  {
+   "index": 75,
+   "name": "LMGT3 1",
+   "bbox": [
+    1676,
+    1406,
+    1813,
+    1546
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 78,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "2e7fc53ae528711873f51f93bc6a0a3e7e7b6048ac255283d4ce8aee4e540a20"
+  },
+  {
+   "index": 76,
+   "name": "LMGT3 2",
+   "bbox": [
+    536,
+    2670,
+    670,
+    2801
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 78,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "f00146a6739c4bf382af51ce448c6c822778a959223c68591ecec07787e5765a"
+  },
+  {
+   "index": 77,
+   "name": "LMGT3 3",
+   "bbox": [
+    579,
+    2133,
+    741,
+    2291
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 78,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "8a6f4075b63df044e1171fe8de7e7afc324998b9a95c1375417cba532a602d79"
+  },
+  {
+   "index": 78,
+   "name": "LM GT3",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": 87,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 79,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 80,
+   "name": "goodyear-7-logo-black-and-white",
+   "bbox": [
+    1969,
+    3668,
+    2289,
+    3733
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 86,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "190ba587c594c541bcdd3d407eb4d54090d74daae77a2d584109fbc07d2d2ea5"
+  },
+  {
+   "index": 81,
+   "name": "goodyear-7-logo-black-and-white copy",
+   "bbox": [
+    1971,
+    1498,
+    2287,
+    1554
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 86,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "51b027ce9e9f2788526833596ca68fb655743bd16eeafc19dee11bd47fbae4af"
+  },
+  {
+   "index": 82,
+   "name": "goodyear",
+   "bbox": [
+    3388,
+    3704,
+    3584,
+    3740
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 86,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "514d609e414c3d64e17c9f79defff73b7c047b0751152fd09714ccea2ed5e497"
+  },
+  {
+   "index": 83,
+   "name": "goodyear copy",
+   "bbox": [
+    3397,
+    1484,
+    3593,
+    1523
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 86,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "1a2b37161ca544304fac8d66c059ba959a862697c6d6e46985001472b4116c26"
+  },
+  {
+   "index": 84,
+   "name": "Vector Smart Object",
+   "bbox": [
+    1782,
+    164,
+    1972,
+    305
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 86,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "dbf5dbb62c706707cf043f9a9892c6bbe1baec3986550ae5512e8010df9914d5"
+  },
+  {
+   "index": 85,
+   "name": "Vector Smart Object copy 2",
+   "bbox": [
+    179,
+    169,
+    374,
+    303
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 86,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "cc78943eee91c9f8289d6ef72d21b0b60cddae100b62ddb564d4c39f368be219"
+  },
+  {
+   "index": 86,
+   "name": "Goodyear",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": 87,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 87,
+   "name": "Class Stickers",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 88,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 89,
+   "name": "Rectangle 569",
+   "bbox": [
+    1562,
+    3480,
+    1832,
+    3680
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 91,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "b5fd8885f54596f38e584a35ab2495ca5fc54d0cd06cb3a3f12ff968743d0fd0"
+  },
+  {
+   "index": 90,
+   "name": "Rectangle 569 copy",
+   "bbox": [
+    1562,
+    1554,
+    1832,
+    1755
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": 91,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "66a70e1f07af7694a71374962a62f2307b51cb05106eb909762d79815349b8e8"
+  },
+  {
+   "index": 91,
+   "name": "Display Panel Position",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 2,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 92,
+   "name": "Levels 1",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 0,
+   "group": null,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    255,
+    0
+   ],
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 93,
+   "name": "Mask(Disable for export)",
+   "bbox": [
+    0,
+    0,
+    4096,
+    4096
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": null,
+   "mask": [
+    0,
+    0,
+    4096,
+    4096,
+    0,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "5f343f580d4c674406d2a3249443616377af4d4f919ebf47c4a34cfba47982fb"
+  },
+  {
+   "index": 94,
+   "name": "</Layer group>",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 3,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 95,
+   "name": "Region 0",
+   "bbox": [
+    0,
+    0,
+    4096,
+    4096
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": true,
+   "section": 0,
+   "group": 100,
+   "mask": [
+    0,
+    0,
+    4096,
+    4096,
+    0,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "4d7cd28460b9a0b3d471afda89be93c5fed1f52f7fbc74011e5528d16087e73d"
+  },
+  {
+   "index": 96,
+   "name": "Region 1",
+   "bbox": [
+    0,
+    0,
+    4096,
+    4096
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": true,
+   "section": 0,
+   "group": 100,
+   "mask": [
+    0,
+    0,
+    4096,
+    4096,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "425b14936a0bf6edea021133d61d7311015fd2cd802f9d5c56132ec6072df6f3"
+  },
+  {
+   "index": 97,
+   "name": "Region 2",
+   "bbox": [
+    0,
+    0,
+    4096,
+    4096
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": true,
+   "section": 0,
+   "group": 100,
+   "mask": [
+    0,
+    0,
+    4096,
+    4096,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "45ed996fd39ec4bda4bf3fe34bb96d7db8f3084090ff000a12053730d1fb3e9d"
+  },
+  {
+   "index": 98,
+   "name": "Region 3",
+   "bbox": [
+    0,
+    0,
+    4096,
+    4096
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": true,
+   "section": 0,
+   "group": 100,
+   "mask": [
+    0,
+    0,
+    4096,
+    4096,
+    255,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "98f4ced07b3a62499c445afa53a32ea90c665d136559dd1b628dbff5791fc650"
+  },
+  {
+   "index": 99,
+   "name": "Region 4",
+   "bbox": [
+    0,
+    0,
+    4096,
+    4096
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": true,
+   "section": 0,
+   "group": 100,
+   "mask": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "has_pixels": true,
+   "rgba_sha256": "bf932c11ef72b18298d2b1ff738c9ed26933a15f0117d90d55c65834900772fd"
+  },
+  {
+   "index": 100,
+   "name": "Region",
+   "bbox": [
+    0,
+    0,
+    0,
+    0
+   ],
+   "blend": "norm",
+   "opacity": 255,
+   "hidden_flag": true,
+   "hidden": true,
+   "section": 2,
+   "group": null,
+   "mask": null,
+   "has_pixels": false,
+   "rgba_sha256": null
+  },
+  {
+   "index": 101,
+   "name": "UVW",
+   "bbox": [
+    0,
+    0,
+    4096,
+    4096
+   ],
+   "blend": "scrn",
+   "opacity": 255,
+   "hidden_flag": false,
+   "hidden": false,
+   "section": 0,
+   "group": null,
+   "mask": null,
+   "has_pixels": true,
+   "rgba_sha256": "f8e3dd1677475882af9f830d1fb2bb5e8e4fed80ba5e1e7a023ab7d1bf90af1c"
+  }
+ ]
+}
