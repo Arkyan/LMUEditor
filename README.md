@@ -54,6 +54,12 @@ L'onglet « Livrée » (à gauche) tient l'image de base et les calques de la li
 - **Texte** : une police Windows (Arial Black, Impact, Bahnschrift…), sa taille, sa couleur,
   un contour et une ombre.
 
+**Taille maximale** (bouton à côté de la largeur, de la taille ou des dimensions) : le calque
+prend la plus grande taille que sa pièce permet autour de sa position, avec 12 px de marge
+(6 px semblaient toucher le bord dans le jeu, d'après le skill), son contour compris, sans passer
+sous un sticker ou une forme du template. Il bouge le moins possible : un logo de la portière
+grandit sur la portière, pas sur le toit qui partage sa pièce. Un calque qui déborde rétrécit.
+
 **Copie en miroir** (inspecteur, « Autre côté ») : le calque est aussi dessiné de l'autre côté
 de la voiture, et la copie suit chaque modification. Un aplat ou une zone est reflété sur la
 pièce symétrique ; un logo ou un texte reste lisible : retourné (180° moins son angle) sur
@@ -139,7 +145,7 @@ y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
 `add_layer` (aplat, partie de pièce, zone, bande, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `export` (avec
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.
