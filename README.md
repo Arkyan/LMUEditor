@@ -61,8 +61,8 @@ calques modifiables :
 
 Les calques se placent sous ceux qui existaient déjà, puis l'image de base est retirée (le
 fichier reste dans `sources`) : les calques seuls redonnent la même texture, au pixel près hors
-des points isolés (le message de fin indique la part redonnée à l'identique). `Ctrl+Z` retire
-les calques ajoutés.
+des points isolés (le message de fin indique la part redonnée à l'identique). Un seul `Ctrl+Z`
+annule le découpage : les calques ajoutés repartent et l'image de base revient.
 
 ### Éditer une livrée
 
@@ -105,7 +105,8 @@ déjà utilisées dans la livrée en un clic. Chaque calque peut écrire une **m
 carte des matières : peinture (qui repasse une pièce carbone du template en peinture), carbone,
 autre (chrome, mat…) ou sticker. Les stickers du template restent par-dessus, comme dans le jeu.
 Dans la liste, un calque se glisse pour changer d'ordre. `Ctrl+Z` / `Ctrl+Y` annulent et
-rétablissent, `Suppr` supprime le calque, `Ctrl+D` le duplique, les flèches le déplacent,
+rétablissent les calques, l'image de base et les calques du template affichés ou masqués (chaque
+changement fait par Claude est une étape à lui, même pendant qu'on tape dans le chat), `Suppr` supprime le calque, `Ctrl+D` le duplique, les flèches le déplacent,
 `Ctrl+C` / `Ctrl+V` le copient vers une autre livrée (son image suit).
 
 « Exporter » écrit `customskin.tga` et `customskin_region.tga` dans le dossier de la livrée
@@ -198,7 +199,7 @@ y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
 `add_layer` (aplat, partie de pièce, zone, bande, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Calques » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée, et ne s'annule pas avec `Ctrl+Z`), `export` (avec
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Calques » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.

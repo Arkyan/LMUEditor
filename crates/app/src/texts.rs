@@ -181,7 +181,7 @@ pub const REPLACE_BASE: &str = "Remplacer l'image de base";
 pub const REMOVE_BASE: &str = "Retirer l'image de base (le fichier reste dans sources)";
 pub const SPLIT_BASE: &str = "Découper en calques";
 pub const SPLITTING: &str = "Découpage…";
-pub const SPLIT_BASE_HINT: &str = "Refaire l'image de base en calques modifiables : la couleur de chaque pièce devient un aplat, les logos, numéros et motifs deviennent des images découpées à leur place (dans sources\\elements). L'image de base est ensuite retirée ; Ctrl+Z annule les calques ajoutés.";
+pub const SPLIT_BASE_HINT: &str = "Refaire l'image de base en calques modifiables : la couleur de chaque pièce devient un aplat, les logos, numéros et motifs deviennent des images découpées à leur place (dans sources\\elements). L'image de base est ensuite retirée ; Ctrl+Z annule tout le découpage.";
 
 pub fn split_done(fills: usize, elements: usize, fidelity: f32) -> String {
     format!(

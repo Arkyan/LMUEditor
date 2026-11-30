@@ -185,6 +185,9 @@ struct EditorApp {
     livery_pending: Option<PathBuf>,
     /// The livery about to load was saved hidden.
     livery_start_hidden: bool,
+    /// The livery about to load is a base image brought back by an undo: the template layers
+    /// it shows are already the ones it had.
+    livery_keep_visibility: bool,
     home: home::Home,
     doc: Option<Doc>,
     /// Livery of the library whose template is being opened.
@@ -710,6 +713,7 @@ impl EditorApp {
             Err(e) => {
                 tracing::warn!(path = %shown, error = %e, "livery not loaded");
                 self.split_pending = false;
+                self.livery_keep_visibility = false;
                 self.error = Some(texts::livery_error(&shown, &e));
                 // Keep what is on screen, and do not retry until the file changes again.
                 if let Some(l) = &mut self.livery
@@ -738,13 +742,15 @@ impl EditorApp {
         };
         // A new image (not the same one rebuilt): unless the livery already says which template
         // layers it shows, hide the template stickers the image leaves out, as its script did.
-        let choices_saved = self.doc.as_ref().is_some_and(|d| {
-            (!d.project.shown_layers.is_empty() || !d.project.hidden_layers.is_empty())
-                && d.project
-                    .livery
-                    .as_deref()
-                    .is_some_and(|f| d.dir.join(f) == path)
-        });
+        let restored = std::mem::take(&mut self.livery_keep_visibility);
+        let choices_saved = restored
+            || self.doc.as_ref().is_some_and(|d| {
+                (!d.project.shown_layers.is_empty() || !d.project.hidden_layers.is_empty())
+                    && d.project
+                        .livery
+                        .as_deref()
+                        .is_some_and(|f| d.dir.join(f) == path)
+            });
         let mut hide = Vec::new();
         if let Ok(mut c) = composite.write() {
             if let Err(e) = c.set_top(&project.cache, Some(top)) {
@@ -776,6 +782,7 @@ impl EditorApp {
             }
         }
         tracing::info!(path = %shown, region = loaded.region_path.is_some(), "livery shown");
+        let mut initial = false;
         if let Some(doc) = &mut self.doc
             && let Ok(file) = path.strip_prefix(&doc.dir)
         {
@@ -784,6 +791,10 @@ impl EditorApp {
             if is_reload || doc.project.livery.as_deref() != Some(file.as_str()) {
                 doc.project.livery = Some(file);
                 doc.dirty = true;
+            } else {
+                // The livery's own image, shown as it opens (or as an undo brings it back): what
+                // it hides of the template is not a change to undo.
+                initial = true;
             }
         }
         self.livery = Some(OpenLivery {
@@ -795,6 +806,12 @@ impl EditorApp {
             visible,
         });
         self.refresh_available();
+        if initial
+            && let Some(now) = self.snapshot()
+            && let Some(doc) = &mut self.doc
+        {
+            doc.edit.start_from(now);
+        }
         if std::mem::take(&mut self.split_pending) && self.doc.is_some() {
             self.split_base();
         }
@@ -1445,20 +1462,20 @@ impl EditorApp {
     /// Keys of the livery editor: undo, redo, delete, duplicate, nudge.
     fn livery_keys(&mut self, ctx: &egui::Context) {
         self.copy_paste(ctx);
-        let Some(doc) = &mut self.doc else { return };
-        if ctx.egui_wants_keyboard_input() {
+        if self.doc.is_none() || ctx.egui_wants_keyboard_input() {
             return;
         }
         let shift_cmd = egui::Modifiers::COMMAND | egui::Modifiers::SHIFT;
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
-            doc.edit.undo(&mut doc.project.layers);
+            self.undo_redo(ctx, false);
         }
         if ctx.input_mut(|i| {
             i.consume_key(egui::Modifiers::COMMAND, egui::Key::Y)
                 || i.consume_key(shift_cmd, egui::Key::Z)
         }) {
-            doc.edit.redo(&mut doc.project.layers);
+            self.undo_redo(ctx, true);
         }
+        let Some(doc) = &mut self.doc else { return };
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if doc.edit.picking.is_some() {
                 doc.edit.picking = None;
@@ -1499,6 +1516,58 @@ impl EditorApp {
     }
 
     /// Writes customskin.tga and customskin_region.tga into the livery's folder.
+    /// The livery as an undo would bring it back.
+    fn snapshot(&self) -> Option<editing::Snapshot> {
+        let doc = self.doc.as_ref()?;
+        let template = self.composite.as_ref()?.read().ok()?.visible.clone();
+        Some(editing::Snapshot {
+            layers: doc.project.layers.clone(),
+            base: doc.project.livery.clone(),
+            template,
+        })
+    }
+
+    /// Records the livery for undo now: a change made for the user is a step of its own.
+    fn record_now(&mut self) {
+        if let Some(now) = self.snapshot()
+            && let Some(doc) = &mut self.doc
+        {
+            doc.edit.record(&now, true);
+        }
+    }
+
+    /// Ctrl+Z (or Ctrl+Y with `redo`): the layers, the base image and the template layers shown
+    /// come back as they were.
+    fn undo_redo(&mut self, ctx: &egui::Context, redo: bool) {
+        let Some(now) = self.snapshot() else { return };
+        let Some(doc) = &mut self.doc else { return };
+        let target = if redo {
+            doc.edit.redo(now)
+        } else {
+            doc.edit.undo(now)
+        };
+        let Some(s) = target else { return };
+        doc.project.layers = s.layers;
+        doc.dirty = true;
+        if doc.project.livery != s.base {
+            doc.project.livery = s.base.clone();
+            match s.base.map(|f| doc.dir.join(f)) {
+                Some(path) => {
+                    self.livery_keep_visibility = true;
+                    self.open_livery(path);
+                }
+                None => self.close_livery(ctx),
+            }
+        }
+        let shown = self
+            .composite
+            .as_ref()
+            .and_then(|c| c.read().ok().map(|c| c.visible.clone()));
+        if shown.is_some_and(|v| v != s.template) {
+            self.set_visibility(ctx, s.template);
+        }
+    }
+
     /// Cuts the base image into layers in the background: a fill per piece colour, an image
     /// per logo or mark (see `decompose`). Claude's calls waiting for it get the answer.
     fn split_base(&mut self) {
@@ -1590,6 +1659,8 @@ impl EditorApp {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
         let Ok(result) = rx.try_recv() else { return };
         self.split_job = None;
+        // The split is one undo step: layers added and base image removed together.
+        self.record_now();
         let result = result.and_then(|split| {
             let doc = self
                 .doc
@@ -1621,6 +1692,7 @@ impl EditorApp {
             Ok((_, fills, elements, fidelity)) => {
                 // The layers now draw the livery: its image would stay under a moved logo.
                 self.close_livery(ctx);
+                self.record_now();
                 self.tab = SideTab::Livery;
                 self.info = texts::split_done(fills, elements, fidelity);
             }
@@ -1761,6 +1833,8 @@ impl EditorApp {
             return;
         }
         let mut replies = Vec::new();
+        // What the user was doing is one undo step, each change of Claude another.
+        self.record_now();
         for cmd in commands {
             tracing::info!(tool = %cmd.tool, "MCP command");
             if cmd.tool == "export" {
@@ -1776,6 +1850,7 @@ impl EditorApp {
             if cmd.tool == "set_template_layers" {
                 let result = self.set_template_layers(ctx, cmd.args);
                 replies.push((cmd.reply, result));
+                self.record_now();
                 continue;
             }
             if cmd.tool == "split_base" {
@@ -1785,6 +1860,7 @@ impl EditorApp {
             }
             let result = self.run_command(&cmd.tool, cmd.args);
             replies.push((cmd.reply, result));
+            self.record_now();
         }
         // Claude's next call must see the change: the shared state first, then the answers.
         if let (Ok(mut shared), Some(doc)) = (self.shared.write(), &self.doc)
@@ -2400,13 +2476,9 @@ impl EditorApp {
         if export || send {
             self.export_doc(send);
         }
-        if let Some(doc) = &mut self.doc {
-            if undo {
-                doc.edit.undo(&mut doc.project.layers);
-            }
-            if redo {
-                doc.edit.redo(&mut doc.project.layers);
-            }
+        if undo || redo {
+            let ctx = ui.ctx().clone();
+            self.undo_redo(&ctx, redo);
         }
         if go_home {
             self.go_home();
@@ -3071,8 +3143,10 @@ impl eframe::App for EditorApp {
         self.pin_popup(&ctx);
         // Changes are recorded for undo once over (no button down, no field being typed in).
         let idle = !ctx.input(|i| i.pointer.any_down()) && !ctx.egui_wants_keyboard_input();
-        if let Some(doc) = &mut self.doc {
-            doc.edit.record(&doc.project.layers, idle);
+        if let Some(now) = self.snapshot()
+            && let Some(doc) = &mut self.doc
+        {
+            doc.edit.record(&now, idle);
             if doc.project.layers != doc.saved_layers {
                 doc.dirty = true;
             }

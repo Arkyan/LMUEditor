@@ -25,6 +25,15 @@ pub enum Pick {
     Clip(u32),
 }
 
+/// What an undo brings back: the livery's layers, its base image (a file of its folder) and
+/// which template layers are shown.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Snapshot {
+    pub layers: Vec<EditLayer>,
+    pub base: Option<String>,
+    pub template: Vec<bool>,
+}
+
 struct Cached {
     layer: EditLayer,
     raster: Option<Arc<Raster>>,
@@ -42,9 +51,9 @@ pub struct Editing {
     pub picking: Option<Pick>,
     /// Layers that could not be drawn, and why.
     pub errors: HashMap<u32, String>,
-    undo: Vec<Vec<EditLayer>>,
-    redo: Vec<Vec<EditLayer>>,
-    committed: Option<Vec<EditLayer>>,
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    committed: Option<Snapshot>,
     /// The layer as it was when a drag of its handles began.
     drag_origin: Option<EditLayer>,
     /// What the composite holds: the layers, and whether the livery was shown.
@@ -235,12 +244,13 @@ impl Editing {
         }
     }
 
-    /// Records the layers for undo once a change is over (no button down, no typing).
-    pub fn record(&mut self, layers: &[EditLayer], idle: bool) {
+    /// Records the livery for undo once a change is over (no button down, no typing). A change
+    /// made for the user (by Claude, by a background job) is recorded at once with `idle`.
+    pub fn record(&mut self, now: &Snapshot, idle: bool) {
         match &self.committed {
-            None => self.committed = Some(layers.to_vec()),
-            Some(c) if c != layers && idle => {
-                let before = self.committed.replace(layers.to_vec()).unwrap_or_default();
+            None => self.committed = Some(now.clone()),
+            Some(c) if c != now && idle => {
+                let before = self.committed.replace(now.clone()).unwrap_or_default();
                 self.undo.push(before);
                 if self.undo.len() > HISTORY {
                     self.undo.remove(0);
@@ -251,6 +261,11 @@ impl Editing {
         }
     }
 
+    /// Takes the livery as it is now as the starting point, without an undo step to it.
+    pub fn start_from(&mut self, now: Snapshot) {
+        self.committed = Some(now);
+    }
+
     pub fn can_undo(&self) -> bool {
         !self.undo.is_empty()
     }
@@ -259,25 +274,24 @@ impl Editing {
         !self.redo.is_empty()
     }
 
-    pub fn undo(&mut self, layers: &mut Vec<EditLayer>) -> bool {
-        self.record(layers, true);
-        let Some(prev) = self.undo.pop() else {
-            return false;
-        };
-        self.redo.push(std::mem::replace(layers, prev));
-        self.committed = Some(layers.clone());
-        self.keep_selection(layers);
-        true
+    /// The livery as it was before the last change (`now` is how it is), to restore.
+    pub fn undo(&mut self, now: Snapshot) -> Option<Snapshot> {
+        self.record(&now, true);
+        let prev = self.undo.pop()?;
+        let now = self.committed.take().unwrap_or(now);
+        self.redo.push(now);
+        self.committed = Some(prev.clone());
+        self.keep_selection(&prev.layers);
+        Some(prev)
     }
 
-    pub fn redo(&mut self, layers: &mut Vec<EditLayer>) -> bool {
-        let Some(next) = self.redo.pop() else {
-            return false;
-        };
-        self.undo.push(std::mem::replace(layers, next));
-        self.committed = Some(layers.clone());
-        self.keep_selection(layers);
-        true
+    /// The livery as it was before the last undo, to restore.
+    pub fn redo(&mut self, now: Snapshot) -> Option<Snapshot> {
+        let next = self.redo.pop()?;
+        self.undo.push(now);
+        self.committed = Some(next.clone());
+        self.keep_selection(&next.layers);
+        Some(next)
     }
 
     fn keep_selection(&mut self, layers: &[EditLayer]) {
@@ -400,37 +414,84 @@ mod tests {
         }
     }
 
+    fn snap(layers: &[EditLayer]) -> Snapshot {
+        Snapshot {
+            layers: layers.to_vec(),
+            ..Default::default()
+        }
+    }
+
+    /// Undo or redo as the app does: from the state now, to the one given back.
+    fn step(e: &mut Editing, layers: &mut Vec<EditLayer>, redo: bool) -> bool {
+        let now = snap(layers);
+        match if redo { e.redo(now) } else { e.undo(now) } {
+            Some(s) => {
+                *layers = s.layers;
+                true
+            }
+            None => false,
+        }
+    }
+
     #[test]
     fn undo_keeps_finished_changes_only() {
         let mut e = Editing::default();
         let mut layers = vec![layer(1, 0.0)];
-        e.record(&layers, true);
+        e.record(&snap(&layers), true);
         // A drag: several frames with the button down, one change recorded at the end.
         for x in [1.0, 2.0, 3.0] {
             layers[0] = layer(1, x);
-            e.record(&layers, false);
+            e.record(&snap(&layers), false);
         }
-        e.record(&layers, true);
+        e.record(&snap(&layers), true);
         layers.push(layer(2, 0.0));
-        e.record(&layers, true);
-        assert!(e.undo(&mut layers));
+        e.record(&snap(&layers), true);
+        assert!(step(&mut e, &mut layers, false));
         assert_eq!(layers, vec![layer(1, 3.0)]);
-        assert!(e.undo(&mut layers));
+        assert!(step(&mut e, &mut layers, false));
         assert_eq!(layers, vec![layer(1, 0.0)]);
-        assert!(!e.undo(&mut layers));
-        assert!(e.redo(&mut layers) && e.redo(&mut layers));
+        assert!(!step(&mut e, &mut layers, false));
+        assert!(step(&mut e, &mut layers, true) && step(&mut e, &mut layers, true));
         assert_eq!(layers.len(), 2);
         assert!(!e.can_redo());
         // A new change after an undo drops what could be redone.
-        e.undo(&mut layers);
+        step(&mut e, &mut layers, false);
         layers[0] = layer(1, 9.0);
-        e.record(&layers, true);
+        e.record(&snap(&layers), true);
         assert!(!e.can_redo());
         // Undo of a change not recorded yet (typing): it is recorded, then undone.
         layers[0] = layer(1, 10.0);
         e.selected = Some(1);
-        assert!(e.undo(&mut layers));
+        assert!(step(&mut e, &mut layers, false));
         assert_eq!(layers[0], layer(1, 9.0));
+    }
+
+    #[test]
+    fn undo_brings_back_the_base_image_and_the_template_layers() {
+        let mut e = Editing::default();
+        let before = Snapshot {
+            layers: Vec::new(),
+            base: Some("sources/base.tga".into()),
+            template: vec![true, true],
+        };
+        e.record(&before, true);
+        // The base image split into layers: layers added, image removed, in one step.
+        let split = Snapshot {
+            layers: vec![layer(1, 0.0)],
+            base: None,
+            template: vec![true, true],
+        };
+        e.record(&split, true);
+        // A template sticker hidden by Claude while the user types: its own step.
+        let hidden = Snapshot {
+            template: vec![true, false],
+            ..split.clone()
+        };
+        e.record(&hidden, true);
+        assert_eq!(e.undo(hidden.clone()).as_ref(), Some(&split));
+        assert_eq!(e.undo(split.clone()).as_ref(), Some(&before));
+        assert_eq!(e.redo(before).as_ref(), Some(&split));
+        assert_eq!(e.redo(split).as_ref(), Some(&hidden));
     }
 
     #[test]

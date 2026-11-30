@@ -692,7 +692,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Shows or hides layers of the template (indexes from list_layers; a group counts for every layer in it), as the user does with the eyes of the Layers tab: a template sticker (an arrow, a logo, a number) that the livery should not have is hidden this way, since livery layers always go under the template's stickers. The choice is kept with the livery and goes into its export. Ctrl+Z does not undo it: the user ticks the layer again in the Layers tab. Returns the layers changed."
+        description = "Shows or hides layers of the template (indexes from list_layers; a group counts for every layer in it), as the user does with the eyes of the Layers tab: a template sticker (an arrow, a logo, a number) that the livery should not have is hidden this way, since livery layers always go under the template's stickers. The choice is kept with the livery and goes into its export; the user can undo it (Ctrl+Z). Returns the layers changed."
     )]
     async fn set_template_layers(
         &self,
