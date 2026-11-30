@@ -10,6 +10,8 @@ use crate::game::GameFolders;
 #[serde(default)]
 pub struct Settings {
     pub game: GameFolders,
+    /// Where the user's liveries are kept (`None`: the default folder).
+    pub library: Option<PathBuf>,
 }
 
 pub fn settings_path() -> PathBuf {
@@ -54,6 +56,13 @@ impl Settings {
     pub fn save(&self) -> std::io::Result<()> {
         self.save_to(&settings_path())
     }
+
+    /// The folder of the user's liveries.
+    pub fn library_dir(&self) -> PathBuf {
+        self.library
+            .clone()
+            .unwrap_or_else(crate::library::default_dir)
+    }
 }
 
 #[cfg(test)]
@@ -70,6 +79,7 @@ mod tests {
                 templates: Some("D:/LMU/Support/LiveryTemplates".into()),
                 liveries: None,
             },
+            library: Some("D:/Livrées".into()),
         };
         s.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), s);

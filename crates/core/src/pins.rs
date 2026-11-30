@@ -110,6 +110,15 @@ impl Pins {
         })
     }
 
+    /// Pins that live in a livery project instead of their own file (never `save`d).
+    pub fn in_project(pins: Vec<Pin>) -> Self {
+        Pins {
+            path: PathBuf::new(),
+            psd_name: String::new(),
+            pins,
+        }
+    }
+
     /// Writes the file (through a temporary file, so a crash never leaves half a file).
     /// With no pins left, the file is removed.
     pub fn save(&self) -> Result<(), PinsError> {
