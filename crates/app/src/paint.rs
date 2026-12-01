@@ -117,6 +117,8 @@ pub struct Paint {
     pub eraser: f32,
     pub bucket: BucketMode,
     pub tolerance: u8,
+    /// The eraser's edge smoothed (else it erases whole texels, nothing left half erased).
+    pub eraser_soft: bool,
     /// The bucket's edges smoothed (a gradient instead of a staircase of texels).
     pub soft_bucket: bool,
     /// Strokes stay in the piece where they start.
@@ -138,6 +140,7 @@ impl Default for Paint {
             bucket: BucketMode::Inside,
             tolerance: 24,
             soft_bucket: true,
+            eraser_soft: false,
             in_piece: true,
             stroke: None,
             last: None,
@@ -184,7 +187,15 @@ impl Paint {
         match self.tool {
             Tool::Pencil => Some((Tip::Square, self.pencil, false)),
             Tool::Brush => Some((Tip::Round, self.brush, false)),
-            Tool::Eraser => Some((Tip::Round, self.eraser, true)),
+            Tool::Eraser => Some((
+                if self.eraser_soft {
+                    Tip::Round
+                } else {
+                    Tip::Disc
+                },
+                self.eraser,
+                true,
+            )),
             _ => None,
         }
     }
@@ -336,6 +347,10 @@ impl Paint {
         if matches!(self.tool, Tool::Pencil | Tool::Brush | Tool::Eraser) {
             ui.checkbox(&mut self.in_piece, texts::PAINT_IN_PIECE)
                 .on_hover_text(texts::PAINT_IN_PIECE_HINT);
+        }
+        if self.tool == Tool::Eraser {
+            ui.checkbox(&mut self.eraser_soft, texts::ERASER_SOFT)
+                .on_hover_text(texts::ERASER_SOFT_HINT);
         }
         if self.tool == Tool::Bucket {
             ui.label(RichText::new(texts::BUCKET_STOP).color(theme::TEXT_WEAK));

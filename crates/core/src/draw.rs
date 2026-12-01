@@ -264,6 +264,9 @@ pub enum Tip {
     Square,
     /// A disc `size` texels across, its edge smoothed.
     Round,
+    /// A disc `size` texels across, of whole texels (those whose centre is in it): an eraser
+    /// that leaves nothing half erased.
+    Disc,
 }
 
 /// What a stroke covers, texel by texel (0 to 1), over a box that grows with it. A texel
@@ -348,7 +351,7 @@ impl Cover {
                     }
                 }
             }
-            Tip::Round => {
+            Tip::Round | Tip::Disc => {
                 let half = (size / 2.0).max(0.5);
                 let reach = half + 1.0;
                 let r = [
@@ -361,7 +364,13 @@ impl Cover {
                 for y in r[1].max(0)..r[3].min(tex) {
                     for x in r[0].max(0)..r[2].min(tex) {
                         let d = seg_dist([x as f32 + 0.5, y as f32 + 0.5], a, b);
-                        self.put(x, y, (half - d + 0.5).clamp(0.0, 1.0));
+                        let c = if tip == Tip::Disc {
+                            // At least the texel under the cursor.
+                            if d <= half.max(0.71) { 1.0 } else { 0.0 }
+                        } else {
+                            (half - d + 0.5).clamp(0.0, 1.0)
+                        };
+                        self.put(x, y, c);
                     }
                 }
             }
@@ -657,6 +666,12 @@ mod tests {
         assert_eq!(alpha(&canvas, 120, 100), 128);
         c.keep(|x, _| x < 120);
         assert_eq!(at(&c, 125, 100), 0.0);
+        // A disc of whole texels: nothing in between.
+        let mut d = Cover::default();
+        d.segment([100.0, 100.0], [140.0, 100.0], 9.0, Tip::Disc, 4096);
+        assert!(d.data.iter().all(|v| *v == 0.0 || *v == 1.0));
+        assert_eq!(at(&d, 120, 104), 1.0);
+        assert_eq!(at(&d, 120, 105), 0.0);
     }
 
     #[test]
