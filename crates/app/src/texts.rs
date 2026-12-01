@@ -786,8 +786,7 @@ pub const BUCKET_STOP: &str = "Limite";
 pub const BUCKET_INSIDE: &str = "Dans les lignes";
 pub const BUCKET_INSIDE_HINT: &str = "Remplit jusqu'aux lignes du maillage, sans les peindre";
 pub const BUCKET_WITH_LINES: &str = "Lignes comprises";
-pub const BUCKET_WITH_LINES_HINT: &str =
-    "Remplit la zone et peint aussi les lignes du maillage qui l'entourent";
+pub const BUCKET_WITH_LINES_HINT: &str = "Remplit la zone et peint aussi les lignes du maillage qui l'entourent (une ligne épaisse est partagée avec la zone d'en face)";
 pub const BUCKET_COLOR: &str = "Même couleur";
 pub const BUCKET_COLOR_HINT: &str = "Remplit les pixels voisins de la couleur cliquée (tolérance)";
 pub const BUCKET_PIECE: &str = "Pièce entière";

@@ -112,45 +112,66 @@ pub fn area(
             go(i + n);
         }
     }
-    // The lines around it: wire texels of the piece reached from the area, a line's width deep.
+    // The lines around it: the line texels (opaque enough) nearer to the area than to the faces
+    // across them, ties to the area: a line between two faces is shared, a one-texel line is
+    // taken whole, and the faint texels around the lines (on the other side) are never taken.
     if let (Bounds::Wire { lines: true }, Some(w)) = (bounds, wire) {
-        let mut front: Vec<usize> = Vec::new();
-        let on_line =
-            |j: usize, inside: &[bool]| !inside[j] && pieces.labels[j] == label && w[j] > 0;
-        let neighbours = |i: usize| {
-            let (x, y) = ((i % n) as i64, (i / n) as i64);
-            (-1i64..=1)
-                .flat_map(move |dy| (-1i64..=1).map(move |dx| (dx, dy)))
-                .filter(|&(dx, dy)| dx != 0 || dy != 0)
-                .filter_map(move |(dx, dy)| {
-                    let (a, b) = (x + dx, y + dy);
-                    (a >= 0 && b >= 0 && (a as usize) < n && (b as usize) < n)
-                        .then(|| b as usize * n + a as usize)
-                })
-        };
-        for y in y0..y1 {
-            for x in x0..x1 {
-                let i = y * n + x;
-                if inside[i] && neighbours(i).any(|j| on_line(j, &inside)) {
-                    front.push(i);
-                }
-            }
-        }
-        for _ in 0..LINE_WIDTH {
-            let mut next = Vec::new();
-            for &i in &front {
-                for j in neighbours(i) {
-                    if on_line(j, &inside) {
-                        inside[j] = true;
-                        add(j, (&mut x0, &mut y0, &mut x1, &mut y1));
-                        next.push(j);
+        let m = LINE_WIDTH as usize + 2;
+        let (wx0, wy0) = (x0.saturating_sub(m), y0.saturating_sub(m));
+        let (wx1, wy1) = ((x1 + m).min(n), (y1 + m).min(n));
+        let ww = wx1 - wx0;
+        let at = |x: usize, y: usize| (y - wy0) * ww + (x - wx0);
+        let line = |i: usize| pieces.labels[i] == label && w[i] >= LINE;
+        // Distances through line texels: from the area, from the other faces.
+        let spread = |seed: &dyn Fn(usize) -> bool| -> Vec<u8> {
+            let mut d = vec![u8::MAX; ww * (wy1 - wy0)];
+            let mut front = Vec::new();
+            for y in wy0..wy1 {
+                for x in wx0..wx1 {
+                    if seed(y * n + x) {
+                        d[at(x, y)] = 0;
+                        front.push((x, y));
                     }
                 }
             }
-            if next.is_empty() {
-                break;
+            for step in 1..=LINE_WIDTH as u8 {
+                let mut next = Vec::new();
+                for &(x, y) in &front {
+                    for dy in -1i64..=1 {
+                        for dx in -1i64..=1 {
+                            let (a, b) = (x as i64 + dx, y as i64 + dy);
+                            if a < wx0 as i64
+                                || b < wy0 as i64
+                                || a >= wx1 as i64
+                                || b >= wy1 as i64
+                            {
+                                continue;
+                            }
+                            let (a, b) = (a as usize, b as usize);
+                            if d[at(a, b)] == u8::MAX && line(b * n + a) {
+                                d[at(a, b)] = step;
+                                next.push((a, b));
+                            }
+                        }
+                    }
+                }
+                if next.is_empty() {
+                    break;
+                }
+                front = next;
             }
-            front = next;
+            d
+        };
+        let from_area = spread(&|i| inside[i]);
+        let from_others = spread(&|i| !inside[i] && pieces.labels[i] == label && w[i] < LINE);
+        for y in wy0..wy1 {
+            for x in wx0..wx1 {
+                let (k, j) = (from_area[at(x, y)], from_others[at(x, y)]);
+                if k > 0 && k != u8::MAX && k <= j {
+                    inside[y * n + x] = true;
+                    add(y * n + x, (&mut x0, &mut y0, &mut x1, &mut y1));
+                }
+            }
         }
     }
     let (w, h) = (x1 - x0, y1 - y0);
@@ -182,6 +203,8 @@ mod tests {
             wire[y * n + 15] = 255;
             wire[y * n + 16] = 200;
             wire[y * n + 17] = 30;
+            // A faint halo on the other side, as real wire layers have.
+            wire[y * n + 14] = 20;
         }
         let pieces = Pieces {
             size: n as u32,
@@ -208,6 +231,49 @@ mod tests {
     }
 
     #[test]
+    fn a_thin_line_is_taken_whole_and_nothing_beyond_it() {
+        // A one-texel line at x = 20 with faint texels on both sides, and a diagonal line
+        // starting from it into the right face.
+        let (pieces, _) = setup();
+        let n = 64usize;
+        let mut wire = vec![0u8; n * n];
+        for y in 8..40 {
+            wire[y * n + 20] = 255;
+            wire[y * n + 19] = 25;
+            wire[y * n + 21] = 25;
+        }
+        for k in 1..10 {
+            wire[(20 + k) * n + 20 + k] = 255;
+        }
+        let none = |_: u32, _: u32| [0u8; 4];
+        let left = area(
+            &pieces,
+            Some(&wire),
+            &none,
+            (10, 30),
+            Bounds::Wire { lines: true },
+        )
+        .unwrap();
+        let inside = |x: usize, y: usize| {
+            let r = left.0;
+            x as i32 >= r[0]
+                && (y as i32) >= r[1]
+                && (x as i32) < r[2]
+                && (y as i32) < r[3]
+                && left.1[(y - r[1] as usize) * (r[2] - r[0]) as usize + x - r[0] as usize] > 0
+        };
+        assert!((8..40).all(|y| inside(20, y)), "the line is taken");
+        assert!(
+            (8..40).all(|y| !inside(21, y)),
+            "not the faint texels beyond it"
+        );
+        assert!(
+            (2..10).all(|k| !inside(20 + k, 20 + k)),
+            "not the diagonal line"
+        );
+    }
+
+    #[test]
     fn the_bucket_stops_at_the_lines_or_takes_them() {
         let (pieces, wire) = setup();
         let none = |_: u32, _: u32| [0u8; 4];
@@ -230,8 +296,10 @@ mod tests {
             Bounds::Wire { lines: true },
         )
         .unwrap();
-        assert_eq!(with.0, [15, 8, 40, 40]);
-        assert_eq!(count(&with), 25 * 32);
+        // The two-texel line is shared: its near texel (16) comes, its far one (15) and the
+        // faint halo beyond it (14) stay with the other face.
+        assert_eq!(with.0, [16, 8, 40, 40]);
+        assert_eq!(count(&with), 24 * 32);
         // Left of the line; clicked on the line: the nearest side.
         let left = area(
             &pieces,
