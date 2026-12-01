@@ -272,6 +272,106 @@ pub fn soften(pieces: &Pieces, area: &Area) -> Area {
     (q, out)
 }
 
+/// How a new area goes with the selection there is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Combine {
+    Replace,
+    Add,
+    Subtract,
+}
+
+/// The coverage (0-255) of an area at texel (x, y).
+pub fn at(area: &Area, x: i32, y: i32) -> u8 {
+    let (r, c) = area;
+    if x < r[0] || y < r[1] || x >= r[2] || y >= r[3] {
+        return 0;
+    }
+    c[((y - r[1]) * (r[2] - r[0]) + x - r[0]) as usize]
+}
+
+/// `b` added to or taken from `a` (or put instead of it). `None`: nothing left.
+pub fn combine(a: Option<&Area>, b: &Area, op: Combine) -> Option<Area> {
+    let a = match (a, op) {
+        (_, Combine::Replace) | (None, Combine::Add) => {
+            return b.1.iter().any(|v| *v > 0).then(|| b.clone());
+        }
+        (None, Combine::Subtract) => return None,
+        (Some(a), _) => a,
+    };
+    let r = match op {
+        Combine::Add => [
+            a.0[0].min(b.0[0]),
+            a.0[1].min(b.0[1]),
+            a.0[2].max(b.0[2]),
+            a.0[3].max(b.0[3]),
+        ],
+        _ => a.0,
+    };
+    let w = (r[2] - r[0]).max(0) as usize;
+    let mut out = vec![0u8; w * (r[3] - r[1]).max(0) as usize];
+    for y in r[1]..r[3] {
+        for x in r[0]..r[2] {
+            let (va, vb) = (at(a, x, y) as u32, at(b, x, y) as u32);
+            out[(y - r[1]) as usize * w + (x - r[0]) as usize] = match op {
+                Combine::Add => va.max(vb),
+                _ => va * (255 - vb) / 255,
+            } as u8;
+        }
+    }
+    out.iter().any(|v| *v > 0).then_some((r, out))
+}
+
+/// A polygon (texel-corner coordinates) as an area, its edges smoothed (4 x 4 samples).
+pub fn polygon(points: &[[f32; 2]], size: u32) -> Option<Area> {
+    if points.len() < 3 {
+        return None;
+    }
+    let n = size as i32;
+    let (mut x0, mut y0, mut x1, mut y1) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
+    for p in points {
+        x0 = x0.min(p[0].floor() as i32);
+        y0 = y0.min(p[1].floor() as i32);
+        x1 = x1.max(p[0].ceil() as i32 + 1);
+        y1 = y1.max(p[1].ceil() as i32 + 1);
+    }
+    let r = [x0.max(0), y0.max(0), x1.min(n), y1.min(n)];
+    if r[2] <= r[0] || r[3] <= r[1] {
+        return None;
+    }
+    let inside = |x: f32, y: f32| {
+        let mut wn = 0i32;
+        let m = points.len();
+        for i in 0..m {
+            let (a, b) = (points[i], points[(i + 1) % m]);
+            let side = (b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1]);
+            if a[1] <= y {
+                if b[1] > y && side > 0.0 {
+                    wn += 1;
+                }
+            } else if b[1] <= y && side < 0.0 {
+                wn -= 1;
+            }
+        }
+        wn != 0
+    };
+    let w = (r[2] - r[0]) as usize;
+    let mut out = vec![0u8; w * (r[3] - r[1]) as usize];
+    for (i, v) in out.iter_mut().enumerate() {
+        let (x, y) = (
+            (r[0] + (i % w) as i32) as f32,
+            (r[1] + (i / w) as i32) as f32,
+        );
+        let mut k = 0u32;
+        for sy in 0..4 {
+            for sx in 0..4 {
+                k += inside(x + (sx as f32 + 0.5) / 4.0, y + (sy as f32 + 0.5) / 4.0) as u32;
+            }
+        }
+        *v = (k * 255 / 16) as u8;
+    }
+    out.iter().any(|v| *v > 0).then_some((r, out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -388,6 +488,25 @@ mod tests {
             (2..10).all(|k| !inside(20 + k, 20 + k)),
             "not the diagonal line"
         );
+    }
+
+    #[test]
+    fn selections_add_up_and_cut() {
+        let a = polygon(&[[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]], 64).unwrap();
+        assert_eq!(a.0, [0, 0, 11, 11]);
+        assert_eq!(at(&a, 5, 5), 255);
+        assert_eq!(at(&a, 10, 5), 0);
+        let b = polygon(&[[20.0, 0.0], [30.0, 0.0], [30.0, 10.0], [20.0, 10.0]], 64).unwrap();
+        let both = combine(Some(&a), &b, Combine::Add).unwrap();
+        assert_eq!(
+            (at(&both, 5, 5), at(&both, 25, 5), at(&both, 15, 5)),
+            (255, 255, 0)
+        );
+        let hole = polygon(&[[2.0, 2.0], [6.0, 2.0], [6.0, 6.0], [2.0, 6.0]], 64).unwrap();
+        let cut = combine(Some(&both), &hole, Combine::Subtract).unwrap();
+        assert_eq!((at(&cut, 4, 4), at(&cut, 8, 8)), (0, 255));
+        assert!(combine(Some(&hole), &a, Combine::Subtract).is_none());
+        assert_eq!(combine(Some(&a), &b, Combine::Replace).unwrap().0, b.0);
     }
 
     #[test]

@@ -178,6 +178,10 @@ pub struct LayerArgs {
     /// Path: back to its first point.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub closed: Option<bool>,
+    /// Path: its inside filled with this colour, "#rrggbb" (a shape of any outline: a swoosh,
+    /// a flame, a shark fin; "" = not filled). width 0 = no line around it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
     /// Border: its bands from the piece's edge inwards, each `width` texels of `color`
     /// ([{"width": 6, "color": "#a0a0a0"}, {"width": 8, "color": "#d01010"}]: 6 px of grey
     /// along the edge, then 8 px of red). Exact to the texel, the same width all round, no gap.
@@ -358,9 +362,11 @@ pub struct DrawOpArgs {
     /// texels x0..x1-1, y0..y1-1), "line" (through the points' texels, `width` thick; 1 without
     /// antialias = one texel, no gap), "polygon" (filled; its corners in texel-corner
     /// coordinates, a texel is in when its centre is) or "bucket" (a paint bucket from the one
-    /// point: the area of its piece up to the mesh lines, see `bounds`).
+    /// point: the area of its piece up to the mesh lines, see `bounds`) or "selection" (what
+    /// the user selected with the lasso or the magic wand; no points).
     pub shape: String,
     /// Texture texels [x, y].
+    #[serde(default)]
     pub points: Vec<[f32; 2]>,
     /// "#rrggbb" (default white).
     #[serde(default, skip_serializing_if = "Option::is_none")]

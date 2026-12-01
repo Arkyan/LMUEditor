@@ -871,7 +871,16 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
             smooth,
             closed,
             place,
+            fill,
         } => {
+            if !material_only {
+                field(ui, texts::FIELD_PATH_FILL, |ui| {
+                    optional(ui, "", fill, [245, 245, 245]);
+                    if let Some(c) = fill {
+                        color(ui, c, palette);
+                    }
+                });
+            }
             if !material_only {
                 // Its colours, in equal parts along it.
                 let mut remove = None;
@@ -907,7 +916,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
                 });
             }
             field(ui, texts::FIELD_THICKNESS, |ui| {
-                number(ui, width, 0.5, " px", (0.5, 2048.0));
+                number(ui, width, 0.5, " px", (0.0, 2048.0));
             });
             field(ui, "", |ui| {
                 ui.checkbox(smooth, RichText::new(texts::PATH_SMOOTH).size(12.5));

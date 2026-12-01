@@ -197,6 +197,18 @@ pub struct Viewer {
     pub note_live: Option<Vec<[f32; 2]>>,
     /// Lines a layer being moved snapped to: (vertical, texel).
     pub guides: Vec<(bool, f32)>,
+    /// The points of the selected path (texels), with handles to drag them; `closed`: its
+    /// last point joins its first.
+    pub path_points: Vec<Vec2>,
+    pub path_closed: bool,
+    /// The point being dragged.
+    path_drag: Option<usize>,
+    /// The pen's line being drawn (texels).
+    pub pen_live: Option<Vec<[f32; 2]>>,
+    /// The lasso being drawn (texels).
+    pub lasso_live: Option<Vec<[f32; 2]>>,
+    /// What is selected: a tint and a dashed edge, over its box (texels).
+    selection: Option<([i32; 4], egui::TextureHandle)>,
     /// The left button is down painting; where it was last.
     painting: Option<Vec2>,
 }
@@ -219,6 +231,19 @@ pub enum PaintEvent {
     Up(Vec2),
 }
 
+/// A drag of a point of the selected path, or a point added or removed.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PathEvent {
+    Begin,
+    /// Point `i` is now there (texels).
+    Move(usize, Vec2),
+    /// A point inserted at index `i` (a double-click, or Alt + click, on the line).
+    Insert(usize, Vec2),
+    /// Point `i` removed (a right-click on it).
+    Remove(usize),
+    End,
+}
+
 /// What happened in the view this frame.
 pub struct ViewInfo {
     /// Physical screen pixels per texel.
@@ -230,6 +255,7 @@ pub struct ViewInfo {
     pub hovered_pin: Option<String>,
     pub gizmo_events: Vec<GizmoEvent>,
     pub paint: Vec<PaintEvent>,
+    pub path_events: Vec<PathEvent>,
 }
 
 impl Viewer {
@@ -285,6 +311,49 @@ impl Viewer {
                 ),
             })
             .collect();
+    }
+
+    /// Shows the selection (`None`: nothing selected).
+    pub fn set_selection(&mut self, ctx: &egui::Context, sel: Option<&lmueditor_core::fill::Area>) {
+        self.selection = sel.map(|(r, cover)| {
+            let (w, h) = ((r[2] - r[0]) as usize, (r[3] - r[1]) as usize);
+            let at = |x: i64, y: i64| -> u8 {
+                if x < 0 || y < 0 || x >= w as i64 || y >= h as i64 {
+                    0
+                } else {
+                    cover[y as usize * w + x as usize]
+                }
+            };
+            let mut rgba = vec![0u8; w * h * 4];
+            for y in 0..h {
+                for x in 0..w {
+                    let v = cover[y * w + x];
+                    if v == 0 {
+                        continue;
+                    }
+                    let (xi, yi) = (x as i64, y as i64);
+                    let edge = v < 255
+                        || at(xi - 1, yi) == 0
+                        || at(xi + 1, yi) == 0
+                        || at(xi, yi - 1) == 0
+                        || at(xi, yi + 1) == 0;
+                    let p = &mut rgba[(y * w + x) * 4..][..4];
+                    if edge {
+                        // Dashes of black and white along the edge.
+                        let c = if ((x + y) / 3) % 2 == 0 { 255 } else { 0 };
+                        p.copy_from_slice(&[c, c, c, 255]);
+                    } else {
+                        p.copy_from_slice(&[91, 155, 255, 46]);
+                    }
+                }
+            }
+            let tex = ctx.load_texture(
+                "selection",
+                egui::ColorImage::from_rgba_unmultiplied([w, h], &rgba),
+                TEX_OPTIONS,
+            );
+            (*r, tex)
+        });
     }
 
     /// Frames a texture box on the next frame.
@@ -466,6 +535,18 @@ impl Viewer {
                 Color32::WHITE,
             );
         }
+        if let Some((r, tex)) = &self.selection {
+            let s = Rect::from_min_max(
+                self.to_screen(rect, Vec2::new(r[0] as f32, r[1] as f32)),
+                self.to_screen(rect, Vec2::new(r[2] as f32, r[3] as f32)),
+            );
+            painter.image(
+                tex.id(),
+                s,
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        }
         // Pixel grid when a texel is big enough to aim at.
         if pixel_zoom >= 16.0 {
             let a = self.to_texture(rect, rect.min);
@@ -580,7 +661,83 @@ impl Viewer {
         pixel_zoom: f32,
     ) {
         self.draw_texture(painter, rect, pixel_zoom);
+        self.draw_pen(painter, rect, _ui.input(|i| i.pointer.hover_pos()));
         self.draw_pins(painter, rect, pins, None);
+    }
+
+    /// Squares on the points of the selected path, the one under the pointer bigger.
+    fn draw_path_handles(&self, painter: &egui::Painter, rect: Rect, pointer: Option<Pos2>) {
+        for (i, q) in self.path_points.iter().enumerate() {
+            let c = self.to_screen(rect, *q);
+            let hot = self.path_drag == Some(i) || pointer.is_some_and(|p| p.distance(c) <= 7.0);
+            let r = Rect::from_center_size(c, Vec2::splat(if hot { 10.0 } else { 7.0 }));
+            painter.rect(
+                r,
+                1.0,
+                if hot { theme::ACCENT } else { theme::TEXT },
+                Stroke::new(1.5, theme::ACCENT),
+                egui::StrokeKind::Middle,
+            );
+        }
+    }
+
+    /// The pen's line being drawn: its points, and a line to the pointer.
+    fn draw_pen(&self, painter: &egui::Painter, rect: Rect, pointer: Option<Pos2>) {
+        if let Some(pts) = &self.lasso_live {
+            let mut screen: Vec<Pos2> = pts
+                .iter()
+                .map(|p| self.to_screen(rect, Vec2::new(p[0], p[1])))
+                .collect();
+            if let Some(f) = screen.first().copied() {
+                screen.push(f);
+            }
+            painter.add(egui::Shape::line(
+                screen.clone(),
+                Stroke::new(3.0, theme::BG),
+            ));
+            painter.add(egui::Shape::dashed_line(
+                &screen,
+                Stroke::new(1.5, Color32::WHITE),
+                5.0,
+                4.0,
+            ));
+        }
+        let Some(pts) = &self.pen_live else { return };
+        let screen: Vec<Pos2> = pts
+            .iter()
+            .map(|p| self.to_screen(rect, Vec2::new(p[0], p[1])))
+            .collect();
+        if screen.len() > 1 {
+            painter.add(egui::Shape::line(
+                screen.clone(),
+                Stroke::new(3.0, theme::BG),
+            ));
+            painter.add(egui::Shape::line(
+                screen.clone(),
+                Stroke::new(1.5, theme::ACCENT),
+            ));
+        }
+        if let (Some(last), Some(p)) = (screen.last(), pointer) {
+            painter.add(egui::Shape::dashed_line(
+                &[*last, p],
+                Stroke::new(1.5, theme::ACCENT),
+                5.0,
+                4.0,
+            ));
+        }
+        for (i, c) in screen.iter().enumerate() {
+            // The first point: a click on it closes the shape.
+            let close =
+                i == 0 && screen.len() > 2 && pointer.is_some_and(|p| p.distance(*c) <= 8.0);
+            let r = Rect::from_center_size(*c, Vec2::splat(if close { 12.0 } else { 7.0 }));
+            painter.rect(
+                r,
+                1.0,
+                if i == 0 { theme::ACCENT } else { theme::TEXT },
+                Stroke::new(1.5, theme::BG),
+                egui::StrokeKind::Middle,
+            );
+        }
     }
 
     /// The tool's outline under the cursor: its size on the texture, and a cross at its point.
@@ -631,6 +788,7 @@ impl Viewer {
             hovered_pin: None,
             gizmo_events: Vec::new(),
             paint: Vec::new(),
+            path_events: Vec::new(),
         };
         if self.base.is_none() {
             return info;
@@ -772,17 +930,81 @@ impl Viewer {
         } else {
             None
         };
-        // Handles of the selected image or text (under the pins).
+        // Points of the selected path: dragged, added (double-click on the line), removed
+        // (right-click).
+        let handles: Vec<Pos2> = self
+            .path_points
+            .iter()
+            .map(|q| self.to_screen(rect, *q))
+            .collect();
+        let handle_at = |p: Pos2| handles.iter().position(|q| q.distance(p) <= 7.0);
         let press = ui.input(|i| i.pointer.press_origin());
+        if resp.drag_started_by(egui::PointerButton::Primary)
+            && pin_under.is_none()
+            && let Some(i) = press.and_then(handle_at)
+        {
+            self.path_drag = Some(i);
+            info.path_events.push(PathEvent::Begin);
+        }
+        let path_dragging = self.path_drag.is_some();
+        if let Some(i) = self.path_drag {
+            if let Some(p) = pointer {
+                info.path_events
+                    .push(PathEvent::Move(i, self.to_texture(rect, p)));
+            }
+            if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+                info.path_events.push(PathEvent::End);
+                self.path_drag = None;
+            }
+        }
+        let mut on_path_line = false;
+        if !self.path_points.is_empty()
+            && let Some(p) = resp.interact_pointer_pos().or(pointer)
+        {
+            if resp.secondary_clicked()
+                && let Some(i) = handle_at(p)
+            {
+                info.path_events.push(PathEvent::Remove(i));
+                on_path_line = true;
+            } else if (resp.double_clicked() || (resp.clicked() && ui.input(|i| i.modifiers.alt)))
+                && handle_at(p).is_none()
+            {
+                // The nearest segment, if the click is on it.
+                let pts = &handles;
+                let n = pts.len();
+                let segs = if self.path_closed {
+                    n
+                } else {
+                    n.saturating_sub(1)
+                };
+                let mut best: Option<(usize, f32)> = None;
+                for s in 0..segs {
+                    let (a, b) = (pts[s], pts[(s + 1) % n]);
+                    let ab = b - a;
+                    let t = ((p - a).dot(ab) / ab.length_sq().max(1e-3)).clamp(0.0, 1.0);
+                    let d = (a + ab * t).distance(p);
+                    if d <= 8.0 && best.is_none_or(|bb| d < bb.1) {
+                        best = Some((s, d));
+                    }
+                }
+                if let Some((s, _)) = best {
+                    info.path_events
+                        .push(PathEvent::Insert(s + 1, self.to_texture(rect, p)));
+                    on_path_line = true;
+                }
+            }
+        }
+        // Handles of the selected image or text (under the pins).
         if resp.drag_started()
             && pin_under.is_none()
+            && !path_dragging
             && let (Some(g), Some(start)) = (self.gizmo, press)
             && let Some(grip) = self.grip_at(rect, &g, start)
         {
             self.gizmo_drag = Some((grip, start, g));
             info.gizmo_events.push(GizmoEvent::Begin);
         }
-        let gizmo_dragging = self.gizmo_drag.is_some();
+        let gizmo_dragging = self.gizmo_drag.is_some() || path_dragging;
         if let Some((grip, start, g0)) = self.gizmo_drag {
             if let Some(ptr) = pointer {
                 let c0 = self.to_screen(rect, g0.center);
@@ -862,7 +1084,7 @@ impl Viewer {
             _ => None,
         };
         info.hovered_pin = pin_under.clone();
-        if resp.double_clicked() {
+        if resp.double_clicked() && !on_path_line {
             self.fit(rect);
         }
         if dragging_pin || gizmo_dragging {
@@ -897,6 +1119,7 @@ impl Viewer {
             }
         }
         if resp.secondary_clicked()
+            && !on_path_line
             && let Some((x, y)) = resp.interact_pointer_pos().and_then(to_tex)
         {
             info.pin_events.push(PinEvent::Add(x, y));
@@ -946,6 +1169,7 @@ impl Viewer {
             }
         }
 
+        self.draw_path_handles(&painter, rect, pointer);
         self.draw_pins(&painter, rect, pins, pin_under.as_deref());
 
         info

@@ -377,6 +377,17 @@ impl Cover {
         }
     }
 
+    /// Each texel's coverage times `w` (0 to 1): a stroke kept in a selection.
+    pub fn weight(&mut self, w: impl Fn(i32, i32) -> f32) {
+        let r = self.rect;
+        let width = (r[2] - r[0]).max(1) as usize;
+        for (i, c) in self.data.iter_mut().enumerate() {
+            if *c > 0.0 {
+                *c *= w(r[0] + (i % width) as i32, r[1] + (i / width) as i32).clamp(0.0, 1.0);
+            }
+        }
+    }
+
     /// Keeps only the texels `keep` accepts (inside a piece...).
     pub fn keep(&mut self, keep: impl Fn(i32, i32) -> bool) {
         let r = self.rect;

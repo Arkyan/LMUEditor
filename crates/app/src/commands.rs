@@ -69,6 +69,8 @@ pub struct Target<'a> {
     pub wire: Option<&'a [u8]>,
     /// The texture as shown (the bucket by colour).
     pub color_at: Option<&'a dyn Fn(u32, u32) -> [u8; 4]>,
+    /// What the user selected (lasso, magic wand).
+    pub selection: Option<&'a fill::Area>,
 }
 
 fn check_piece(pieces: &Pieces, piece: u16) -> Result<Option<u16>, String> {
@@ -286,7 +288,11 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
             smooth,
             closed,
             place,
+            fill,
         } => {
+            if let Some(v) = optional_color(&a.fill)? {
+                *fill = v;
+            }
             if let Some(v) = color {
                 *colors = vec![v];
             }
@@ -301,7 +307,7 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
                 *colors = parsed;
             }
             if let Some(w) = a.width {
-                *width = w.clamp(0.5, 2048.0);
+                *width = w.clamp(0.0, 2048.0);
             }
             if let Some(v) = a.smooth {
                 *smooth = v;
@@ -517,7 +523,7 @@ pub fn resolve_logo(a: &mut LayerArgs, logos_dir: &std::path::Path) -> Result<()
 
 /// A path's points given on the texture: its centre (the middle of their box) and the points
 /// from it.
-fn path_points(abs: &[[f32; 2]]) -> Result<([f32; 2], Vec<[f32; 2]>), String> {
+pub fn path_points(abs: &[[f32; 2]]) -> Result<([f32; 2], Vec<[f32; 2]>), String> {
     if abs.len() < 2 {
         return Err("points: at least two".into());
     }
@@ -618,6 +624,7 @@ pub fn new_layer(
                     smooth: true,
                     closed: false,
                     place,
+                    fill: None,
                 },
             )
         }
@@ -767,6 +774,13 @@ fn draw_ops(a: &DrawArgs, t: &Target) -> Result<Vec<draw::Op>, String> {
                         points: o.points.clone(),
                     }
                 }
+                "selection" => {
+                    let (rect, cover) = t
+                        .selection
+                        .cloned()
+                        .ok_or_else(|| at("selection: the user has selected nothing".into()))?;
+                    draw::Shape::Mask { rect, cover }
+                }
                 "bucket" | "fill" => {
                     let [p] = o.points.as_slice() else {
                         return Err(at("bucket: one point, where to fill from".into()));
@@ -878,6 +892,18 @@ pub fn draw_on(
         },
     };
     canvas.draw(ops, t.pieces.size);
+    save_drawing(canvas, layer, name, piece, t)
+}
+
+/// A drawing saved as a new PNG of the livery's sources, and its layer placed on it 1:1: `layer`
+/// drawn again, or a new one (named `name`, cut to `piece`).
+pub fn save_drawing(
+    canvas: draw::Canvas,
+    layer: Option<&EditLayer>,
+    name: Option<&str>,
+    piece: Option<u16>,
+    t: &mut Target,
+) -> Result<EditLayer, String> {
     let (w, h) = canvas.image.dimensions();
     if w == 0 || h == 0 {
         return Err(EMPTY_DRAWING.into());

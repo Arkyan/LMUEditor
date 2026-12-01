@@ -132,6 +132,26 @@ la texture, le maillage (`W`) affiché ou non.
 | Pipette | `I` | prend la couleur d'un pixel (`Alt` + clic avec les autres outils) |
 | Annoter pour Claude | `A` | des traits droits, comme à la règle (main levée en option), pour montrer quelque chose au Claude intégré : « un liseré le long de mon trait », « le logo ici ». Ils sont gardés avec la livrée, jamais exportés ; Claude les lit (`list_annotations`, leurs points servent tels quels à un tracé), les voit (`render_region`, overlay `annotations`) et peut les retirer (`remove_annotations`) |
 
+| Lasso | `Q` | sélectionne une zone tracée à la main |
+| Baguette magique | `J` | sélectionne d'un clic une face du maillage, une couleur ou une pièce |
+| Plume | `C` | lignes et formes point par point : un clic par point, un clic sur le premier pour fermer, double-clic ou `Entrée` pour finir, `Retour arrière` retire le dernier, `Échap` annule ; « Remplir » en fait une forme pleine, « Courbe » la lisse |
+
+**Sélection** : `Maj` ajoute à la sélection, `Alt` en retire, `Échap` la retire. La peinture,
+le pot de peinture et la gomme restent dedans ; la barre du haut la remplit de la couleur, l'efface
+du calque de dessin sélectionné, ou en fait un calque à part (« Copier en calque » : ce que la
+texture montre là). Claude remplit « ta sélection » avec `draw` (forme `selection`).
+
+**Formes et tracés modifiables** : avec la sélection, les points du tracé ou de la forme
+sélectionnés se déplacent à la souris ; un double-clic (ou `Alt` + clic) sur un trait ajoute un
+point, un clic droit sur un point le retire. Dans l'inspecteur, « Remplissage » remplit
+l'intérieur, une épaisseur de 0 retire le trait. Claude dessine les mêmes formes (`fill` d'un
+calque `path`).
+
+**Historique** (bouton à côté de Annuler / Rétablir) : chaque modification nommée (« Ajout :
+logo », « Déplacement : 87 »...) ; un clic sur une étape y revient. La livrée s'**enregistre toute
+seule** 30 secondes après une modification, quand rien n'est en cours : une coupure ne perd presque
+rien.
+
 La barre du haut règle la couleur (avec celles de la livrée en un clic), la taille (`[` et `]`),
 l'opacité, la limite du pot de peinture, « Règle » (le crayon et le pinceau tracent des traits
 droits, `Maj` par pas de 15°) et « Rester dans la pièce » : le trait ne déborde pas

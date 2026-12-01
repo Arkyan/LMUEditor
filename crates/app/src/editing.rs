@@ -11,6 +11,7 @@ use lmueditor_core::edit::{self, Assets, Clip, EditLayer, Kind, Placement, Raste
 use lmueditor_core::pieces::Pieces;
 use lmueditor_core::profile::Profile;
 
+use crate::texts;
 use crate::viewer::{Gizmo, GizmoEvent};
 
 /// Changes kept for undo.
@@ -35,6 +36,71 @@ pub struct Snapshot {
     pub template: Vec<bool>,
     /// The user's strokes for Claude.
     pub annotations: Vec<lmueditor_core::annotations::Annotation>,
+}
+
+/// What changed from `a` to `b`, in a few words, for the history.
+pub fn describe(a: &Snapshot, b: &Snapshot) -> String {
+    let added: Vec<&EditLayer> = b
+        .layers
+        .iter()
+        .filter(|l| !a.layers.iter().any(|o| o.id == l.id))
+        .collect();
+    let removed: Vec<&EditLayer> = a
+        .layers
+        .iter()
+        .filter(|l| !b.layers.iter().any(|o| o.id == l.id))
+        .collect();
+    let changed: Vec<(&EditLayer, &EditLayer)> = b
+        .layers
+        .iter()
+        .filter_map(|l| {
+            let o = a.layers.iter().find(|o| o.id == l.id)?;
+            (o != l).then_some((o, l))
+        })
+        .collect();
+    match (added.as_slice(), removed.as_slice(), changed.as_slice()) {
+        ([l], [], _) => return texts::history_added(&l.name),
+        (many, [], _) if !many.is_empty() => return texts::history_added_many(many.len()),
+        ([], [l], _) => return texts::history_removed(&l.name),
+        ([], many, _) if !many.is_empty() => return texts::history_removed_many(many.len()),
+        ([], [], [(o, l)]) => {
+            let only_moved = match (o.placement(), l.placement()) {
+                (Some(p), Some(q)) if (p.x, p.y) != (q.x, q.y) => {
+                    let mut back = (*l).clone();
+                    if let Some(r) = back.placement_mut() {
+                        r.x = p.x;
+                        r.y = p.y;
+                    }
+                    back == **o
+                }
+                _ => false,
+            };
+            return if only_moved {
+                texts::history_moved(&l.name)
+            } else if o.name != l.name {
+                texts::history_renamed(&l.name)
+            } else if o.visible != l.visible {
+                texts::history_shown(&l.name, l.visible)
+            } else {
+                texts::history_changed(&l.name)
+            };
+        }
+        ([], [], many) if !many.is_empty() => return texts::history_changed_many(many.len()),
+        _ => {}
+    }
+    if a.layers != b.layers {
+        texts::HISTORY_ORDER.to_owned()
+    } else if a.folders != b.folders {
+        texts::HISTORY_FOLDERS.to_owned()
+    } else if a.base != b.base {
+        texts::HISTORY_BASE.to_owned()
+    } else if a.template != b.template {
+        texts::HISTORY_TEMPLATE.to_owned()
+    } else if a.annotations != b.annotations {
+        texts::HISTORY_ANNOTATIONS.to_owned()
+    } else {
+        texts::HISTORY_OTHER.to_owned()
+    }
 }
 
 /// Lines a layer being moved snaps to (texels): its centre or edges land on them when within
@@ -106,8 +172,9 @@ pub struct Editing {
     pub picking: Option<Pick>,
     /// Layers that could not be drawn, and why.
     pub errors: HashMap<u32, String>,
-    undo: Vec<Snapshot>,
-    redo: Vec<Snapshot>,
+    /// The livery before each change, and what the change was.
+    undo: Vec<(Snapshot, String)>,
+    redo: Vec<(Snapshot, String)>,
     committed: Option<Snapshot>,
     /// The layer as it was when a drag of its handles began.
     drag_origin: Option<EditLayer>,
@@ -456,7 +523,8 @@ impl Editing {
             None => self.committed = Some(now.clone()),
             Some(c) if c != now && idle => {
                 let before = self.committed.replace(now.clone()).unwrap_or_default();
-                self.undo.push(before);
+                let label = describe(&before, now);
+                self.undo.push((before, label));
                 if self.undo.len() > HISTORY {
                     self.undo.remove(0);
                 }
@@ -479,12 +547,20 @@ impl Editing {
         !self.redo.is_empty()
     }
 
+    /// What the changes were: those done (the last first), those undone (the next first).
+    pub fn history(&self) -> (Vec<&str>, Vec<&str>) {
+        (
+            self.undo.iter().rev().map(|(_, l)| l.as_str()).collect(),
+            self.redo.iter().rev().map(|(_, l)| l.as_str()).collect(),
+        )
+    }
+
     /// The livery as it was before the last change (`now` is how it is), to restore.
     pub fn undo(&mut self, now: Snapshot) -> Option<Snapshot> {
         self.record(&now, true);
-        let prev = self.undo.pop()?;
+        let (prev, label) = self.undo.pop()?;
         let now = self.committed.take().unwrap_or(now);
-        self.redo.push(now);
+        self.redo.push((now, label));
         self.committed = Some(prev.clone());
         self.keep_selection(&prev.layers);
         Some(prev)
@@ -492,8 +568,8 @@ impl Editing {
 
     /// The livery as it was before the last undo, to restore.
     pub fn redo(&mut self, now: Snapshot) -> Option<Snapshot> {
-        let next = self.redo.pop()?;
-        self.undo.push(now);
+        let (next, label) = self.redo.pop()?;
+        self.undo.push((now, label));
         self.committed = Some(next.clone());
         self.keep_selection(&next.layers);
         Some(next)
@@ -592,6 +668,38 @@ fn roomiest(pieces: &Pieces, id: u16, [x0, y0, x1, y1]: [u32; 4]) -> (f32, f32, 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_names_each_change() {
+        let mut e = Editing::default();
+        let s0 = snap(&[layer(1, 0.0)]);
+        e.record(&s0, true);
+        let s1 = snap(&[layer(1, 0.0), layer(2, 0.0)]);
+        e.record(&s1, true);
+        let s2 = snap(&[layer(1, 0.0), layer(2, 30.0)]);
+        e.record(&s2, true);
+        let mut hidden = layer(2, 30.0);
+        hidden.visible = false;
+        let s3 = snap(&[layer(1, 0.0), hidden]);
+        e.record(&s3, true);
+        let s4 = snap(&[layer(1, 0.0)]);
+        e.record(&s4, true);
+        let (done, undone) = e.history();
+        assert_eq!(
+            done,
+            [
+                "Suppression : l2",
+                "Masqué : l2",
+                "Déplacement : l2",
+                "Ajout : l2"
+            ]
+        );
+        assert!(undone.is_empty());
+        e.undo(s4.clone());
+        let (done, undone) = e.history();
+        assert_eq!(done.len(), 3);
+        assert_eq!(undone, ["Suppression : l2"]);
+    }
 
     fn layer(id: u32, x: f32) -> EditLayer {
         EditLayer {

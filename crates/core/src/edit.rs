@@ -189,6 +189,10 @@ pub enum Kind {
         #[serde(default)]
         closed: bool,
         place: Placement,
+        /// Its inside filled with this colour (a shape): the line closed for it. The line is
+        /// drawn over it unless `width` is 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<[u8; 3]>,
     },
     /// A line (or lines) of text. `font` is a file name of the Windows fonts folder
     /// (`ariblk.ttf`) or a font file of the livery folder; `size` is the font size in pixels.
@@ -1320,12 +1324,16 @@ fn render_path(
     colors: &[[u8; 3]],
     smooth: bool,
     closed: bool,
+    fill: Option<[u8; 3]>,
 ) -> Option<(image::RgbaImage, [f32; 2])> {
+    // A filled shape: closed.
+    let closed = closed || fill.is_some();
     let line = path_line(points, smooth, closed);
-    if line.len() < 2 || colors.is_empty() {
+    if line.len() < 2 || (colors.is_empty() && fill.is_none()) {
         return None;
     }
-    let hw = (width / 2.0).max(0.25);
+    let stroke = width > 0.0 && !colors.is_empty();
+    let hw = if stroke { (width / 2.0).max(0.25) } else { 0.0 };
     let [bx0, by0, bx1, by1] = line_bounds(&line, hw + 2.0)?;
     let (ox, oy) = (bx0.floor(), by0.floor());
     let w = ((bx1 - ox).ceil() as u32).clamp(1, 8192);
@@ -1365,13 +1373,66 @@ fn render_path(
     let total = done.max(1e-3);
     let k = colors.len();
     let mut img = image::RgbaImage::new(w, h);
-    for (i, p) in img.pixels_mut().enumerate() {
-        let a = (hw - dist[i] + 0.5).clamp(0.0, 1.0);
-        if a <= 0.0 {
-            continue;
+    // The inside: the share of 4 x 4 samples of each texel inside the closed line.
+    if let Some(fc) = fill
+        && line.len() >= 3
+    {
+        let inside = |x: f32, y: f32| {
+            let mut wn = 0i32;
+            for s in line.windows(2) {
+                let (a, b) = (s[0], s[1]);
+                let side = (b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1]);
+                if a[1] <= y {
+                    if b[1] > y && side > 0.0 {
+                        wn += 1;
+                    }
+                } else if b[1] <= y && side < 0.0 {
+                    wn -= 1;
+                }
+            }
+            wn != 0
+        };
+        let rows: Vec<Vec<u8>> = (0..h)
+            .into_par_iter()
+            .map(|y| {
+                (0..w)
+                    .map(|x| {
+                        let mut n = 0u32;
+                        for sy in 0..4 {
+                            for sx in 0..4 {
+                                let px = ox + x as f32 + (sx as f32 + 0.5) / 4.0;
+                                let py = oy + y as f32 + (sy as f32 + 0.5) / 4.0;
+                                n += inside(px, py) as u32;
+                            }
+                        }
+                        (n * 255 / 16) as u8
+                    })
+                    .collect()
+            })
+            .collect();
+        for (y, row) in rows.iter().enumerate() {
+            for (x, a) in row.iter().enumerate() {
+                if *a > 0 {
+                    img.put_pixel(x as u32, y as u32, image::Rgba([fc[0], fc[1], fc[2], *a]));
+                }
+            }
         }
-        let c = colors[(((along[i] / total) * k as f32) as usize).min(k - 1)];
-        *p = image::Rgba([c[0], c[1], c[2], (a * 255.0).round() as u8]);
+    }
+    if stroke {
+        for (i, p) in img.pixels_mut().enumerate() {
+            let a = (hw - dist[i] + 0.5).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let c = colors[(((along[i] / total) * k as f32) as usize).min(k - 1)];
+            // Over the fill.
+            let (sa, da) = (a, p.0[3] as f32 / 255.0);
+            let oa = sa + da * (1.0 - sa);
+            for (d, sc) in p.0[..3].iter_mut().zip(c) {
+                *d = ((sc as f32 * sa + *d as f32 * da * (1.0 - sa)) / oa).round() as u8;
+            }
+            p.0[3] = (oa * 255.0).round() as u8;
+        }
     }
     let centre = [ox + w as f32 / 2.0, oy + h as f32 / 2.0];
     Some((img, centre))
@@ -1741,8 +1802,10 @@ pub fn rasterize(
             smooth,
             closed,
             place,
+            fill,
         } => {
-            let Some((img, [ox, oy])) = render_path(points, *width, colors, *smooth, *closed)
+            let Some((img, [ox, oy])) =
+                render_path(points, *width, colors, *smooth, *closed, *fill)
             else {
                 return Ok(None);
             };
@@ -1878,8 +1941,9 @@ pub(crate) fn drawing(
             colors,
             smooth,
             closed,
+            fill,
             ..
-        } => render_path(points, *width, colors, *smooth, *closed).map(|(img, _)| img),
+        } => render_path(points, *width, colors, *smooth, *closed, *fill).map(|(img, _)| img),
         Kind::Image {
             file,
             width,
@@ -1995,6 +2059,39 @@ mod tests {
             material_only: false,
             style: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_filled_path_is_a_shape() {
+        // A triangle, filled red, no line around it.
+        let (img, _) = render_path(
+            &[[0.0, 0.0], [40.0, 0.0], [0.0, 40.0]],
+            0.0,
+            &[[0, 0, 0]],
+            false,
+            false,
+            Some([255, 0, 0]),
+        )
+        .unwrap();
+        let at = |x: u32, y: u32| img.get_pixel(x, y).0;
+        // The box starts 2 texels before the shape.
+        assert_eq!(at(2 + 5, 2 + 5), [255, 0, 0, 255]);
+        assert_eq!(at(2 + 35, 2 + 35)[3], 0);
+        // On the slanted side: a smooth edge.
+        let edge = at(2 + 20, 2 + 19)[3];
+        assert!(edge > 0 && edge < 255, "{edge}");
+        // With a white line 4 wide: white on the edge, red inside.
+        let (img, _) = render_path(
+            &[[0.0, 0.0], [40.0, 0.0], [0.0, 40.0]],
+            4.0,
+            &[[255, 255, 255]],
+            false,
+            false,
+            Some([255, 0, 0]),
+        )
+        .unwrap();
+        assert_eq!(img.get_pixel(4 + 10, 4).0, [255, 255, 255, 255]);
+        assert_eq!(img.get_pixel(4 + 10, 4 + 10).0, [255, 0, 0, 255]);
     }
 
     #[test]
@@ -2639,6 +2736,7 @@ mod tests {
             &[[255, 0, 0], [255, 255, 255], [0, 0, 255]],
             false,
             false,
+            None,
         )
         .unwrap();
         let (w, h) = img.dimensions();
@@ -2668,6 +2766,7 @@ mod tests {
         // Drawn where it is placed, cut by its piece.
         let pieces = pieces();
         let layer = layer(Kind::Path {
+            fill: None,
             points: vec![[-4.0, 0.0], [4.0, 0.0]],
             width: 2.0,
             colors: vec![[10, 200, 10]],

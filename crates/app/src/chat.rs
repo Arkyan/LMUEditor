@@ -60,7 +60,9 @@ couleurs). Jamais une suite de petites zones, qui laisse des marches. Pour une f
 pixel près (un raccord, un coin, un détail), l'outil draw peint des pixels un par un, des \
 rectangles, des lignes, des polygones et un pot de peinture (shape bucket : remplit une face du \
 maillage jusqu'à ses lignes, bounds lines ou lines_included) sur un calque de dessin posé 1:1 \
-(erase pour gommer). Garde toujours les bords adoucis (antialias, par défaut) : en jeu, un \
+(erase pour gommer ; shape selection remplit ce que l'utilisateur a sélectionné au lasso ou à la \
+baguette magique, « ma sélection »). Une forme pleine de n'importe quel contour (une flamme, un \
+aileron de requin, une virgule) est un calque path avec fill (width 0 pour pas de trait). Garde toujours les bords adoucis (antialias, par défaut) : en jeu, un \
 bord en escalier de pixels se voit ; antialias false seulement pour du pixel art demandé, et \
 pour un pixel ou un rectangle aligné sur les pixels. L'utilisateur a les mêmes outils dans la barre à gauche \
 de la vue (crayon, pinceau, gomme, pot de peinture, pipette) ; zoome avec render_region sur une petite zone pour vérifier au pixel. Pour un logo, regarde d'abord la bibliothèque de logos de l'utilisateur \

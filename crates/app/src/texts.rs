@@ -947,3 +947,77 @@ pub const CENTER_DOWN: &str = "Centrer de haut en bas dans sa pièce";
 pub const ON_AXIS: &str = "Axe";
 pub const ON_AXIS_HINT: &str =
     "Sur l'axe de la voiture (le milieu du toit, du capot, de l'aileron)";
+
+// ------------------------------------------------------------------ history, autosave
+
+pub const HISTORY: &str = "Historique";
+pub const HISTORY_HINT: &str = "Les dernières modifications : cliquez sur une étape pour y revenir (Ctrl+Z / Ctrl+Y pas à pas)";
+pub const HISTORY_START: &str = "Ouverture de la livrée";
+pub const HISTORY_EMPTY: &str = "Aucune modification pour l'instant.";
+pub const HISTORY_ORDER: &str = "Ordre des calques";
+pub const HISTORY_FOLDERS: &str = "Dossiers";
+pub const HISTORY_BASE: &str = "Image de base";
+pub const HISTORY_TEMPLATE: &str = "Calques du template";
+pub const HISTORY_ANNOTATIONS: &str = "Annotations pour Claude";
+pub const HISTORY_OTHER: &str = "Modification";
+pub const AUTOSAVED: &str = "Enregistré automatiquement";
+pub fn history_added(name: &str) -> String {
+    format!("Ajout : {name}")
+}
+pub fn history_added_many(n: usize) -> String {
+    format!("Ajout de {n} calques")
+}
+pub fn history_removed(name: &str) -> String {
+    format!("Suppression : {name}")
+}
+pub fn history_removed_many(n: usize) -> String {
+    format!("Suppression de {n} calques")
+}
+pub fn history_moved(name: &str) -> String {
+    format!("Déplacement : {name}")
+}
+pub fn history_renamed(name: &str) -> String {
+    format!("Renommage : {name}")
+}
+pub fn history_shown(name: &str, shown: bool) -> String {
+    if shown {
+        format!("Affiché : {name}")
+    } else {
+        format!("Masqué : {name}")
+    }
+}
+pub fn history_changed(name: &str) -> String {
+    format!("Modification : {name}")
+}
+pub fn history_changed_many(n: usize) -> String {
+    format!("{n} calques modifiés")
+}
+pub const FIELD_PATH_FILL: &str = "Remplissage";
+
+pub const TOOL_PEN: &str = "Plume";
+pub const TOOL_PEN_HINT: &str = "Des lignes et des formes point par point : un clic par point, un clic sur le premier point pour fermer la forme, un double-clic ou Entrée pour finir, Retour arrière retire le dernier point, Échap annule. Ensuite, avec la sélection, ses points se déplacent à la souris (double-clic ou Alt + clic sur un trait : un point de plus, clic droit sur un point : le retirer).";
+pub const PEN_LINE: &str = "Trait";
+pub const PEN_WIDTH_HINT: &str = "Épaisseur du trait (0 : pas de trait, la forme seule)";
+pub const PEN_FILL: &str = "Remplir";
+pub const PEN_FILL_HINT: &str = "Remplit l'intérieur de la forme (elle se ferme)";
+pub const PEN_SMOOTH: &str = "Courbe";
+pub const PEN_SMOOTH_HINT: &str =
+    "Une courbe lisse qui passe par les points ; sinon des segments droits";
+pub const PEN_HELP: &str = "Clic : un point · clic sur le premier : fermer · double-clic ou Entrée : finir · Retour arrière : retirer · Échap : annuler";
+pub const SHAPE_NAME: &str = "Forme";
+
+pub const TOOL_LASSO: &str = "Lasso";
+pub const TOOL_LASSO_HINT: &str = "Sélectionne une zone tracée à la main : la peinture, le pot de peinture et la gomme restent dedans. Maj : ajouter à la sélection · Alt : en retirer · Échap : tout désélectionner.";
+pub const TOOL_WAND: &str = "Baguette magique";
+pub const TOOL_WAND_HINT: &str = "Sélectionne d'un clic la zone cliquée : une face du maillage, une couleur ou une pièce. Maj : ajouter · Alt : retirer · Échap : tout désélectionner.";
+pub const SEL_FILL: &str = "Remplir";
+pub const SEL_FILL_HINT: &str = "Peint la sélection dans la couleur choisie (dans le calque de dessin sélectionné, sinon un nouveau)";
+pub const SEL_ERASE: &str = "Effacer";
+pub const SEL_ERASE_HINT: &str = "Efface la sélection du calque de dessin sélectionné";
+pub const SEL_COPY: &str = "Copier en calque";
+pub const SEL_COPY_HINT: &str = "Ce que la texture montre dans la sélection devient un calque à part (pour le déplacer, le copier de l'autre côté...)";
+pub const SEL_CLEAR: &str = "Désélectionner";
+pub const SEL_CLEAR_HINT: &str = "Plus rien de sélectionné (Échap)";
+pub const SEL_COPY_NAME: &str = "Copie";
+pub const SEL_NONE: &str =
+    "Tracez (lasso) ou cliquez (baguette) une zone : Maj ajoute, Alt retire.";

@@ -92,6 +92,8 @@ pub mod icon {
     pub const FONT: char = '\u{E8D2}';
     pub const UP: char = '\u{E70E}';
     pub const UNDO: char = '\u{E7A7}';
+    /// Segoe "History".
+    pub const HISTORY: char = '\u{E81C}';
     pub const REDO: char = '\u{E7A6}';
     pub const GAME: char = '\u{E7FC}';
     pub const CHAT: char = '\u{E8BD}';
