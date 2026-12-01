@@ -562,7 +562,7 @@ fn drawn(layer: &EditLayer, pieces: &Pieces, assets: &mut Assets) -> Option<Draw
             h,
             pixels,
         } => Some((x0, y0, w, h, pixels)),
-        Raster::Fill { .. } | Raster::Material(_) => None,
+        Raster::Fill { .. } | Raster::Material(_) | Raster::Blend(..) => None,
     }
 }
 
@@ -951,7 +951,7 @@ mod tests {
                         }
                     }
                 }
-                Raster::Material(_) => {}
+                Raster::Material(_) | Raster::Blend(..) => {}
             }
         }
         let mut wrong = 0;

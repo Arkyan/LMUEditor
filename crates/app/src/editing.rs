@@ -37,6 +37,37 @@ pub struct Snapshot {
     pub annotations: Vec<lmueditor_core::annotations::Annotation>,
 }
 
+/// Lines a layer being moved snaps to (texels): its centre or edges land on them when within
+/// `tolerance`.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Snaps {
+    pub xs: Vec<f32>,
+    pub ys: Vec<f32>,
+    pub tolerance: f32,
+}
+
+/// A line a layer snapped to, shown while it is moved.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Guide {
+    /// x = `at` (else y = `at`).
+    pub vertical: bool,
+    pub at: f32,
+}
+
+/// The nearest of `targets` to one of `points` within `tol`: (target, the point's offset).
+fn nearest(points: &[f32], targets: &[f32], tol: f32) -> Option<(f32, f32)> {
+    let mut best: Option<(f32, f32, f32)> = None;
+    for &p in points {
+        for &t in targets {
+            let d = (p - t).abs();
+            if d <= tol && best.is_none_or(|b| d < b.2) {
+                best = Some((t, p, d));
+            }
+        }
+    }
+    best.map(|(t, p, _)| (t, p))
+}
+
 /// A stroke being painted, shown before it goes into its layer.
 #[derive(Debug, Clone)]
 pub enum Preview {
@@ -88,6 +119,10 @@ pub struct Editing {
     applied: Option<(Vec<EditLayer>, bool)>,
     /// A stroke being painted.
     preview: Option<Preview>,
+    /// Where a layer being moved snaps (`None`: nowhere, Alt held).
+    pub snaps: Option<Snaps>,
+    /// The lines it snapped to.
+    pub guides: Vec<Guide>,
 }
 
 impl Editing {
@@ -253,6 +288,46 @@ impl Editing {
         })
     }
 
+    /// The lines the layer `moving` snaps to: the edges and middle of its piece (the one it is
+    /// limited to, else the one under it), the car's axis, and the centres and edges of the
+    /// other placed layers.
+    pub fn snap_targets(
+        &self,
+        layers: &[EditLayer],
+        pieces: &Pieces,
+        moving: u32,
+    ) -> (Vec<f32>, Vec<f32>) {
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        let Some(l) = layers.iter().find(|l| l.id == moving) else {
+            return (xs, ys);
+        };
+        let Some(p) = l.placement() else {
+            return (xs, ys);
+        };
+        let piece = match p.clip {
+            Clip::Piece(id) => Some(id),
+            Clip::Pieces => pieces.piece_at(p.x.max(0.0) as u32, p.y.max(0.0) as u32),
+        };
+        if let Some(b) = piece.and_then(|id| pieces.piece(id)).map(|pc| pc.bbox) {
+            let [x0, y0, x1, y1] = b.map(|v| v as f32);
+            xs.extend([x0, (x0 + x1) / 2.0, x1]);
+            ys.extend([y0, (y0 + y1) / 2.0, y1]);
+        }
+        ys.push(pieces.axis2 as f32 / 2.0);
+        for o in layers.iter().filter(|o| o.id != moving && o.visible) {
+            let Some(q) = o.placement() else { continue };
+            xs.push(q.x);
+            ys.push(q.y);
+            if let Some((w, h)) = self.cache.get(&o.id).and_then(|c| c.size)
+                && q.rotation.abs() < 0.01
+            {
+                xs.extend([q.x - w / 2.0, q.x + w / 2.0]);
+                ys.extend([q.y - h / 2.0, q.y + h / 2.0]);
+            }
+        }
+        (xs, ys)
+    }
+
     /// Handles of the selected image or text.
     pub fn gizmo(&self, layers: &[EditLayer]) -> Option<Gizmo> {
         let l = layers.iter().find(|l| Some(l.id) == self.selected)?;
@@ -273,14 +348,42 @@ impl Editing {
         };
         match event {
             GizmoEvent::Begin => self.drag_origin = Some(layer.clone()),
-            GizmoEvent::End => self.drag_origin = None,
+            GizmoEvent::End => {
+                self.drag_origin = None;
+                self.guides.clear();
+            }
             GizmoEvent::Move(d) => {
+                let size = self.cache.get(&layer.id).and_then(|c| c.size);
                 if let (Some(o), Some(p)) = (
                     self.drag_origin.as_ref().and_then(|o| o.placement()),
                     layer.placement_mut(),
                 ) {
                     p.x = (o.x + d.x).round();
                     p.y = (o.y + d.y).round();
+                    self.guides.clear();
+                    if let Some(s) = &self.snaps {
+                        // Its centre, and its edges when it is not turned.
+                        let (hw, hh) = match size {
+                            Some((w, h)) if p.rotation.abs() < 0.01 => (w / 2.0, h / 2.0),
+                            _ => (0.0, 0.0),
+                        };
+                        let xs = [p.x, p.x - hw, p.x + hw];
+                        if let Some((t, at)) = nearest(&xs, &s.xs, s.tolerance) {
+                            p.x += t - at;
+                            self.guides.push(Guide {
+                                vertical: true,
+                                at: t,
+                            });
+                        }
+                        let ys = [p.y, p.y - hh, p.y + hh];
+                        if let Some((t, at)) = nearest(&ys, &s.ys, s.tolerance) {
+                            p.y += t - at;
+                            self.guides.push(Guide {
+                                vertical: false,
+                                at: t,
+                            });
+                        }
+                    }
                 }
             }
             GizmoEvent::Rotate(a) => {

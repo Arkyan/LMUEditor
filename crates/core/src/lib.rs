@@ -17,6 +17,7 @@ pub mod library;
 pub mod livery;
 pub mod logos;
 pub mod overlays;
+pub mod pattern;
 pub mod pieces;
 pub mod pins;
 pub mod profile;

@@ -280,6 +280,45 @@ pub struct LayerArgs {
     /// pattern inside a stripe, a logo cut to a band. Put it just above that layer (`above`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub clip_below: Option<bool>,
+    /// The layer's colours replaced by a pattern in its shape: {"type": "stripes", "checker",
+    /// "chevrons", "dots" (a halftone) or "camo", "size": period in texels (default 40),
+    /// "angle": degrees, "ratio": 0 to 1 (stripe width, dot diameter; default 0.5), "colors":
+    /// [{"color": "#rrggbb", "alpha": 0 to 1}] (the pattern's colour then the one between,
+    /// alpha 0 to see what is under; camo: one per shade), "fade": true (stripes or dots thin
+    /// out across the layer: a halftone fade), "seed": another camo}. "colors": [] removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<PatternArgs>,
+    /// How the layer mixes with what is under it: "normal", "multiply" (darkens: shadow, grime),
+    /// "screen" (lightens: shine), "overlay" (a texture keeping the colours), "darken",
+    /// "lighten".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PatternArgs {
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f32>,
+    pub colors: Vec<InkArgs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct InkArgs {
+    /// "#rrggbb"
+    pub color: String,
+    /// 0 to 1 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f32>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]

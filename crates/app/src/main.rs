@@ -2121,6 +2121,28 @@ impl EditorApp {
         };
         match action {
             A::None | A::Deselect | A::SaveToLogos => {}
+            A::Center(across) => {
+                if let (Some(pieces), Some(p)) = (&self.pieces, layers[i].placement_mut()) {
+                    let piece = match p.clip {
+                        edit::Clip::Piece(id) => Some(id),
+                        edit::Clip::Pieces => {
+                            pieces.piece_at(p.x.max(0.0) as u32, p.y.max(0.0) as u32)
+                        }
+                    };
+                    if let Some(b) = piece.and_then(|id| pieces.piece(id)).map(|pc| pc.bbox) {
+                        if across {
+                            p.x = ((b[0] + b[2]) as f32 / 2.0).round();
+                        } else {
+                            p.y = ((b[1] + b[3]) as f32 / 2.0).round();
+                        }
+                    }
+                }
+            }
+            A::OnAxis => {
+                if let (Some(pieces), Some(p)) = (&self.pieces, layers[i].placement_mut()) {
+                    p.y = pieces.axis2 as f32 / 2.0;
+                }
+            }
             A::Delete => {
                 layers.remove(i);
                 doc.edit.selected = None;
@@ -4399,10 +4421,26 @@ impl eframe::App for EditorApp {
         self.handle_home(home_action);
         let dialog_action = self.home.dialogs(&ctx, &mut self.templates);
         self.handle_home(dialog_action);
+        // A layer moved snaps to its piece, the axis and the other layers (Alt: freely).
+        if !gizmo_events.is_empty()
+            && let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces)
+        {
+            let free = ctx.input(|i| i.modifiers.alt);
+            doc.edit.snaps = match (free, doc.edit.selected) {
+                (false, Some(id)) => {
+                    let (xs, ys) = doc.edit.snap_targets(&doc.project.layers, pieces, id);
+                    // 8 screen points.
+                    let tolerance = 8.0 * ctx.pixels_per_point() / self.pixel_zoom.max(1e-3);
+                    Some(editing::Snaps { xs, ys, tolerance })
+                }
+                _ => None,
+            };
+        }
         if let Some(doc) = &mut self.doc {
             for e in gizmo_events {
                 doc.edit.drag(&mut doc.project.layers, e);
             }
+            self.viewer.guides = doc.edit.guides.iter().map(|g| (g.vertical, g.at)).collect();
         }
         self.handle_paint(&ctx, paint_events);
         if let Some(all) = self.paint.clear_notes.take()
@@ -5248,7 +5286,7 @@ mod tests {
                 let p = &pixels[(dy as usize * *w as usize + dx as usize) * 4..][..4];
                 (p[3] > 0).then(|| [p[0], p[1], p[2]])
             }
-            edit::Raster::Fill { .. } | edit::Raster::Material(_) => None,
+            edit::Raster::Fill { .. } | edit::Raster::Material(_) | edit::Raster::Blend(..) => None,
         })
     }
 
@@ -6114,6 +6152,106 @@ mod tests {
         // 300 x 150 from (2040, 1225): the square's edge at x 2190, sharp.
         assert_eq!(px(&h, 2189, 1300), Some([255, 210, 31, 255]));
         assert_ne!(px(&h, 2191, 1225 + 10), Some([255, 210, 31, 255]));
+        // Batch 2: a halftone fade, chevrons cut to it, a shadow in multiply, snapping.
+        let rb = h.state().pieces.as_ref().unwrap().piece(rear).unwrap().bbox;
+        let halftone = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": rear, "x": 2700, "y": 1250,
+                    "width": 400, "height": 160, "color": "#ffffff", "name": "Trame",
+                    "pattern": {"type": "dots", "size": 16, "ratio": 0.9, "fade": true,
+                        "colors": [{"color": "#ffd21f"}, {"color": "#000000", "alpha": 0}]}}),
+            )
+            .unwrap();
+        assert_eq!(halftone["layer"]["style"]["pattern"]["kind"], "dots");
+        let shadow = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": rear, "x": 2700, "y": 1400,
+                    "width": 200, "height": 60, "color": "#808080", "name": "Ombre",
+                    "blend": "multiply"}),
+            )
+            .unwrap();
+        assert_eq!(shadow["layer"]["style"]["blend"], "multiply");
+        h.run_steps(3);
+        // Multiply: the base blue (#1d3f8f) darkened by half.
+        assert_eq!(px(&h, 2700, 1400), Some([14, 31, 71, 255]));
+        // Dots on the left of the band, fewer and fewer to the right.
+        let yellow_in = |h: &Harness<'static, EditorApp>, x0: u32| {
+            (x0..x0 + 60)
+                .flat_map(|x| (1200..1300).map(move |y| (x, y)))
+                .filter(|&(x, y)| {
+                    px(h, x, y).is_some_and(|p| p[0] > 200 && p[1] > 150 && p[2] < 100)
+                })
+                .count()
+        };
+        let (left, right) = (yellow_in(&h, 2510), yellow_in(&h, 2830));
+        assert!(left > 3 * right.max(1), "{left} {right}");
+        // Moved with the mouse near the middle of its piece: it lands on it.
+        let cx = ((rb[0] + rb[2]) / 2) as f32;
+        let snap = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": rear, "x": cx + 40.0, "y": 700,
+                    "width": 120, "height": 40, "color": "#00ff88", "name": "Aimant"}),
+            )
+            .unwrap();
+        let sid = snap["id"].as_u64().unwrap() as u32;
+        h.state_mut().doc.as_mut().unwrap().edit.selected = Some(sid);
+        h.state_mut()
+            .viewer
+            .frame([cx as u32 - 300, 500, cx as u32 + 300, 900]);
+        h.run_steps(4);
+        let from = h.state().viewer.screen_pos(cx as u32 + 40, 700);
+        let to = h.state().viewer.screen_pos(cx as u32 + 3, 700);
+        h.event(egui::Event::PointerMoved(from));
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        for k in 1..=6 {
+            h.event(egui::Event::PointerMoved(
+                from + (to - from) * (k as f32 / 6.0),
+            ));
+            h.step();
+        }
+        assert!(
+            !h.state().viewer.guides.is_empty(),
+            "a guide shows while it snaps"
+        );
+        shot(&mut h, "tour_16_snap");
+        h.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(3);
+        let placed = h
+            .state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .project
+            .layers
+            .iter()
+            .find(|l| l.id == sid)
+            .and_then(|l| l.placement().copied())
+            .unwrap();
+        assert_eq!(placed.x, cx, "snapped to the middle of the piece");
+        h.state_mut().doc.as_mut().unwrap().edit.selected =
+            halftone["id"].as_u64().map(|v| v as u32);
+        h.state_mut().viewer.frame([2480, 1150, 2920, 1460]);
+        h.run_steps(4);
+        shot(&mut h, "tour_17_patterns");
+
         // The logo library: added from a file, shown in its tab, put on the livery from it
         // and by Claude by its name.
         h.state_mut().settings.logos = Some(root.join("Logos"));
@@ -6144,7 +6282,7 @@ mod tests {
         h.run_steps(2);
         let doc = h.state().doc.as_ref().unwrap();
         assert_eq!(doc.project.layers.len(), before + 1);
-        assert_eq!(doc.project.layers.last().unwrap().name, "drapeau");
+        assert!(doc.project.layers.iter().any(|l| l.name == "drapeau"));
         let by_claude = h
             .state_mut()
             .run_command(

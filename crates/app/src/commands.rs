@@ -424,6 +424,60 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
     if let Some(c) = a.clip_below {
         layer.style.clip_below = c;
     }
+    if let Some(p) = &a.pattern {
+        use lmueditor_core::pattern::{Ink, Pattern, PatternKind};
+        layer.style.pattern = if p.colors.is_empty() {
+            None
+        } else {
+            let kind = match p.kind.as_deref().map(str::trim).unwrap_or("stripes") {
+                "stripes" | "" => PatternKind::Stripes,
+                "checker" | "checks" => PatternKind::Checker,
+                "chevrons" => PatternKind::Chevrons,
+                "dots" | "halftone" => PatternKind::Dots,
+                "camo" | "camouflage" => PatternKind::Camo,
+                other => {
+                    return Err(format!(
+                        "pattern type {other:?}: stripes, checker, chevrons, dots or camo"
+                    ));
+                }
+            };
+            let inks = p
+                .colors
+                .iter()
+                .map(|c| {
+                    Ok(Ink {
+                        color: parse_color(&c.color)?,
+                        alpha: c.alpha.unwrap_or(1.0).clamp(0.0, 1.0),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            Some(Pattern {
+                kind,
+                size: p.size.unwrap_or(40.0).clamp(2.0, 2048.0),
+                angle: p.angle.unwrap_or(0.0),
+                ratio: p.ratio.unwrap_or(0.5).clamp(0.0, 1.0),
+                inks,
+                fade: p.fade.unwrap_or(false),
+                seed: p.seed.unwrap_or(0),
+            })
+        };
+    }
+    if let Some(b) = &a.blend {
+        use lmueditor_core::edit::BlendMode as B;
+        layer.style.blend = match b.trim().to_ascii_lowercase().as_str() {
+            "normal" | "" => B::Normal,
+            "multiply" => B::Multiply,
+            "screen" => B::Screen,
+            "overlay" => B::Overlay,
+            "darken" => B::Darken,
+            "lighten" => B::Lighten,
+            other => {
+                return Err(format!(
+                    "blend {other:?}: normal, multiply, screen, overlay, darken or lighten"
+                ));
+            }
+        };
+    }
     if let Some(m) = &a.material {
         layer.set_region_material(parse_material(m)?);
     }

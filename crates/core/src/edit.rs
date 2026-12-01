@@ -242,6 +242,62 @@ pub struct Style {
     /// gradient inside a stripe, a logo cut to a band.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub clip_below: bool,
+    /// Its colours replaced by a pattern (stripes, checks, dots...) in its shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<crate::pattern::Pattern>,
+    /// How its colours mix with what is under it.
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub blend: BlendMode,
+}
+
+/// How a layer's colours mix with what is under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    /// Darkens: a shadow, a grime, a carbon look over the paint.
+    Multiply,
+    /// Lightens: a shine, a glow.
+    Screen,
+    /// Contrast: a texture over the colours, keeping them.
+    Overlay,
+    Darken,
+    Lighten,
+}
+
+impl BlendMode {
+    pub fn is_normal(&self) -> bool {
+        *self == BlendMode::Normal
+    }
+
+    pub const ALL: [BlendMode; 6] = [
+        BlendMode::Normal,
+        BlendMode::Multiply,
+        BlendMode::Screen,
+        BlendMode::Overlay,
+        BlendMode::Darken,
+        BlendMode::Lighten,
+    ];
+
+    /// The colour `s` gives over `d`, before its opacity.
+    pub fn mix(self, d: u8, s: u8) -> u8 {
+        let (d, s) = (d as u32, s as u32);
+        (match self {
+            BlendMode::Normal => s,
+            BlendMode::Multiply => d * s / 255,
+            BlendMode::Screen => 255 - (255 - d) * (255 - s) / 255,
+            BlendMode::Overlay => {
+                if d < 128 {
+                    2 * d * s / 255
+                } else {
+                    255 - 2 * (255 - d) * (255 - s) / 255
+                }
+            }
+            BlendMode::Darken => d.min(s),
+            BlendMode::Lighten => d.max(s),
+        }) as u8
+    }
 }
 
 impl Style {
@@ -384,11 +440,15 @@ pub fn raster_pixels(r: &Raster, pieces: &Pieces) -> Option<(i32, i32, u32, u32,
             Some((rect[0] as i32, rect[1] as i32, w, h, px))
         }
         Raster::Material(_) => None,
+        Raster::Blend(_, r) => raster_pixels(r, pieces),
     }
 }
 
 /// `r` drawn only where `below` draws (its alpha times the one of `below`).
 pub fn clip_to(r: &Raster, below: &Raster, pieces: &Pieces) -> Option<Raster> {
+    if let Raster::Blend(m, inner) = r {
+        return Some(Raster::Blend(*m, Box::new(clip_to(inner, below, pieces)?)));
+    }
     let (x0, y0, w, h, mut px) = raster_pixels(r, pieces)?;
     let n = pieces.size as i32;
     px.par_chunks_mut(w as usize * 4)
@@ -619,6 +679,8 @@ pub enum Raster {
     /// Where a layer sets its material without drawing (`material_only`): the region map uses
     /// its shape, the texture never sees it.
     Material(Box<Raster>),
+    /// Mixed with what is under it in a blend mode.
+    Blend(BlendMode, Box<Raster>),
 }
 
 impl Raster {
@@ -632,7 +694,7 @@ impl Raster {
                 (y0 + *h as i32).clamp(0, size as i32) as u32,
             ],
             Raster::Fill { rect, .. } => rect.map(|v| v.min(size)),
-            Raster::Material(r) => return r.bbox(size),
+            Raster::Material(r) | Raster::Blend(_, r) => return r.bbox(size),
         };
         (r[2] > r[0] && r[3] > r[1]).then_some(r)
     }
@@ -664,7 +726,7 @@ impl Raster {
                     0
                 }
             }
-            Raster::Material(r) => r.alpha_at(x, y, labels, size),
+            Raster::Material(r) | Raster::Blend(_, r) => r.alpha_at(x, y, labels, size),
         }
     }
 }
@@ -1733,6 +1795,23 @@ pub fn rasterize(
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
     };
+    // A pattern instead of its colours, in its shape.
+    let raster = match &layer.style.pattern {
+        Some(p) if !layer.material_only => match raster_pixels(&raster, pieces) {
+            Some((x0, y0, w, h, mut px)) => {
+                p.paint((x0, y0, w, h), &mut px);
+                Raster::Pixels {
+                    x0,
+                    y0,
+                    w,
+                    h,
+                    pixels: px,
+                }
+            }
+            None => raster,
+        },
+        _ => raster,
+    };
     // A gradient instead of its colours, its shape kept.
     let raster = match &layer.style.gradient {
         Some(g) if !layer.material_only && !g.stops.is_empty() => {
@@ -1755,6 +1834,8 @@ pub fn rasterize(
     // Its material only: the shape for the region map, nothing on the texture.
     Ok(Some(if layer.material_only {
         Raster::Material(Box::new(raster))
+    } else if !layer.style.blend.is_normal() {
+        Raster::Blend(layer.style.blend, Box::new(raster))
     } else {
         raster
     }))

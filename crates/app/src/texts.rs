@@ -890,3 +890,60 @@ pub fn logos_added(n: usize) -> String {
         n => format!("{n} logos ajoutés à la bibliothèque"),
     }
 }
+
+pub const FIELD_PATTERN: &str = "Motif";
+pub const PATTERN_ON: &str = "Couleurs en motif";
+pub const PATTERN_HINT: &str = "Remplace les couleurs du calque par un motif dans sa forme : rayures, damier, chevrons, trame de points, camouflage. Avec « Limiter au calque du dessous », un motif dans une bande.";
+pub const FIELD_PATTERN_SIZE: &str = "Taille";
+pub const PATTERN_ANGLE_HINT: &str = "Rotation du motif";
+pub const FIELD_PATTERN_RATIO: &str = "Épaisseur";
+pub const PATTERN_RATIO_HINT: &str =
+    "Part de la première couleur : largeur des rayures, diamètre des points";
+pub const PATTERN_FADE: &str = "Fondu (trame qui s'amincit)";
+pub const PATTERN_FADE_HINT: &str = "Les rayures ou les points s'amincissent d'un bord à l'autre du calque : le fondu tramé des livrées de course";
+pub const FIELD_PATTERN_INKS: &str = "Couleurs";
+pub const PATTERN_ALPHA_HINT: &str =
+    "Opacité de cette couleur : 0 % pour laisser voir le dessous entre les motifs";
+pub const PATTERN_RESEED: &str = "Autre tirage";
+pub const PATTERN_RESEED_HINT: &str = "D'autres taches de camouflage, mêmes couleurs";
+pub const FIELD_LAYER_BLEND: &str = "Fusion";
+pub fn pattern_name(k: lmueditor_core::pattern::PatternKind) -> &'static str {
+    use lmueditor_core::pattern::PatternKind as K;
+    match k {
+        K::Stripes => "Rayures",
+        K::Checker => "Damier",
+        K::Chevrons => "Chevrons",
+        K::Dots => "Trame de points",
+        K::Camo => "Camouflage",
+    }
+}
+pub fn layer_blend_name(m: lmueditor_core::edit::BlendMode) -> &'static str {
+    use lmueditor_core::edit::BlendMode as B;
+    match m {
+        B::Normal => "Normal",
+        B::Multiply => "Produit",
+        B::Screen => "Écran",
+        B::Overlay => "Superposition",
+        B::Darken => "Obscurcir",
+        B::Lighten => "Éclaircir",
+    }
+}
+pub fn layer_blend_hint(m: lmueditor_core::edit::BlendMode) -> &'static str {
+    use lmueditor_core::edit::BlendMode as B;
+    match m {
+        B::Normal => "Le calque recouvre ce qui est dessous",
+        B::Multiply => {
+            "Assombrit le dessous : ombre, salissure, texture foncée ; le blanc ne change rien"
+        }
+        B::Screen => "Éclaircit le dessous : reflet, lueur ; le noir ne change rien",
+        B::Overlay => "Renforce le contraste du dessous : une texture qui garde les couleurs",
+        B::Darken => "Garde la plus foncée des deux couleurs",
+        B::Lighten => "Garde la plus claire des deux couleurs",
+    }
+}
+pub const FIELD_ALIGN: &str = "Aligner";
+pub const CENTER_ACROSS: &str = "Centrer de gauche à droite dans sa pièce (en déplaçant à la souris, le calque s'aimante aussi au centre et aux bords de la pièce, à l'axe et aux autres calques ; Alt pour le placer librement)";
+pub const CENTER_DOWN: &str = "Centrer de haut en bas dans sa pièce";
+pub const ON_AXIS: &str = "Axe";
+pub const ON_AXIS_HINT: &str =
+    "Sur l'axe de la voiture (le milieu du toit, du capot, de l'aileron)";

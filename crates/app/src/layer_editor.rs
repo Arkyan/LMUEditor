@@ -24,6 +24,10 @@ pub enum EditorAction {
     Pick(Pick),
     /// Copy the image layer's file into the logo library.
     SaveToLogos,
+    /// Centre the layer on its piece: across (`true`), down (`false`).
+    Center(bool),
+    /// Put the layer's centre on the car's axis.
+    OnAxis,
 }
 
 /// What the editor needs besides the layer.
@@ -223,6 +227,24 @@ fn placement(
     field(ui, texts::FIELD_POSITION, |ui| {
         number(ui, &mut p.x, 1.0, "", (-4096.0, 8192.0));
         number(ui, &mut p.y, 1.0, "", (-4096.0, 8192.0));
+    });
+    field(ui, texts::FIELD_ALIGN, |ui| {
+        for (label, hint, a) in [
+            ("↔", texts::CENTER_ACROSS, EditorAction::Center(true)),
+            ("↕", texts::CENTER_DOWN, EditorAction::Center(false)),
+            (texts::ON_AXIS, texts::ON_AXIS_HINT, EditorAction::OnAxis),
+        ] {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(label).size(12.0))
+                        .min_size(Vec2::new(28.0, 22.0)),
+                )
+                .on_hover_text(hint)
+                .clicked()
+            {
+                *action = a;
+            }
+        }
     });
     field(ui, texts::FIELD_ROTATION, |ui| {
         number(ui, &mut p.rotation, 0.5, "°", (-360.0, 360.0));
@@ -460,10 +482,188 @@ fn style_fields(ui: &mut egui::Ui, layer: &mut EditLayer, palette: &[[u8; 3]]) {
             });
         }
     }
+    if !layer.material_only {
+        pattern_fields(ui, layer, palette);
+        field(ui, texts::FIELD_LAYER_BLEND, |ui| {
+            use lmueditor_core::edit::BlendMode;
+            egui::ComboBox::from_id_salt(("blend", layer.id))
+                .selected_text(RichText::new(texts::layer_blend_name(layer.style.blend)).size(12.5))
+                .width(ui.available_width() - 4.0)
+                .show_ui(ui, |ui| {
+                    for m in BlendMode::ALL {
+                        ui.selectable_value(&mut layer.style.blend, m, texts::layer_blend_name(m))
+                            .on_hover_text(texts::layer_blend_hint(m));
+                    }
+                });
+        });
+    }
     field(ui, "", |ui| {
         ui.checkbox(&mut layer.style.clip_below, texts::CLIP_BELOW)
             .on_hover_text(texts::CLIP_BELOW_HINT);
     });
+}
+
+/// A pattern instead of the layer's colours: stripes, checks, chevrons, dots, camouflage.
+fn pattern_fields(ui: &mut egui::Ui, layer: &mut EditLayer, palette: &[[u8; 3]]) {
+    use lmueditor_core::pattern::{Ink, Pattern, PatternKind};
+    let base = main_color(&layer.kind);
+    let mut on = layer.style.pattern.is_some();
+    field(ui, texts::FIELD_PATTERN, |ui| {
+        if ui
+            .checkbox(&mut on, texts::PATTERN_ON)
+            .on_hover_text(texts::PATTERN_HINT)
+            .changed()
+        {
+            layer.style.pattern = on.then(|| Pattern {
+                kind: PatternKind::Stripes,
+                size: 40.0,
+                angle: 45.0,
+                ratio: 0.5,
+                inks: vec![
+                    Ink {
+                        color: base,
+                        alpha: 1.0,
+                    },
+                    Ink {
+                        color: [0, 0, 0],
+                        alpha: 0.0,
+                    },
+                ],
+                fade: false,
+                seed: 0,
+            });
+        }
+    });
+    let id = layer.id;
+    let Some(p) = &mut layer.style.pattern else {
+        return;
+    };
+    field(ui, "", |ui| {
+        egui::ComboBox::from_id_salt(("pattern", id))
+            .selected_text(RichText::new(texts::pattern_name(p.kind)).size(12.5))
+            .width(ui.available_width() - 4.0)
+            .show_ui(ui, |ui| {
+                for k in [
+                    PatternKind::Stripes,
+                    PatternKind::Checker,
+                    PatternKind::Chevrons,
+                    PatternKind::Dots,
+                    PatternKind::Camo,
+                ] {
+                    if ui
+                        .selectable_value(&mut p.kind, k, texts::pattern_name(k))
+                        .clicked()
+                        && k == PatternKind::Camo
+                        && p.inks.len() < 3
+                    {
+                        // Camouflage: three shades to begin with.
+                        p.inks = vec![
+                            Ink {
+                                color: [52, 64, 40],
+                                alpha: 1.0,
+                            },
+                            Ink {
+                                color: [96, 110, 66],
+                                alpha: 1.0,
+                            },
+                            Ink {
+                                color: [150, 140, 100],
+                                alpha: 1.0,
+                            },
+                        ];
+                    }
+                }
+            });
+    });
+    field(ui, texts::FIELD_PATTERN_SIZE, |ui| {
+        number(ui, &mut p.size, 0.5, " px", (2.0, 2048.0));
+        ui.add(
+            egui::DragValue::new(&mut p.angle)
+                .speed(1.0)
+                .range(-180.0..=180.0)
+                .suffix("°"),
+        )
+        .on_hover_text(texts::PATTERN_ANGLE_HINT);
+    });
+    if p.kind != PatternKind::Camo {
+        field(ui, texts::FIELD_PATTERN_RATIO, |ui| {
+            let mut pct = (p.ratio * 100.0).round();
+            if ui
+                .add(
+                    egui::Slider::new(&mut pct, 0.0..=100.0)
+                        .suffix(" %")
+                        .fixed_decimals(0),
+                )
+                .on_hover_text(texts::PATTERN_RATIO_HINT)
+                .changed()
+            {
+                p.ratio = pct / 100.0;
+            }
+        });
+        if matches!(p.kind, PatternKind::Stripes | PatternKind::Dots) {
+            field(ui, "", |ui| {
+                ui.checkbox(&mut p.fade, texts::PATTERN_FADE)
+                    .on_hover_text(texts::PATTERN_FADE_HINT);
+            });
+        }
+    }
+    let camo = p.kind == PatternKind::Camo;
+    let many = camo && p.inks.len() > 2;
+    let mut remove = None;
+    for (k, ink) in p.inks.iter_mut().enumerate() {
+        let label = if k == 0 {
+            texts::FIELD_PATTERN_INKS
+        } else {
+            ""
+        };
+        field(ui, label, |ui| {
+            let mut a = (ink.alpha * 100.0).round();
+            if ui
+                .add(
+                    egui::DragValue::new(&mut a)
+                        .range(0.0..=100.0)
+                        .prefix("α ")
+                        .suffix(" %"),
+                )
+                .on_hover_text(texts::PATTERN_ALPHA_HINT)
+                .changed()
+            {
+                ink.alpha = a / 100.0;
+            }
+            let w = ui.available_width() - if many { 30.0 } else { 0.0 };
+            ui.allocate_ui(Vec2::new(w.max(30.0), 26.0), |ui| {
+                ui.horizontal(|ui| color(ui, &mut ink.color, palette));
+            });
+            if many && widgets::icon_button(ui, theme::icon::CLOSE, texts::REMOVE_COLOR).clicked() {
+                remove = Some(k);
+            }
+        });
+    }
+    if let Some(k) = remove {
+        p.inks.remove(k);
+    }
+    if camo {
+        field(ui, "", |ui| {
+            if ui
+                .button(RichText::new(texts::ADD_COLOR).size(12.0))
+                .clicked()
+                && p.inks.len() < 8
+            {
+                let last = p.inks.last().copied().unwrap_or(Ink {
+                    color: base,
+                    alpha: 1.0,
+                });
+                p.inks.push(last);
+            }
+            if ui
+                .button(RichText::new(texts::PATTERN_RESEED).size(12.0))
+                .on_hover_text(texts::PATTERN_RESEED_HINT)
+                .clicked()
+            {
+                p.seed = p.seed.wrapping_add(1);
+            }
+        });
+    }
 }
 
 /// Material written into the region map.

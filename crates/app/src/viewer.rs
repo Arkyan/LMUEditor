@@ -195,6 +195,8 @@ pub struct Viewer {
     pub notes: Vec<(u32, Vec<[f32; 2]>)>,
     /// The one being drawn.
     pub note_live: Option<Vec<[f32; 2]>>,
+    /// Lines a layer being moved snapped to: (vertical, texel).
+    pub guides: Vec<(bool, f32)>,
     /// The left button is down painting; where it was last.
     painting: Option<Vec2>,
 }
@@ -904,6 +906,21 @@ impl Viewer {
         let pixel_zoom = self.zoom * ppp;
         info.pixel_zoom = pixel_zoom;
         self.draw_texture(&painter, rect, pixel_zoom);
+        // Where the layer being moved snapped.
+        for &(vertical, at) in &self.guides {
+            let p = self.to_screen(rect, Vec2::splat(at));
+            let (a, b) = if vertical {
+                (Pos2::new(p.x, rect.top()), Pos2::new(p.x, rect.bottom()))
+            } else {
+                (Pos2::new(rect.left(), p.y), Pos2::new(rect.right(), p.y))
+            };
+            painter.add(egui::Shape::dashed_line(
+                &[a, b],
+                Stroke::new(1.5, theme::NOTE),
+                6.0,
+                4.0,
+            ));
+        }
         if let Some(g) = self.gizmo {
             let (corners, handle, top) = self.gizmo_points(rect, &g);
             let outline =

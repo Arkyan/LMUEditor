@@ -155,6 +155,24 @@ un dégradé linéaire (avec un angle) ou radial, sur autant de couleurs que vou
 opacité : un fondu vers le transparent se fait en mettant la dernière à 0 %. La forme du calque
 reste (un texte, un tracé, un liseré en dégradé), et un léger tramage évite les bandes en jeu.
 
+**Motif** (inspecteur, pour tout calque) : les couleurs du calque deviennent un motif dans sa
+forme : rayures, damier, chevrons, trame de points ou camouflage, avec sa taille, son angle, son
+épaisseur et ses couleurs (chacune avec son opacité : 0 % laisse voir le dessous entre les
+motifs). « Fondu » amincit les rayures ou les points d'un bord à l'autre du calque : le fondu
+tramé des livrées de course. Le camouflage prend autant de teintes que voulu, « Autre tirage »
+change ses taches. Les bords sont adoucis.
+
+**Fusion** : comment le calque se mélange au dessous, comme dans Photoshop : Produit (ombre,
+salissure, le blanc ne change rien), Écran (reflet, lueur), Superposition (une texture qui garde
+les couleurs), Obscurcir, Éclaircir. L'export en tient compte.
+
+**Aligner** : déplacé à la souris, un logo, un texte ou une zone s'aimante au centre et aux bords
+de sa pièce, à l'axe de la voiture et aux centres et bords des autres calques ; une ligne rose
+montre où (`Alt` pour le placer librement). Dans l'inspecteur, « Aligner » le centre dans sa pièce
+de gauche à droite (↔), de haut en bas (↕) ou le met sur l'axe.
+
+Claude a les mêmes réglages (`pattern`, `blend`).
+
 **Limiter au calque du dessous** (masque d'écrêtage) : le calque n'apparaît que là où le calque
 juste en dessous dessine, comme dans Photoshop : une rayure, un motif ou un dégradé dans une bande,
 un logo coupé à une zone. Une petite flèche le signale dans la liste. Claude a les mêmes réglages
