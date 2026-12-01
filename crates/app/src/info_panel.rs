@@ -16,6 +16,10 @@ pub enum InfoAction {
     Frame([u32; 4]),
     /// Turn the template's carbon of this piece into paint (an invisible fill set to paint).
     RemoveCarbon(u16),
+    /// A fill of this piece, to choose its colour.
+    PaintPiece(u16),
+    /// A line all round this piece's edge, just inside it.
+    TraceEdge(u16),
 }
 
 /// What the panel shows.
@@ -48,112 +52,59 @@ pub fn piece_name(profile: Option<&Profile>, id: u16) -> Option<String> {
     profile?.piece(id)?.name.clone()
 }
 
+/// The inspector without a selected layer: the selected piece and what can be done with it, else
+/// what to click; the template's details at the bottom. (What is under the cursor is in the
+/// status bar.)
 pub fn ui(ui: &mut egui::Ui, cx: &InfoContext) -> InfoAction {
     let mut action = InfoAction::None;
     let prof = cx.profile.map(|p| &p.profile);
     egui::ScrollArea::vertical()
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            ui.spacing_mut().item_spacing.y = 3.0;
-            under_cursor(ui, cx);
-
-            block_gap(ui);
-            widgets::section(ui, texts::SELECTED_PIECE);
+            ui.spacing_mut().item_spacing.y = 4.0;
             selected_piece(ui, cx, &mut action);
-
             block_gap(ui);
-            widgets::section(ui, texts::TEMPLATE);
-            template(ui, cx, prof);
+            egui::CollapsingHeader::new(
+                RichText::new(texts::TEMPLATE)
+                    .size(12.5)
+                    .color(theme::TEXT_WEAK),
+            )
+            .id_salt("template-details")
+            .default_open(false)
+            .show(ui, |ui| template(ui, cx, prof));
         });
     action
+}
+
+/// What is under the cursor, in one line (for the status bar): material, piece, layers.
+pub fn under_cursor_line(cx: &InfoContext) -> Option<String> {
+    let (x, y) = cx.hover?;
+    let prof = cx.profile.map(|p| &p.profile);
+    let piece = cx.pieces.and_then(|p| p.piece_at(x, y));
+    let mut parts = Vec::new();
+    if let Some(id) = piece {
+        parts.push(piece_name(prof, id).unwrap_or_else(|| texts::piece_number(id)));
+        if let Some(m) = material_at(cx, x, y) {
+            parts.push(texts::material(m).to_owned());
+        }
+    }
+    let here: Vec<String> = cx
+        .composite
+        .layers_at(cx.layers, x, y)
+        .into_iter()
+        .take(2)
+        .map(|(i, _)| crate::layer_names::label(&cx.layers[i].name))
+        .collect();
+    if !here.is_empty() {
+        parts.push(here.join(" › "));
+    }
+    Some(parts.join("  ·  "))
 }
 
 fn block_gap(ui: &mut egui::Ui) {
     ui.add_space(12.0);
     widgets::separator(ui);
     ui.add_space(12.0);
-}
-
-fn dash() -> RichText {
-    RichText::new(texts::NONE).color(theme::TEXT_FAINT)
-}
-
-fn mono(s: String) -> RichText {
-    RichText::new(s).font(theme::mono(12.0))
-}
-
-/// Always the same rows, so the sections below never move when the cursor leaves the texture.
-fn under_cursor(ui: &mut egui::Ui, cx: &InfoContext) {
-    widgets::section(ui, texts::UNDER_CURSOR);
-    let Some((x, y)) = cx.hover else {
-        for k in [
-            texts::FIELD_POSITION,
-            texts::FIELD_MATERIAL,
-            texts::FIELD_COLOR,
-            texts::FIELD_LAYERS_HERE,
-        ] {
-            widgets::prop(ui, k, dash());
-        }
-        return;
-    };
-    widgets::prop(ui, texts::FIELD_POSITION, mono(format!("{x}, {y}")));
-    let piece = cx.pieces.and_then(|p| p.piece_at(x, y));
-    widgets::prop(
-        ui,
-        texts::FIELD_MATERIAL,
-        match (piece, material_at(cx, x, y)) {
-            (Some(_), Some(m)) => RichText::new(texts::material(m)),
-            _ => dash(),
-        },
-    );
-    match cx.composite.image.pixel(x, y) {
-        Some([r, g, b, _]) => {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                let (label, _) =
-                    ui.allocate_exact_size(Vec2::new(96.0, 20.0), egui::Sense::hover());
-                ui.painter().text(
-                    label.left_center(),
-                    egui::Align2::LEFT_CENTER,
-                    texts::FIELD_COLOR,
-                    theme::body(12.5),
-                    theme::TEXT_WEAK,
-                );
-                let (sw, _) = ui.allocate_exact_size(Vec2::splat(12.0), egui::Sense::hover());
-                ui.painter()
-                    .rect_filled(sw, 3.0, egui::Color32::from_rgb(r, g, b));
-                ui.painter().rect_stroke(
-                    sw,
-                    3.0,
-                    egui::Stroke::new(1.0, theme::BORDER),
-                    egui::StrokeKind::Outside,
-                );
-                ui.add_space(7.0);
-                ui.label(mono(format!("#{r:02X}{g:02X}{b:02X}")));
-            });
-        }
-        None => widgets::prop(ui, texts::FIELD_COLOR, dash()),
-    }
-    // Inside a piece the livery is what is seen, over the template's layers.
-    let livery = (cx.livery.is_some() && piece.is_some()).then(|| texts::LIVERY.to_owned());
-    let here: Vec<String> = livery
-        .into_iter()
-        .chain(
-            cx.composite
-                .layers_at(cx.layers, x, y)
-                .into_iter()
-                .map(|(i, _)| crate::layer_names::label(&cx.layers[i].name)),
-        )
-        .collect();
-    widgets::prop(
-        ui,
-        texts::FIELD_LAYERS_HERE,
-        if here.is_empty() {
-            dash()
-        } else {
-            RichText::new(here.join("  ›  "))
-        },
-    );
 }
 
 fn selected_piece(ui: &mut egui::Ui, cx: &InfoContext, action: &mut InfoAction) {
@@ -164,54 +115,89 @@ fn selected_piece(ui: &mut egui::Ui, cx: &InfoContext, action: &mut InfoAction) 
         return;
     };
     let Some(piece) = cx.selected.and_then(|id| p.piece(id)) else {
-        ui.label(RichText::new(texts::CLICK_A_PIECE).color(theme::TEXT_FAINT));
+        // Nothing selected: what to click.
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            ui.label(widgets::icon(theme::icon::TARGET, 24.0, theme::TEXT_FAINT));
+            ui.add_space(6.0);
+            ui.label(RichText::new(texts::NOTHING_SELECTED).font(theme::semibold(13.5)));
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(texts::NOTHING_SELECTED_HELP)
+                        .size(12.5)
+                        .color(theme::TEXT_FAINT),
+                )
+                .wrap(),
+            );
+        });
         return;
     };
-    let [x0, y0, x1, y1] = piece.bbox;
-    widgets::prop(ui, texts::FIELD_POSITION, mono(format!("{x0}, {y0}")));
-    widgets::prop(
-        ui,
-        texts::FIELD_SIZE,
-        RichText::new(texts::size(x1 - x0, y1 - y0)),
-    );
-    widgets::prop(
-        ui,
-        texts::FIELD_AREA,
-        RichText::new(texts::pixels(piece.area)),
-    );
-    ui.add_space(10.0);
+    let prof = cx.profile.map(|pr| &pr.profile);
+    let name = piece_name(prof, piece.id).unwrap_or_else(|| texts::piece_number(piece.id));
     ui.label(
-        RichText::new(texts::MATERIALS)
-            .font(theme::body(12.5))
-            .color(theme::TEXT_WEAK),
+        RichText::new(texts::SELECTED_PIECE)
+            .size(12.0)
+            .color(theme::TEXT_FAINT),
     );
-    ui.add_space(2.0);
+    ui.label(RichText::new(name).font(theme::semibold(15.0)));
+    ui.add_space(8.0);
     // With a livery that has a region map, the materials are the livery's.
     let shares = cx
         .map()
         .and_then(|map| p.shares_in(piece.id, map))
         .unwrap_or(piece.materials);
+    // What can be done with it, first.
+    if cx.editable {
+        if widgets::button(ui, Some(theme::icon::FILL), texts::PAINT_PIECE, true)
+            .on_hover_text(texts::PAINT_PIECE_HINT)
+            .clicked()
+        {
+            *action = InfoAction::PaintPiece(piece.id);
+        }
+        // Carbon of the template left on it: it can become paint.
+        if shares[Material::Carbon as usize] >= 0.0005
+            && widgets::button(ui, Some(theme::icon::ERASER), texts::REMOVE_CARBON, false)
+                .on_hover_text(texts::REMOVE_CARBON_HINT)
+                .clicked()
+        {
+            *action = InfoAction::RemoveCarbon(piece.id);
+        }
+    }
+    if cx.editable
+        && widgets::button(ui, Some(theme::icon::PATH), texts::TRACE_EDGE, false)
+            .on_hover_text(texts::TRACE_EDGE_HINT)
+            .clicked()
+    {
+        *action = InfoAction::TraceEdge(piece.id);
+    }
+    if widgets::button(ui, Some(theme::icon::FIT), texts::FRAME_PIECE, false).clicked() {
+        *action = InfoAction::Frame(piece.bbox);
+    }
+    ui.add_space(12.0);
+    ui.label(
+        RichText::new(texts::MATERIALS)
+            .size(12.5)
+            .color(theme::TEXT_WEAK),
+    );
     for m in Material::ALL {
         let share = shares[m as usize];
         if share >= 0.0005 {
             material_bar(ui, m, share);
         }
     }
-
     ui.add_space(10.0);
-    if widgets::button(ui, Some(theme::icon::FIT), texts::FRAME_PIECE, false).clicked() {
-        *action = InfoAction::Frame(piece.bbox);
-    }
-    // Carbon of the template left on it: it can become paint.
-    if cx.editable && shares[Material::Carbon as usize] >= 0.0005 {
-        ui.add_space(4.0);
-        if widgets::button(ui, Some(theme::icon::ERASER), texts::REMOVE_CARBON, false)
-            .on_hover_text(texts::REMOVE_CARBON_HINT)
-            .clicked()
-        {
-            *action = InfoAction::RemoveCarbon(piece.id);
-        }
-    }
+    let [x0, y0, x1, y1] = piece.bbox;
+    ui.label(
+        RichText::new(texts::piece_facts(
+            x0,
+            y0,
+            &texts::size(x1 - x0, y1 - y0),
+            &texts::pixels(piece.area),
+        ))
+        .size(11.5)
+        .color(theme::TEXT_FAINT),
+    );
 }
 
 /// Material under a point: the livery's region map when there is one, else the template's.

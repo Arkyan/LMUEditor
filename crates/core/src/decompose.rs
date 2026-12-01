@@ -562,7 +562,7 @@ fn drawn(layer: &EditLayer, pieces: &Pieces, assets: &mut Assets) -> Option<Draw
             h,
             pixels,
         } => Some((x0, y0, w, h, pixels)),
-        Raster::Fill { .. } | Raster::Material(_) => None,
+        Raster::Fill { .. } | Raster::Material(_) | Raster::Blend(..) => None,
     }
 }
 
@@ -715,6 +715,7 @@ impl Plan {
             material,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         };
         let mut layers = Vec::new();
         if let Some(color) = self.base {
@@ -950,7 +951,7 @@ mod tests {
                         }
                     }
                 }
-                Raster::Material(_) => {}
+                Raster::Material(_) | Raster::Blend(..) => {}
             }
         }
         let mut wrong = 0;
@@ -1169,6 +1170,7 @@ mod tests {
             material: None,
             mirror: Some(MirrorCopy::default()),
             material_only: false,
+            style: Default::default(),
         };
         let mut img = blue(N as usize);
         let (own, copy) =

@@ -19,7 +19,8 @@ pub use state::{
 };
 pub use tools::{Backend, LmuTools};
 pub use tools::{
-    FillPieceArgs, FitLayerArgs, FolderArgs, LayerArgs, LayerIdArgs, SetTemplateLayersArgs,
+    BandArgs, DrawArgs, DrawOpArgs, FillPieceArgs, FitLayerArgs, FolderArgs, GradientArgs,
+    LayerArgs, LayerIdArgs, RemoveAnnotationsArgs, SetTemplateLayersArgs, StopArgs,
     UpdateLayerArgs,
 };
 

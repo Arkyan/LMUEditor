@@ -151,6 +151,33 @@ fn blend_raster(
     labels: Option<&[u16]>,
     size: usize,
 ) {
+    blend_raster_as(row, x0, y, r, labels, size, crate::edit::BlendMode::Normal);
+}
+
+/// Source over, its colour first mixed with what is under it in `mode`.
+fn over_as(d: &mut [u8], s: &[u8], mode: crate::edit::BlendMode) {
+    if mode.is_normal() {
+        over(d, s);
+        return;
+    }
+    let mixed = [
+        mode.mix(d[0], s[0]),
+        mode.mix(d[1], s[1]),
+        mode.mix(d[2], s[2]),
+        s[3],
+    ];
+    over(d, &mixed);
+}
+
+fn blend_raster_as(
+    row: &mut [u8],
+    x0: usize,
+    y: usize,
+    r: &Raster,
+    labels: Option<&[u16]>,
+    size: usize,
+    mode: crate::edit::BlendMode,
+) {
     let x1 = x0 + row.len() / 4;
     match r {
         Raster::Pixels {
@@ -169,11 +196,12 @@ fn blend_raster(
             let line = (yi - ry) as usize * *w as usize;
             for x in sx..ex {
                 let s = &pixels[(line + (x - rx) as usize) * 4..][..4];
-                over(&mut row[(x as usize - x0) * 4..][..4], s);
+                over_as(&mut row[(x as usize - x0) * 4..][..4], s, mode);
             }
         }
         // Its material only: nothing on the texture.
         Raster::Material(_) => {}
+        Raster::Blend(m, inner) => blend_raster_as(row, x0, y, inner, labels, size, *m),
         Raster::Fill { rgba, rect, piece } => {
             let Some(labels) = labels else { return };
             if y < rect[1] as usize || y >= rect[3] as usize {
@@ -184,7 +212,7 @@ fn blend_raster(
             for x in sx..ex {
                 let l = labels[y * size + x];
                 if piece.map_or(l != 0, |p| l == p) {
-                    over(&mut row[(x - x0) * 4..][..4], rgba);
+                    over_as(&mut row[(x - x0) * 4..][..4], rgba, mode);
                 }
             }
         }
@@ -635,6 +663,42 @@ fn over(d: &mut [u8], s: &[u8]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_blended_raster_mixes_with_what_is_under_it() {
+        let grey = |m| {
+            Raster::Blend(
+                m,
+                Box::new(Raster::Pixels {
+                    x0: 0,
+                    y0: 0,
+                    w: 2,
+                    h: 1,
+                    pixels: vec![128, 128, 128, 255, 128, 128, 128, 255],
+                }),
+            )
+        };
+        let mut row = vec![255u8, 255, 255, 255, 200, 0, 0, 255];
+        blend_raster(
+            &mut row,
+            0,
+            0,
+            &grey(crate::edit::BlendMode::Multiply),
+            None,
+            2,
+        );
+        assert_eq!(row, [128, 128, 128, 255, 100, 0, 0, 255]);
+        let mut row = vec![0u8, 0, 0, 255, 200, 0, 0, 255];
+        blend_raster(
+            &mut row,
+            0,
+            0,
+            &grey(crate::edit::BlendMode::Screen),
+            None,
+            2,
+        );
+        assert_eq!(row, [128, 128, 128, 255, 228, 128, 128, 255]);
+    }
 
     #[test]
     fn a_material_raster_draws_nothing() {

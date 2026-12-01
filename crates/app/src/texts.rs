@@ -19,13 +19,22 @@ pub const CHOOSE_TEMPLATE_HINT: &str = "Changer de template";
 pub const OVERLAY_WIRE: &str = "Lignes";
 pub const OVERLAY_MATERIALS: &str = "Matières";
 pub const OVERLAY_OUTLINES: &str = "Contours";
-pub const OVERLAY_PINS: &str = "Épingles";
 pub const TIP_WIRE: &str =
     "Lignes du maillage par-dessus tout, pour dessiner en les suivant ; jamais dans la livrée (W)";
 pub const TIP_MATERIALS: &str = "Matières : carbone en rouge, autre en vert, sticker en bleu (M)";
 pub const TIP_OUTLINES: &str = "Contours des pièces (P)";
 pub const TIP_PINS: &str = "Épingles (E)";
-pub const LIVERY: &str = "Livrée";
+pub const VIEW_MENU: &str = "Affichage";
+pub const VIEW_MENU_HINT: &str = "Ce qui s'affiche sur la texture : la livrée, les matières, les contours des pièces, le maillage, les épingles";
+pub const VIEW_LIVERY: &str = "Livrée (L)";
+pub const VIEW_MATERIALS: &str = "Matières (M)";
+pub const VIEW_OUTLINES: &str = "Contours des pièces (P)";
+pub const VIEW_WIRE: &str = "Maillage (W)";
+pub const VIEW_PINS: &str = "Épingles (E)";
+pub const LIVERY_HIDDEN: &str = "livrée masquée";
+pub const MORE_MENU: &str = "Plus d'actions";
+pub const EXPORT_ONLY: &str = "Exporter sans envoyer au jeu";
+pub const MENU_SETTINGS_LONG: &str = "Dossiers du jeu et des livrées…";
 pub const OPEN_LIVERY: &str = "Ouvrir une livrée";
 pub const OPEN_LIVERY_HINT: &str = "Afficher un customskin.tga (ou PNG) sur ce template. On peut aussi glisser le fichier sur la fenêtre.";
 pub const CLOSE_LIVERY: &str = "Fermer la livrée";
@@ -36,12 +45,6 @@ pub const FIELD_LIVERY: &str = "Livrée";
 pub const FIELD_LIVERY_REGION: &str = "Matières";
 pub const LIVERY_REGION_FOUND: &str = "carte des matières lue";
 pub const LIVERY_REGION_MISSING: &str = "celles du template";
-
-pub fn livery_tip(path: &str) -> String {
-    format!(
-        "Afficher / masquer la livrée (L)\n{path}\nElle se recharge toute seule quand le fichier change."
-    )
-}
 
 pub fn livery_error(path: &str, e: &str) -> String {
     format!("Impossible d'ouvrir la livrée {path} : {e}")
@@ -175,11 +178,9 @@ pub fn save_error(e: &str) -> String {
 // --- Livery editing
 pub const TAB_LIVERY: &str = "Livrée";
 pub const BASE_IMAGE: &str = "Image de base";
-pub const NO_BASE: &str = "Aucune : les calques se posent sur le template.";
-pub const IMPORT_BASE: &str = "Importer une image…";
-pub const REPLACE_BASE: &str = "Remplacer l'image de base";
+pub const IMPORT_BASE: &str = "Image de base (livrée existante)…";
+pub const REPLACE_BASE: &str = "Remplacer l'image de base…";
 pub const REMOVE_BASE: &str = "Retirer l'image de base (le fichier reste dans sources)";
-pub const SPLIT_BASE: &str = "Découper en calques";
 pub const SPLITTING: &str = "Découpage…";
 pub const SPLIT_BASE_HINT: &str = "Refaire l'image de base en calques modifiables : la couleur de chaque pièce devient un aplat, les bandes et disques unis des zones, les logos, numéros et motifs des images découpées à leur place (dans sources\\elements) ; un logo présent des deux côtés devient un seul calque avec sa copie en miroir. L'image de base est ensuite retirée ; Ctrl+Z annule tout le découpage.";
 
@@ -220,7 +221,7 @@ pub fn whole_piece_name(piece: &str) -> String {
 pub fn piece_number(id: u16) -> String {
     format!("Pièce {id}")
 }
-pub const LIVERY_LAYERS: &str = "Calques de la livrée";
+pub const LIVERY_LAYERS: &str = "Calques";
 pub const ADD_LAYER: &str = "Ajouter un calque";
 pub const ADD_ZONE: &str = "Zone rectangulaire";
 pub const ZONE_NAME: &str = "Zone";
@@ -243,8 +244,35 @@ pub const ADD_TEXT: &str = "Texte";
 pub const ADD_TEXT_HINT: &str = "Ajouter du texte";
 pub const NEW_TEXT: &str = "TEXTE";
 pub const BASE_COLOR: &str = "Couleur de base";
+pub const PAINT_PIECE: &str = "Peindre cette pièce";
+pub const PAINT_PIECE_HINT: &str = "Un aplat de cette pièce, sélectionné pour choisir sa couleur";
+pub const NOTHING_SELECTED: &str = "Rien de sélectionné";
+pub const NOTHING_SELECTED_HELP: &str = "Clique une pièce sur la texture pour la peindre ou retirer son carbone, ou un calque dans la liste pour le régler.";
+
+pub fn piece_facts(x: u32, y: u32, size: &str, area: &str) -> String {
+    format!("Position {x}, {y} · {size} · {area}")
+}
+
 pub const REMOVE_CARBON: &str = "Retirer le carbone";
 pub const REMOVE_CARBON_HINT: &str = "Le carbone du template sur cette pièce devient de la peinture (un calque « matière seule » invisible, qui s'annule avec Ctrl+Z). Pour un bout de pièce seulement : Ajouter un calque › Gomme à carbone.";
+pub const ADD_BORDER: &str = "Liseré de bord";
+pub const ADD_BORDER_HINT: &str = "Des bandes de couleur le long des bords de la pièce choisie ou autour de ses ouvertures (vitres, prises d'air), au pixel près : même largeur partout, sans trou";
+pub const BORDER_NAME: &str = "Liseré";
+pub const BORDER_NEEDS_PIECE: &str =
+    "Choisissez d'abord la pièce (cliquez-la sur la texture), puis ajoutez le liseré.";
+pub const FIELD_EDGES: &str = "Bords";
+pub const EDGES_ALL: &str = "Tous les bords";
+pub const EDGES_ALL_HINT: &str = "Le contour de la pièce et ses ouvertures";
+pub const EDGES_OUTER: &str = "Contour extérieur";
+pub const EDGES_OUTER_HINT: &str = "Le contour extérieur de la pièce seulement";
+pub const EDGES_HOLES: &str = "Ouvertures (vitres…)";
+pub const EDGES_HOLES_HINT: &str =
+    "Seulement autour des ouvertures dans la pièce : vitres, prises d'air, feux";
+pub const FIELD_BANDS: &str = "Bandes";
+pub const REMOVE_BAND: &str = "Retirer cette bande";
+pub const ADD_BORDER_BAND: &str = "+ Bande";
+pub const ADD_BORDER_BAND_HINT: &str =
+    "Une bande de plus, à l'intérieur des autres (la première longe le bord)";
 pub const ADD_ERASER: &str = "Gomme à carbone";
 pub const ADD_ERASER_HINT: &str = "Une zone invisible à placer et étirer : sous elle, le carbone du template devient de la peinture (à l'export et dans la vue Matières)";
 pub const ERASER_NAME: &str = "Gomme à carbone";
@@ -275,8 +303,13 @@ pub fn folder_open(name: &str) -> String {
     format!("Ouvrir / fermer {name}")
 }
 
-pub const NO_LAYER: &str = "Ajoute un aplat sur une pièce, un logo ou un texte.";
-pub const LAYER_SECTION: &str = "Calque";
+pub const ADD: &str = "Ajouter";
+pub const SPLIT_SHORT: &str = "Découper";
+pub const NO_LAYER_TITLE: &str = "Pas encore de calque";
+pub const NO_LAYER: &str = "« Ajouter » pose un aplat sur une pièce, une zone, un logo ou un texte. Pour retoucher une livrée existante : Ajouter › Image de base.";
+pub const LAYER_SECTION: &str = "Calque sélectionné";
+pub const DESELECT: &str = "Fermer (Échap)";
+pub const ADVANCED: &str = "Autre côté et matière";
 pub const LAYER_NAME: &str = "Nom du calque";
 pub const PICK_COLOR: &str = "Choisir la couleur";
 pub const ALL_PIECES: &str = "Toutes les pièces";
@@ -297,7 +330,10 @@ pub const FIELD_BACKGROUND: &str = "Fond";
 pub const REMOVE_BACKGROUND: &str = "Retirer le fond";
 pub const REMOVE_BACKGROUND_HINT: &str =
     "Rend transparent le fond uni autour du logo (la couleur de ses bords)";
-pub const FIELD_RECOLOR: &str = "Recolorer";
+pub const FIELD_RECOLOR: &str = "Couleur";
+pub const RECOLOR_ON: &str = "Une seule couleur";
+pub const ADD_OUTLINE: &str = "Ajouter un contour";
+pub const ADD_SHADOW: &str = "Ajouter une ombre";
 pub const REUSE_COLOR: &str = "Reprendre cette couleur de la livrée";
 pub const MATERIAL_UNCHANGED: &str = "Inchangée";
 pub const MATERIAL_PAINT: &str = "Peinture";
@@ -305,7 +341,30 @@ pub const MATERIAL_CARBON: &str = "Carbone";
 pub const MATERIAL_OTHER: &str = "Autre (chrome, mat…)";
 pub const MATERIAL_STICKER: &str = "Sticker";
 pub const MATERIAL_HINT: &str = "Matière écrite dans customskin_region.tga là où ce calque dessine. Peinture repasse une pièce carbone du template en peinture (masque aussi son carbone dans l'onglet Calques).";
-pub const QUARTER_TURN: &str = "Tourner d'un quart de tour";
+pub const FIELD_COLORS: &str = "Couleurs";
+pub const ADD_COLOR: &str = "+ Couleur";
+pub const ADD_COLOR_HINT: &str =
+    "Une couleur de plus : elles se partagent la longueur du tracé à parts égales (un tricolore)";
+pub const REMOVE_COLOR: &str = "Retirer cette couleur";
+pub const FIELD_THICKNESS: &str = "Épaisseur";
+pub const PATH_SMOOTH: &str = "Courbe lisse";
+pub const PATH_CLOSED: &str = "Fermé (revient au départ)";
+pub const FIELD_POINTS: &str = "Points";
+pub const POINTS_HINT: &str = "Les points du tracé : Claude les place (par exemple le long du bord d'une pièce, avec piece_edge). Le tracé se déplace, tourne et s'agrandit avec ses poignées.";
+pub const PATH_NAME: &str = "Tracé";
+pub const TRACE_EDGE: &str = "Tracer le bord";
+pub const TRACE_EDGE_HINT: &str = "Un liseré qui fait le tour de la pièce, juste à l'intérieur, en un seul calque : règle ensuite son épaisseur et ses couleurs (plusieurs couleurs : un tricolore)";
+
+pub fn path_name(piece: &str) -> String {
+    format!("{PATH_NAME} – {piece}")
+}
+
+pub fn points(n: usize) -> String {
+    format!("{n} points")
+}
+
+pub const QUARTER_LEFT: &str = "Un quart de tour à gauche";
+pub const QUARTER_RIGHT: &str = "Un quart de tour à droite";
 pub const FIELD_MIRROR: &str = "Autre côté";
 pub const MIRROR_COPY: &str = "Copie en miroir";
 pub const MIRROR_HINT: &str = "Dessine aussi ce calque de l'autre côté de la voiture. La copie suit chaque modification du calque.";
@@ -323,16 +382,12 @@ pub const FIELD_WIDTH: &str = "Largeur";
 pub const FIELD_TEXT: &str = "Texte";
 pub const FIELD_FONT: &str = "Police";
 pub const FIELD_FONT_SIZE: &str = "Taille";
-pub const LAYER_UP: &str = "Monter";
-pub const LAYER_DOWN: &str = "Descendre";
 pub const DUPLICATE_LAYER: &str = "Dupliquer (Ctrl+D)";
 pub const UNDO: &str = "Annuler (Ctrl+Z)";
 pub const REDO: &str = "Rétablir (Ctrl+Y)";
-pub const EXPORT: &str = "Exporter";
 pub const EXPORTING: &str = "Export…";
 pub const EXPORT_HINT: &str =
     "Écrire customskin.tga et customskin_region.tga dans le dossier de la livrée";
-pub const LIVERY_SHOWN_HINT: &str = "Afficher / masquer la livrée sur le template (L)";
 pub const DIALOG_FILTER_IMAGE: &str = "Image (PNG, JPEG, TGA, BMP)";
 
 pub fn stickers_hidden(n: usize) -> String {
@@ -446,12 +501,14 @@ pub const CHAT_NO_COMMANDS: &str = "Les commandes de Claude Code (/login, /model
 pub const CHAT_NO_CLAUDE: &str = "Claude Code est introuvable sur ce PC. Installe-le (claude.com/claude-code), lance « claude » une fois dans un terminal pour te connecter, puis réessaie. Un autre emplacement se donne dans la variable LMUEDITOR_CLAUDE.";
 pub const CHAT_NO_EDITOR: &str = "Claude n'a pas pu joindre les outils de l'éditeur (serveur MCP) : il ne peut pas agir sur la livrée.";
 
-pub const CHAT_ATTACH: &str = "Joindre une image (logo, capture) : Claude la voit et peut la poser sur la livrée. On peut aussi la glisser sur l'onglet.";
+pub const CHAT_ATTACH: &str = "Joindre une image (logo, capture) : Claude la voit et peut la poser sur la livrée. On peut aussi la coller (Ctrl+V) ou la glisser sur l'onglet.";
 pub const CHAT_MODEL: &str = "Modèle";
 pub const CHAT_MODEL_DEFAULT: &str = "Par défaut";
 pub const CHAT_MODEL_HINT: &str = "Le modèle de Claude pour cette discussion : Opus pour le plus soigné, Sonnet plus rapide, Haiku le plus rapide. Par défaut : celui de Claude Code.";
 
 /// What a message says of an image attached to it.
+pub const PASTED_IMAGE: &str = "image collée";
+
 pub fn chat_attached(path: &str) -> String {
     format!("\n[Image jointe : {path}]")
 }
@@ -515,7 +572,7 @@ pub fn liveries_found(n: usize) -> String {
 }
 
 // --- Layers
-pub const TAB_LAYERS: &str = "Calques";
+pub const TAB_LAYERS: &str = "Template";
 pub const SEARCH_HINT: &str = "Rechercher un calque";
 pub const NO_MATCH: &str = "Aucun calque ne correspond.";
 pub const EYE_HINT: &str = "Afficher / masquer · Alt + clic : isoler";
@@ -567,22 +624,19 @@ pub fn layer_role(key: &str) -> String {
 }
 
 // --- Inspector
-pub const UNDER_CURSOR: &str = "Sous le curseur";
 pub const SELECTED_PIECE: &str = "Pièce sélectionnée";
 pub const TEMPLATE: &str = "Template";
-pub const CLICK_A_PIECE: &str = "Clique une pièce sur la texture pour la sélectionner.";
 pub const PIECES_LOADING: &str = "Pièces en cours de calcul…";
 pub const FIELD_POSITION: &str = "Position";
 pub const FIELD_COLOR: &str = "Couleur";
 pub const FIELD_PIECE: &str = "Pièce";
 pub const FIELD_MATERIAL: &str = "Matière";
-pub const FIELD_LAYERS_HERE: &str = "Calques";
-pub const FIELD_AREA: &str = "Surface";
 pub const FIELD_PIECES: &str = "Pièces";
 pub const FIELD_PROFILE: &str = "Profil";
 pub const FIELD_PROFILE_FILE: &str = "Fichier";
 pub const OUTSIDE_PIECES: &str = "hors pièce";
 pub const UNNAMED_PIECE: &str = "Pièce sans nom";
+pub const BORDER_OTHER_CAR: &str = "Un liseré suit les bords d'une pièce de sa voiture : il ne se colle pas sur une autre voiture.";
 pub const MATERIALS: &str = "Matières";
 pub const FRAME_PIECE: &str = "Cadrer";
 pub const NO_PROFILE: &str = "aucun pour ce template";
@@ -704,3 +758,266 @@ pub fn open_error(path: &str, err: &PsdError) -> String {
     };
     format!("Impossible d'ouvrir {path} : {why}")
 }
+
+// ------------------------------------------------------------------ drawing tools
+
+pub const TOOL_SELECT: &str = "Sélection";
+pub const TOOL_SELECT_HINT: &str =
+    "Choisir une pièce ou un calque, déplacer la vue, régler un calque avec ses poignées";
+pub const TOOL_PENCIL: &str = "Crayon";
+pub const TOOL_PENCIL_HINT: &str =
+    "Peint des pixels entiers, sans adoucissement : au pixel près (taille 1 = un pixel)";
+pub const TOOL_BRUSH: &str = "Pinceau";
+pub const TOOL_BRUSH_HINT: &str = "Un trait rond aux bords adoucis";
+pub const TOOL_ERASER: &str = "Gomme";
+pub const TOOL_ERASER_HINT: &str = "Efface sur le calque de dessin sélectionné : là où elle passe, on revoit les calques du dessous (la couleur de base…), pas le template nu";
+pub const TOOL_BUCKET: &str = "Pot de peinture";
+pub const TOOL_BUCKET_HINT: &str = "Remplit d'un clic la zone cliquée, délimitée par les lignes du maillage (wire), une couleur ou la pièce";
+pub const TOOL_PICKER: &str = "Pipette";
+pub const TOOL_PICKER_HINT: &str =
+    "Prend la couleur d'un pixel de la texture (Alt + clic avec les autres outils)";
+pub const TOOL_ANNOTATE: &str = "Annoter pour Claude";
+pub const TOOL_ANNOTATE_HINT: &str = "Tracez des traits droits (ou à main levée) pour montrer quelque chose à Claude (« un liseré le long de mon trait », « le logo ici ») : il voit et lit vos traits. Ils ne font pas partie de la livrée et ne sont jamais exportés.";
+pub const ANNOTATION_UNDO: &str = "Retirer le dernier";
+pub const ANNOTATE_FREEHAND: &str = "Main levée";
+pub const ANNOTATE_FREEHAND_HINT: &str = "Tracer librement. Sans : un trait droit, comme à la règle, du point où vous appuyez à celui où vous relâchez (Maj : par pas de 15°).";
+pub const PAINT_RULER: &str = "Règle";
+pub const PAINT_RULER_HINT: &str =
+    "Des traits droits : du point où vous appuyez à celui où vous relâchez (Maj : par pas de 15°).";
+pub const ANNOTATIONS_CLEAR: &str = "Tout effacer";
+pub fn annotations(n: usize) -> String {
+    match n {
+        0 => "Aucun trait : tracez sur la texture, Claude les verra".to_owned(),
+        1 => "1 trait visible par Claude".to_owned(),
+        n => format!("{n} traits visibles par Claude"),
+    }
+}
+pub const PAINT_COLOR: &str = "Couleur de peinture";
+pub const PAINT_SIZE: &str = "Taille";
+pub const PAINT_SIZE_HINT: &str = "En pixels de texture ; [ et ] pour la changer";
+pub const PAINT_OPACITY: &str = "Opacité";
+pub const PAINT_IN_PIECE: &str = "Rester dans la pièce";
+pub const PAINT_IN_PIECE_HINT: &str = "Le trait ne déborde pas sur les pièces voisines de la texture (elles sont ailleurs sur la voiture)";
+pub const BUCKET_STOP: &str = "Limite";
+pub const BUCKET_INSIDE: &str = "Dans les lignes";
+pub const BUCKET_INSIDE_HINT: &str = "Remplit jusqu'aux lignes du maillage, sans les peindre";
+pub const BUCKET_WITH_LINES: &str = "Lignes comprises";
+pub const BUCKET_WITH_LINES_HINT: &str = "Remplit la zone et peint aussi les lignes du maillage qui l'entourent (une ligne épaisse est partagée avec la zone d'en face)";
+pub const BUCKET_COLOR: &str = "Même couleur";
+pub const BUCKET_COLOR_HINT: &str = "Remplit les pixels voisins de la couleur cliquée (tolérance)";
+pub const BUCKET_PIECE: &str = "Pièce entière";
+pub const BUCKET_PIECE_HINT: &str = "Remplit toute la pièce cliquée";
+pub const BUCKET_TOLERANCE: &str = "Tolérance";
+pub const ERASER_SOFT: &str = "Bords doux";
+pub const ERASER_SOFT_HINT: &str = "Efface avec un bord en dégradé. Sans : des pixels entiers, rien n'est laissé à moitié effacé.";
+pub const BUCKET_SOFT: &str = "Bords adoucis";
+pub const BUCKET_SOFT_HINT: &str = "Un dégradé sur les bords en biais au lieu d'un escalier de pixels, qui se voit en jeu. Les bords droits restent nets.";
+pub const BUCKET_NO_WIRE: &str = "Ce template n'a pas de calque de maillage (wire)";
+pub const PAINT_HELP: &str = "Molette : zoom · Espace + glisser ou clic molette : déplacer · Maj + clic : ligne droite · Alt + clic : pipette";
+pub const DRAWING_NAME: &str = "Dessin";
+pub const ERASER_NEEDS_DRAWING: &str =
+    "La gomme efface sur un calque de dessin : sélectionnez-en un dans la liste des calques.";
+pub const BUCKET_OFF_PIECE: &str = "Cliquez sur une pièce de la voiture.";
+pub const PAINT_NEEDS_LIVERY: &str =
+    "Les outils de dessin peignent dans une livrée : ouvrez ou créez-en une depuis l'accueil.";
+
+// ------------------------------------------------------------------ layer style
+
+pub const FIELD_GRADIENT: &str = "Dégradé";
+pub const GRADIENT_ON: &str = "Couleurs en dégradé";
+pub const GRADIENT_HINT: &str = "Remplace les couleurs du calque par un dégradé (sa forme reste) : d'une couleur à une autre, ou vers le transparent pour un fondu";
+pub const GRADIENT_LINEAR: &str = "Linéaire";
+pub const GRADIENT_RADIAL: &str = "Radial";
+pub const GRADIENT_ANGLE_HINT: &str = "Sens du dégradé : 0° de gauche à droite, 90° de haut en bas";
+pub const FIELD_GRADIENT_STOPS: &str = "Couleurs";
+pub const GRADIENT_AT_HINT: &str =
+    "Où est cette couleur le long du dégradé (0 % au début, 100 % à la fin)";
+pub const GRADIENT_ALPHA_HINT: &str =
+    "Opacité de cette couleur : 0 % pour un fondu vers le transparent";
+pub const CLIP_BELOW: &str = "Limiter au calque du dessous";
+pub const CLIP_BELOW_HINT: &str = "Masque d'écrêtage : ce calque n'apparaît que là où le calque juste en dessous dessine (un motif ou un dégradé dans une bande, un logo coupé à une zone)";
+
+// ------------------------------------------------------------------ logo library
+
+pub const TAB_LOGOS: &str = "Logos";
+pub const LOGOS_TITLE: &str = "Mes logos";
+pub const LOGOS_NEW_CATEGORY: &str = "Nouvelle catégorie (un dossier de la bibliothèque)";
+pub const LOGOS_OPEN_FOLDER: &str = "Ouvrir le dossier de la bibliothèque";
+pub const LOGOS_CATEGORY_NAME: &str = "Nom de la catégorie (Sponsors, Constructeurs, Drapeaux…)";
+pub const LOGOS_SEARCH: &str = "Chercher un logo";
+pub const LOGOS_UNSORTED: &str = "Sans catégorie";
+pub const LOGOS_EMPTY: &str = "Ajoutez vos logos (SVG de préférence, nets à toutes les tailles ; sinon PNG transparent) avec « Ajouter » ou en les glissant ici. Ils servent à toutes vos livrées, et le Claude intégré peut les chercher, les voir et les poser. Les sous-dossiers deviennent des catégories.";
+pub const LOGOS_NONE_FOUND: &str = "Aucun logo ne correspond.";
+pub const LOGOS_HOW: &str = "Double-clic sur un logo : il est posé sur la pièce sélectionnée.";
+pub const LOGO_PLACE: &str = "Poser sur la livrée";
+pub const LOGO_PLACE_HINT: &str =
+    "Un calque image sur la pièce sélectionnée (le logo est copié dans la livrée)";
+pub const LOGO_DELETE: &str = "Supprimer de la bibliothèque (corbeille)";
+pub const LOGO_NEEDS_LIVERY: &str = "Ouvrez une livrée pour y poser ce logo.";
+pub const SAVE_TO_LOGOS_HINT: &str =
+    "Copie cette image dans la bibliothèque de logos, pour toutes vos livrées (et pour Claude)";
+pub fn logos_all(n: usize) -> String {
+    format!("Tous {n}")
+}
+pub fn logos_add_hint(category: &str) -> String {
+    if category.is_empty() {
+        "Ajouter des logos à la bibliothèque (vous pouvez aussi les glisser ici)".to_owned()
+    } else {
+        format!("Ajouter des logos dans « {category} » (vous pouvez aussi les glisser ici)")
+    }
+}
+pub fn logo_hint(name: &str, category: &str, vector: bool, can_place: bool) -> String {
+    let kind = if vector {
+        "SVG, net à toutes les tailles"
+    } else {
+        "image"
+    };
+    let cat = if category.is_empty() {
+        String::new()
+    } else {
+        format!(" · {category}")
+    };
+    let how = if can_place {
+        "\nDouble-clic : poser sur la pièce sélectionnée · clic droit : plus"
+    } else {
+        "\nClic droit : plus"
+    };
+    format!("{name}{cat}\n{kind}{how}")
+}
+pub fn logos_added(n: usize) -> String {
+    match n {
+        1 => "1 logo ajouté à la bibliothèque".to_owned(),
+        n => format!("{n} logos ajoutés à la bibliothèque"),
+    }
+}
+
+pub const FIELD_PATTERN: &str = "Motif";
+pub const PATTERN_ON: &str = "Couleurs en motif";
+pub const PATTERN_HINT: &str = "Remplace les couleurs du calque par un motif dans sa forme : rayures, damier, chevrons, trame de points, camouflage. Avec « Limiter au calque du dessous », un motif dans une bande.";
+pub const FIELD_PATTERN_SIZE: &str = "Taille";
+pub const PATTERN_ANGLE_HINT: &str = "Rotation du motif";
+pub const FIELD_PATTERN_RATIO: &str = "Épaisseur";
+pub const PATTERN_RATIO_HINT: &str =
+    "Part de la première couleur : largeur des rayures, diamètre des points";
+pub const PATTERN_FADE: &str = "Fondu (trame qui s'amincit)";
+pub const PATTERN_FADE_HINT: &str = "Les rayures ou les points s'amincissent d'un bord à l'autre du calque : le fondu tramé des livrées de course";
+pub const FIELD_PATTERN_INKS: &str = "Couleurs";
+pub const PATTERN_ALPHA_HINT: &str =
+    "Opacité de cette couleur : 0 % pour laisser voir le dessous entre les motifs";
+pub const PATTERN_RESEED: &str = "Autre tirage";
+pub const PATTERN_RESEED_HINT: &str = "D'autres taches de camouflage, mêmes couleurs";
+pub const FIELD_LAYER_BLEND: &str = "Fusion";
+pub fn pattern_name(k: lmueditor_core::pattern::PatternKind) -> &'static str {
+    use lmueditor_core::pattern::PatternKind as K;
+    match k {
+        K::Stripes => "Rayures",
+        K::Checker => "Damier",
+        K::Chevrons => "Chevrons",
+        K::Dots => "Trame de points",
+        K::Camo => "Camouflage",
+    }
+}
+pub fn layer_blend_name(m: lmueditor_core::edit::BlendMode) -> &'static str {
+    use lmueditor_core::edit::BlendMode as B;
+    match m {
+        B::Normal => "Normal",
+        B::Multiply => "Produit",
+        B::Screen => "Écran",
+        B::Overlay => "Superposition",
+        B::Darken => "Obscurcir",
+        B::Lighten => "Éclaircir",
+    }
+}
+pub fn layer_blend_hint(m: lmueditor_core::edit::BlendMode) -> &'static str {
+    use lmueditor_core::edit::BlendMode as B;
+    match m {
+        B::Normal => "Le calque recouvre ce qui est dessous",
+        B::Multiply => {
+            "Assombrit le dessous : ombre, salissure, texture foncée ; le blanc ne change rien"
+        }
+        B::Screen => "Éclaircit le dessous : reflet, lueur ; le noir ne change rien",
+        B::Overlay => "Renforce le contraste du dessous : une texture qui garde les couleurs",
+        B::Darken => "Garde la plus foncée des deux couleurs",
+        B::Lighten => "Garde la plus claire des deux couleurs",
+    }
+}
+pub const FIELD_ALIGN: &str = "Aligner";
+pub const CENTER_ACROSS: &str = "Centrer de gauche à droite dans sa pièce (en déplaçant à la souris, le calque s'aimante aussi au centre et aux bords de la pièce, à l'axe et aux autres calques ; Alt pour le placer librement)";
+pub const CENTER_DOWN: &str = "Centrer de haut en bas dans sa pièce";
+pub const ON_AXIS: &str = "Axe";
+pub const ON_AXIS_HINT: &str =
+    "Sur l'axe de la voiture (le milieu du toit, du capot, de l'aileron)";
+
+// ------------------------------------------------------------------ history, autosave
+
+pub const HISTORY: &str = "Historique";
+pub const HISTORY_HINT: &str = "Les dernières modifications : cliquez sur une étape pour y revenir (Ctrl+Z / Ctrl+Y pas à pas)";
+pub const HISTORY_START: &str = "Ouverture de la livrée";
+pub const HISTORY_EMPTY: &str = "Aucune modification pour l'instant.";
+pub const HISTORY_ORDER: &str = "Ordre des calques";
+pub const HISTORY_FOLDERS: &str = "Dossiers";
+pub const HISTORY_BASE: &str = "Image de base";
+pub const HISTORY_TEMPLATE: &str = "Calques du template";
+pub const HISTORY_ANNOTATIONS: &str = "Annotations pour Claude";
+pub const HISTORY_OTHER: &str = "Modification";
+pub const AUTOSAVED: &str = "Enregistré automatiquement";
+pub fn history_added(name: &str) -> String {
+    format!("Ajout : {name}")
+}
+pub fn history_added_many(n: usize) -> String {
+    format!("Ajout de {n} calques")
+}
+pub fn history_removed(name: &str) -> String {
+    format!("Suppression : {name}")
+}
+pub fn history_removed_many(n: usize) -> String {
+    format!("Suppression de {n} calques")
+}
+pub fn history_moved(name: &str) -> String {
+    format!("Déplacement : {name}")
+}
+pub fn history_renamed(name: &str) -> String {
+    format!("Renommage : {name}")
+}
+pub fn history_shown(name: &str, shown: bool) -> String {
+    if shown {
+        format!("Affiché : {name}")
+    } else {
+        format!("Masqué : {name}")
+    }
+}
+pub fn history_changed(name: &str) -> String {
+    format!("Modification : {name}")
+}
+pub fn history_changed_many(n: usize) -> String {
+    format!("{n} calques modifiés")
+}
+pub const FIELD_PATH_FILL: &str = "Remplissage";
+
+pub const TOOL_PEN: &str = "Plume";
+pub const TOOL_PEN_HINT: &str = "Des lignes et des formes point par point : un clic par point, un clic sur le premier point pour fermer la forme, un double-clic ou Entrée pour finir, Retour arrière retire le dernier point, Échap annule. Ensuite, avec la sélection, ses points se déplacent à la souris (double-clic ou Alt + clic sur un trait : un point de plus, clic droit sur un point : le retirer).";
+pub const PEN_LINE: &str = "Trait";
+pub const PEN_WIDTH_HINT: &str = "Épaisseur du trait (0 : pas de trait, la forme seule)";
+pub const PEN_FILL: &str = "Remplir";
+pub const PEN_FILL_HINT: &str = "Remplit l'intérieur de la forme (elle se ferme)";
+pub const PEN_SMOOTH: &str = "Courbe";
+pub const PEN_SMOOTH_HINT: &str =
+    "Une courbe lisse qui passe par les points ; sinon des segments droits";
+pub const PEN_HELP: &str = "Clic : un point · clic sur le premier : fermer · double-clic ou Entrée : finir · Retour arrière : retirer · Échap : annuler";
+pub const SHAPE_NAME: &str = "Forme";
+
+pub const TOOL_LASSO: &str = "Lasso";
+pub const TOOL_LASSO_HINT: &str = "Sélectionne une zone tracée à la main : la peinture, le pot de peinture et la gomme restent dedans. Maj : ajouter à la sélection · Alt : en retirer · Échap : tout désélectionner.";
+pub const TOOL_WAND: &str = "Baguette magique";
+pub const TOOL_WAND_HINT: &str = "Sélectionne d'un clic la zone cliquée : une face du maillage, une couleur ou une pièce. Maj : ajouter · Alt : retirer · Échap : tout désélectionner.";
+pub const SEL_FILL: &str = "Remplir";
+pub const SEL_FILL_HINT: &str = "Peint la sélection dans la couleur choisie (dans le calque de dessin sélectionné, sinon un nouveau)";
+pub const SEL_ERASE: &str = "Effacer";
+pub const SEL_ERASE_HINT: &str = "Efface la sélection du calque de dessin sélectionné";
+pub const SEL_COPY: &str = "Copier en calque";
+pub const SEL_COPY_HINT: &str = "Ce que la texture montre dans la sélection devient un calque à part (pour le déplacer, le copier de l'autre côté...)";
+pub const SEL_CLEAR: &str = "Désélectionner";
+pub const SEL_CLEAR_HINT: &str = "Plus rien de sélectionné (Échap)";
+pub const SEL_COPY_NAME: &str = "Copie";
+pub const SEL_NONE: &str =
+    "Tracez (lasso) ou cliquez (baguette) une zone : Maj ajoute, Alt retire.";

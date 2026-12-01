@@ -24,6 +24,7 @@ toml = "1"
 jiff = "1"
 image = { version = "0.25", default-features = false, features = ["png", "tga", "jpeg", "bmp"] }
 sha2 = "0.11"
+resvg = "0.50"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 

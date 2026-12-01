@@ -164,6 +164,36 @@ pub enum Kind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shadow: Option<Shadow>,
     },
+    /// Bands of colour along a piece's edges, at exact distances from them (texel by texel):
+    /// a liseré around a window, the same width everywhere, with no gap against the edge.
+    /// `edges` says which edges it follows; `area` limits it to a part of the piece.
+    Border {
+        piece: u16,
+        bands: Vec<crate::border::Band>,
+        #[serde(default)]
+        edges: crate::border::Edges,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        area: Option<[u32; 4]>,
+    },
+    /// A line through points (a pinstripe, a liseré along an edge): `width` thick, round ends,
+    /// smooth through its points if asked, in one colour or several in equal parts along its
+    /// length (a tricolour). Cut by its piece like a zone: a line along a piece's edge, half
+    /// outside it, ends exactly on the edge.
+    Path {
+        /// Its points, texture pixels, from its centre (`place`).
+        points: Vec<[f32; 2]>,
+        width: f32,
+        colors: Vec<[u8; 3]>,
+        #[serde(default)]
+        smooth: bool,
+        #[serde(default)]
+        closed: bool,
+        place: Placement,
+        /// Its inside filled with this colour (a shape): the line closed for it. The line is
+        /// drawn over it unless `width` is 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        fill: Option<[u8; 3]>,
+    },
     /// A line (or lines) of text. `font` is a file name of the Windows fonts folder
     /// (`ariblk.ttf`) or a font file of the livery folder; `size` is the font size in pixels.
     Text {
@@ -201,6 +231,254 @@ pub struct EditLayer {
     /// paint over the template's carbon, the livery's colours left as they are).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub material_only: bool,
+    /// How it is drawn beyond its shape: a gradient, cut to the layer below.
+    #[serde(default, skip_serializing_if = "Style::is_plain")]
+    pub style: Style,
+}
+
+/// How a layer is drawn beyond its own shape and colour.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Style {
+    /// Its colours replaced by a gradient (its shape kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<Gradient>,
+    /// Drawn only where the layer just below it draws (a clipping mask): a pattern or a
+    /// gradient inside a stripe, a logo cut to a band.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clip_below: bool,
+    /// Its colours replaced by a pattern (stripes, checks, dots...) in its shape.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<crate::pattern::Pattern>,
+    /// How its colours mix with what is under it.
+    #[serde(default, skip_serializing_if = "BlendMode::is_normal")]
+    pub blend: BlendMode,
+}
+
+/// How a layer's colours mix with what is under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlendMode {
+    #[default]
+    Normal,
+    /// Darkens: a shadow, a grime, a carbon look over the paint.
+    Multiply,
+    /// Lightens: a shine, a glow.
+    Screen,
+    /// Contrast: a texture over the colours, keeping them.
+    Overlay,
+    Darken,
+    Lighten,
+}
+
+impl BlendMode {
+    pub fn is_normal(&self) -> bool {
+        *self == BlendMode::Normal
+    }
+
+    pub const ALL: [BlendMode; 6] = [
+        BlendMode::Normal,
+        BlendMode::Multiply,
+        BlendMode::Screen,
+        BlendMode::Overlay,
+        BlendMode::Darken,
+        BlendMode::Lighten,
+    ];
+
+    /// The colour `s` gives over `d`, before its opacity.
+    pub fn mix(self, d: u8, s: u8) -> u8 {
+        let (d, s) = (d as u32, s as u32);
+        (match self {
+            BlendMode::Normal => s,
+            BlendMode::Multiply => d * s / 255,
+            BlendMode::Screen => 255 - (255 - d) * (255 - s) / 255,
+            BlendMode::Overlay => {
+                if d < 128 {
+                    2 * d * s / 255
+                } else {
+                    255 - 2 * (255 - d) * (255 - s) / 255
+                }
+            }
+            BlendMode::Darken => d.min(s),
+            BlendMode::Lighten => d.max(s),
+        }) as u8
+    }
+}
+
+impl Style {
+    pub fn is_plain(&self) -> bool {
+        *self == Style::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GradientKind {
+    /// Along a direction (`angle`).
+    #[default]
+    Linear,
+    /// From the centre of what the layer draws outwards.
+    Radial,
+}
+
+/// A colour of a gradient, at `at` (0 to 1) along it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Stop {
+    pub at: f32,
+    pub color: [u8; 3],
+    /// 0 to 1: a gradient can fade out.
+    #[serde(default = "one")]
+    pub alpha: f32,
+}
+
+/// A gradient over what a layer draws, from one side of its box to the other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Gradient {
+    #[serde(default)]
+    pub kind: GradientKind,
+    /// Linear: its direction in degrees, clockwise, 0 = from left to right, 90 = top to bottom.
+    #[serde(default)]
+    pub angle: f32,
+    /// At least two, in order of `at`.
+    pub stops: Vec<Stop>,
+}
+
+impl Gradient {
+    /// Colour and opacity at `t` (0 to 1).
+    pub fn at(&self, t: f32) -> ([f32; 3], f32) {
+        let t = t.clamp(0.0, 1.0);
+        let stops = &self.stops;
+        let Some(first) = stops.first() else {
+            return ([0.0; 3], 1.0);
+        };
+        let c = |s: &Stop| s.color.map(|v| v as f32);
+        if t <= first.at {
+            return (c(first), first.alpha);
+        }
+        for w in stops.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if t <= b.at {
+                let k = if b.at > a.at {
+                    (t - a.at) / (b.at - a.at)
+                } else {
+                    1.0
+                };
+                let (ca, cb) = (c(a), c(b));
+                return (
+                    [0, 1, 2].map(|i| ca[i] + (cb[i] - ca[i]) * k),
+                    a.alpha + (b.alpha - a.alpha) * k,
+                );
+            }
+        }
+        let last = stops.last().unwrap_or(first);
+        (c(last), last.alpha)
+    }
+
+    /// Paints over `pixels` (a placed raster), their alpha kept as the shape.
+    fn paint(&self, (x0, y0, w, h): (i32, i32, u32, u32), pixels: &mut [u8]) {
+        // Where each texel is along the gradient: projected on its direction over the box,
+        // or its distance from the box's centre.
+        let (cx, cy) = (x0 as f32 + w as f32 / 2.0, y0 as f32 + h as f32 / 2.0);
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        let half = (w as f32 * cos.abs() + h as f32 * sin.abs()) / 2.0;
+        let radius = ((w * w + h * h) as f32).sqrt() / 2.0;
+        // Ordered dither (4 x 4), a quarter of a level: no bands in a long gradient.
+        const BAYER: [f32; 16] = [
+            0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
+        ];
+        pixels
+            .par_chunks_mut(w as usize * 4)
+            .enumerate()
+            .for_each(|(row, line)| {
+                let y = y0 as f32 + row as f32 + 0.5;
+                for (col, p) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    if p[3] == 0 {
+                        continue;
+                    }
+                    let x = x0 as f32 + col as f32 + 0.5;
+                    let t = match self.kind {
+                        GradientKind::Linear => {
+                            ((x - cx) * cos + (y - cy) * sin) / (2.0 * half.max(0.5)) + 0.5
+                        }
+                        GradientKind::Radial => {
+                            ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / radius.max(0.5)
+                        }
+                    };
+                    let (c, a) = self.at(t);
+                    let d = BAYER[(row % 4) * 4 + col % 4] / 16.0 - 0.47;
+                    for k in 0..3 {
+                        p[k] = (c[k] + d).round().clamp(0.0, 255.0) as u8;
+                    }
+                    p[3] = (p[3] as f32 * a.clamp(0.0, 1.0)).round() as u8;
+                }
+            });
+    }
+}
+
+/// A raster as placed pixels, a fill turned into its pixels: x0, y0, width, height, RGBA.
+pub fn raster_pixels(r: &Raster, pieces: &Pieces) -> Option<(i32, i32, u32, u32, Vec<u8>)> {
+    match r {
+        Raster::Pixels {
+            x0,
+            y0,
+            w,
+            h,
+            pixels,
+        } => Some((*x0, *y0, *w, *h, pixels.clone())),
+        Raster::Fill { rgba, rect, .. } => {
+            let (w, h) = (
+                rect[2].saturating_sub(rect[0]),
+                rect[3].saturating_sub(rect[1]),
+            );
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            px.par_chunks_mut(w as usize * 4)
+                .enumerate()
+                .for_each(|(row, line)| {
+                    let y = rect[1] + row as u32;
+                    for (col, p) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let a = r.alpha_at(rect[0] + col as u32, y, &pieces.labels, pieces.size);
+                        if a > 0 {
+                            *p = [rgba[0], rgba[1], rgba[2], a];
+                        }
+                    }
+                });
+            Some((rect[0] as i32, rect[1] as i32, w, h, px))
+        }
+        Raster::Material(_) => None,
+        Raster::Blend(_, r) => raster_pixels(r, pieces),
+    }
+}
+
+/// `r` drawn only where `below` draws (its alpha times the one of `below`).
+pub fn clip_to(r: &Raster, below: &Raster, pieces: &Pieces) -> Option<Raster> {
+    if let Raster::Blend(m, inner) = r {
+        return Some(Raster::Blend(*m, Box::new(clip_to(inner, below, pieces)?)));
+    }
+    let (x0, y0, w, h, mut px) = raster_pixels(r, pieces)?;
+    let n = pieces.size as i32;
+    px.par_chunks_mut(w as usize * 4)
+        .enumerate()
+        .for_each(|(row, line)| {
+            let y = y0 + row as i32;
+            for (col, p) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = x0 + col as i32;
+                if p[3] == 0 {
+                    continue;
+                }
+                let b = if x < 0 || y < 0 || x >= n || y >= n {
+                    0
+                } else {
+                    below.alpha_at(x as u32, y as u32, &pieces.labels, pieces.size)
+                };
+                p[3] = (p[3] as u32 * b as u32 / 255) as u8;
+            }
+        });
+    Some(Raster::Pixels {
+        x0,
+        y0,
+        w,
+        h,
+        pixels: px,
+    })
 }
 
 /// An angle in (-180, 180].
@@ -256,11 +534,40 @@ impl EditLayer {
                 };
                 *piece = Some(mirror_piece(pieces, profile, p)?);
             }
+            Kind::Border { piece, area, .. } => {
+                let p = *piece;
+                let (kind, _) = profile::mirror_of(pieces, profile, p)?;
+                let flip = |a: [u32; 4]| {
+                    [
+                        a[0],
+                        axis.saturating_sub(a[3]),
+                        a[2],
+                        axis.saturating_sub(a[1]).min(pieces.size),
+                    ]
+                };
+                *area = match (*area, kind) {
+                    (Some(a), _) => Some(flip(a)),
+                    (None, Mirror::PartOf(_)) => Some(flip(pieces.piece(p)?.bbox)),
+                    (None, Mirror::Centered) => return None,
+                    (None, _) => None,
+                };
+                *piece = mirror_piece(pieces, profile, p)?;
+            }
             Kind::Zone { place, .. } => {
                 let y = axis as f32 - place.y;
                 place.clip = mirror_clip(place.clip, place.x, y, pieces, profile);
                 place.y = y;
                 place.rotation = angle(-place.rotation);
+            }
+            // Reflected: its points across the axis.
+            Kind::Path { place, points, .. } => {
+                let y = axis as f32 - place.y;
+                place.clip = mirror_clip(place.clip, place.x, y, pieces, profile);
+                place.y = y;
+                place.rotation = angle(-place.rotation);
+                for p in points.iter_mut() {
+                    p[1] = -p[1];
+                }
             }
             Kind::Image { place, .. } | Kind::Text { place, .. } => {
                 let y = axis as f32 - place.y;
@@ -289,19 +596,21 @@ impl EditLayer {
 
     pub fn placement(&self) -> Option<&Placement> {
         match &self.kind {
-            Kind::Fill { .. } => None,
-            Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
-                Some(place)
-            }
+            Kind::Fill { .. } | Kind::Border { .. } => None,
+            Kind::Zone { place, .. }
+            | Kind::Path { place, .. }
+            | Kind::Image { place, .. }
+            | Kind::Text { place, .. } => Some(place),
         }
     }
 
     pub fn placement_mut(&mut self) -> Option<&mut Placement> {
         match &mut self.kind {
-            Kind::Fill { .. } => None,
-            Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
-                Some(place)
-            }
+            Kind::Fill { .. } | Kind::Border { .. } => None,
+            Kind::Zone { place, .. }
+            | Kind::Path { place, .. }
+            | Kind::Image { place, .. }
+            | Kind::Text { place, .. } => Some(place),
         }
     }
 
@@ -374,6 +683,8 @@ pub enum Raster {
     /// Where a layer sets its material without drawing (`material_only`): the region map uses
     /// its shape, the texture never sees it.
     Material(Box<Raster>),
+    /// Mixed with what is under it in a blend mode.
+    Blend(BlendMode, Box<Raster>),
 }
 
 impl Raster {
@@ -387,7 +698,7 @@ impl Raster {
                 (y0 + *h as i32).clamp(0, size as i32) as u32,
             ],
             Raster::Fill { rect, .. } => rect.map(|v| v.min(size)),
-            Raster::Material(r) => return r.bbox(size),
+            Raster::Material(r) | Raster::Blend(_, r) => return r.bbox(size),
         };
         (r[2] > r[0] && r[3] > r[1]).then_some(r)
     }
@@ -419,9 +730,72 @@ impl Raster {
                     0
                 }
             }
-            Raster::Material(r) => r.alpha_at(x, y, labels, size),
+            Raster::Material(r) | Raster::Blend(_, r) => r.alpha_at(x, y, labels, size),
         }
     }
+}
+
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+}
+
+/// An SVG drawn `w` × `h` (stretched to it), straight alpha.
+fn render_svg(tree: &resvg::usvg::Tree, w: u32, h: u32) -> image::RgbaImage {
+    let size = tree.size();
+    let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(w.max(1), h.max(1)) else {
+        return image::RgbaImage::new(w.max(1), h.max(1));
+    };
+    let t = resvg::tiny_skia::Transform::from_scale(
+        w as f32 / size.width().max(1e-3),
+        h as f32 / size.height().max(1e-3),
+    );
+    resvg::render(tree, t, &mut pixmap.as_mut());
+    let mut img = image::RgbaImage::new(w.max(1), h.max(1));
+    for (d, p) in img.pixels_mut().zip(pixmap.pixels()) {
+        let c = p.demultiply();
+        d.0 = [c.red(), c.green(), c.blue(), c.alpha()];
+    }
+    img
+}
+
+/// An image file (SVG drawn, others decoded) fitted in `max` × `max` (never enlarged, except
+/// an SVG, drawn at that size): a thumbnail, a logo shown to Claude.
+pub fn image_file(path: &Path, max: u32) -> Result<image::RgbaImage, EditError> {
+    if is_svg(path) {
+        let data = std::fs::read(path).map_err(|e| EditError::Io(path.to_path_buf(), e))?;
+        let mut opt = resvg::usvg::Options {
+            resources_dir: path.parent().map(Path::to_path_buf),
+            ..Default::default()
+        };
+        opt.fontdb_mut().load_system_fonts();
+        let tree = resvg::usvg::Tree::from_data(&data, &opt)
+            .map_err(|e| EditError::Image(path.to_path_buf(), e.to_string()))?;
+        let size = tree.size();
+        let k = max as f32 / size.width().max(size.height()).max(1e-3);
+        let (w, h) = (
+            (size.width() * k).round().max(1.0) as u32,
+            (size.height() * k).round().max(1.0) as u32,
+        );
+        return Ok(render_svg(&tree, w, h));
+    }
+    let img = image::ImageReader::open(path)
+        .map_err(|e| EditError::Io(path.to_path_buf(), e))?
+        .with_guessed_format()
+        .map_err(|e| EditError::Io(path.to_path_buf(), e))?
+        .decode()
+        .map_err(|e| EditError::Image(path.to_path_buf(), e.to_string()))?
+        .into_rgba8();
+    let (w, h) = img.dimensions();
+    if w.max(h) <= max {
+        return Ok(img);
+    }
+    let k = max as f32 / w.max(h) as f32;
+    let (nw, nh) = (
+        ((w as f32 * k).round() as u32).max(1),
+        ((h as f32 * k).round() as u32).max(1),
+    );
+    Ok(resize_premultiplied(&img, nw, nh))
 }
 
 /// Decoded images and fonts of a livery, kept between frames.
@@ -433,6 +807,10 @@ pub struct Assets {
     /// Images prepared (background removed, recoloured) and scaled: (file, prep, w, h).
     scaled: HashMap<(PathBuf, Prep, u32, u32), Arc<image::RgbaImage>>,
     fonts: HashMap<PathBuf, Arc<FontVec>>,
+    /// Vector images (SVG), drawn at the size they are shown.
+    svgs: HashMap<PathBuf, Arc<resvg::usvg::Tree>>,
+    /// Distances to the edges of a piece, for borders: (piece, edges).
+    distances: HashMap<(u16, crate::border::Edges), Option<Arc<crate::border::Distances>>>,
 }
 
 /// Folders searched for a font given by file name.
@@ -492,9 +870,33 @@ impl Assets {
         }
     }
 
+    /// Distances to a piece's edges, computed once for the livery.
+    pub fn distances(
+        &mut self,
+        pieces: &Pieces,
+        piece: u16,
+        edges: crate::border::Edges,
+    ) -> Option<Arc<crate::border::Distances>> {
+        self.distances
+            .entry((piece, edges))
+            .or_insert_with(|| crate::border::distances(pieces, piece, edges).map(Arc::new))
+            .clone()
+    }
+
     /// An image of the livery folder, decoded once (again when the file changes).
+    /// Gives the image of a file just written, so it is not read back.
+    pub fn put_image(&mut self, file: &str, img: Arc<image::RgbaImage>) {
+        let path = self.path(file);
+        let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+        self.scaled.retain(|k, _| k.0 != path);
+        self.images.insert(path, (stamp, img));
+    }
+
     pub fn image(&mut self, file: &str) -> Result<Arc<image::RgbaImage>, EditError> {
         let path = self.path(file);
+        if is_svg(&path) {
+            return self.svg_image(&path);
+        }
         let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if let Some((s, img)) = self.images.get(&path)
             && *s == stamp
@@ -527,6 +929,11 @@ impl Assets {
         if let Some(img) = self.scaled.get(&key) {
             return Ok(img.clone());
         }
+        // A vector image is drawn at that size: sharp at any size.
+        let src = match self.svgs.get(&key.0) {
+            Some(tree) if src.dimensions() != (w, h) => Arc::new(render_svg(tree, w, h)),
+            _ => src,
+        };
         let src = if prep == Prep::default() {
             src
         } else {
@@ -551,6 +958,36 @@ impl Assets {
             self.scaled.clear();
         }
         self.scaled.insert(key, img.clone());
+        Ok(img)
+    }
+
+    /// An SVG file drawn at its own size (its longest side at least 1024 pixels).
+    fn svg_image(&mut self, path: &Path) -> Result<Arc<image::RgbaImage>, EditError> {
+        let stamp = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        if let Some((s, img)) = self.images.get(path)
+            && *s == stamp
+            && self.svgs.contains_key(path)
+        {
+            return Ok(img.clone());
+        }
+        let data = std::fs::read(path).map_err(|e| EditError::Io(path.to_path_buf(), e))?;
+        let mut opt = resvg::usvg::Options {
+            resources_dir: path.parent().map(Path::to_path_buf),
+            ..Default::default()
+        };
+        opt.fontdb_mut().load_system_fonts();
+        let tree = resvg::usvg::Tree::from_data(&data, &opt)
+            .map_err(|e| EditError::Image(path.to_path_buf(), e.to_string()))?;
+        let size = tree.size();
+        let k = (1024.0 / size.width().max(size.height()).max(1.0)).max(1.0);
+        let (w, h) = (
+            (size.width() * k).round().max(1.0) as u32,
+            (size.height() * k).round().max(1.0) as u32,
+        );
+        let img = Arc::new(render_svg(&tree, w, h));
+        self.scaled.retain(|k, _| k.0 != path);
+        self.svgs.insert(path.to_path_buf(), Arc::new(tree));
+        self.images.insert(path.to_path_buf(), (stamp, img.clone()));
         Ok(img)
     }
 
@@ -824,6 +1261,183 @@ fn effects(
 }
 
 /// A zone drawn upright, `w` × `h` plus its pinstripes, 4 × 4 samples per texel.
+/// The line a path draws: its points, or a smooth curve through them (Catmull-Rom); closed,
+/// back to the first.
+pub fn path_line(points: &[[f32; 2]], smooth: bool, closed: bool) -> Vec<[f32; 2]> {
+    let n = points.len();
+    if !smooth || n < 3 {
+        let mut v = points.to_vec();
+        if closed && n > 2 {
+            v.push(points[0]);
+        }
+        return v;
+    }
+    let get = |i: isize| -> [f32; 2] {
+        if closed {
+            points[i.rem_euclid(n as isize) as usize]
+        } else {
+            points[i.clamp(0, n as isize - 1) as usize]
+        }
+    };
+    let spans = if closed { n } else { n - 1 };
+    let mut out = Vec::new();
+    for s in 0..spans as isize {
+        let (p0, p1, p2, p3) = (get(s - 1), get(s), get(s + 1), get(s + 2));
+        let len = ((p2[0] - p1[0]).powi(2) + (p2[1] - p1[1]).powi(2)).sqrt();
+        let steps = ((len / 3.0) as usize).clamp(4, 96);
+        for k in 0..steps {
+            let t = k as f32 / steps as f32;
+            let (t2, t3) = (t * t, t * t * t);
+            let c = |i: usize| {
+                0.5 * (2.0 * p1[i]
+                    + (-p0[i] + p2[i]) * t
+                    + (2.0 * p0[i] - 5.0 * p1[i] + 4.0 * p2[i] - p3[i]) * t2
+                    + (-p0[i] + 3.0 * p1[i] - 3.0 * p2[i] + p3[i]) * t3)
+            };
+            out.push([c(0), c(1)]);
+        }
+    }
+    out.push(if closed { points[0] } else { points[n - 1] });
+    out
+}
+
+/// Box of a line, `margin` around it.
+fn line_bounds(line: &[[f32; 2]], margin: f32) -> Option<[f32; 4]> {
+    let first = line.first()?;
+    let mut b = [first[0], first[1], first[0], first[1]];
+    for p in line {
+        b = [
+            b[0].min(p[0]),
+            b[1].min(p[1]),
+            b[2].max(p[0]),
+            b[3].max(p[1]),
+        ];
+    }
+    Some([b[0] - margin, b[1] - margin, b[2] + margin, b[3] + margin])
+}
+
+/// Draws a path: antialiased, round ends and joins, its colours in equal parts along its length.
+/// Returns the image and where its centre is from the path's centre.
+fn render_path(
+    points: &[[f32; 2]],
+    width: f32,
+    colors: &[[u8; 3]],
+    smooth: bool,
+    closed: bool,
+    fill: Option<[u8; 3]>,
+) -> Option<(image::RgbaImage, [f32; 2])> {
+    // A filled shape: closed.
+    let closed = closed || fill.is_some();
+    let line = path_line(points, smooth, closed);
+    if line.len() < 2 || (colors.is_empty() && fill.is_none()) {
+        return None;
+    }
+    let stroke = width > 0.0 && !colors.is_empty();
+    let hw = if stroke { (width / 2.0).max(0.25) } else { 0.0 };
+    let [bx0, by0, bx1, by1] = line_bounds(&line, hw + 2.0)?;
+    let (ox, oy) = (bx0.floor(), by0.floor());
+    let w = ((bx1 - ox).ceil() as u32).clamp(1, 8192);
+    let h = ((by1 - oy).ceil() as u32).clamp(1, 8192);
+    // Nearest point of the line for each texel near it: distance, and how far along it is.
+    let mut dist = vec![f32::INFINITY; (w * h) as usize];
+    let mut along = vec![0f32; (w * h) as usize];
+    let mut done = 0f32;
+    for seg in line.windows(2) {
+        let ([ax, ay], [bx, by]) = (seg[0], seg[1]);
+        let (dx, dy) = (bx - ax, by - ay);
+        let len2 = dx * dx + dy * dy;
+        let len = len2.sqrt();
+        let x0 = ((ax.min(bx) - hw - 1.0 - ox).floor().max(0.0)) as u32;
+        let y0 = ((ay.min(by) - hw - 1.0 - oy).floor().max(0.0)) as u32;
+        let x1 = ((ax.max(bx) + hw + 1.0 - ox).ceil() as u32).min(w);
+        let y1 = ((ay.max(by) + hw + 1.0 - oy).ceil() as u32).min(h);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (px, py) = (ox + x as f32 + 0.5, oy + y as f32 + 0.5);
+                let u = if len2 > 0.0 {
+                    (((px - ax) * dx + (py - ay) * dy) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let (qx, qy) = (ax + u * dx - px, ay + u * dy - py);
+                let d = (qx * qx + qy * qy).sqrt();
+                let i = (y * w + x) as usize;
+                if d < dist[i] {
+                    dist[i] = d;
+                    along[i] = done + u * len;
+                }
+            }
+        }
+        done += len;
+    }
+    let total = done.max(1e-3);
+    let k = colors.len();
+    let mut img = image::RgbaImage::new(w, h);
+    // The inside: the share of 4 x 4 samples of each texel inside the closed line.
+    if let Some(fc) = fill
+        && line.len() >= 3
+    {
+        let inside = |x: f32, y: f32| {
+            let mut wn = 0i32;
+            for s in line.windows(2) {
+                let (a, b) = (s[0], s[1]);
+                let side = (b[0] - a[0]) * (y - a[1]) - (x - a[0]) * (b[1] - a[1]);
+                if a[1] <= y {
+                    if b[1] > y && side > 0.0 {
+                        wn += 1;
+                    }
+                } else if b[1] <= y && side < 0.0 {
+                    wn -= 1;
+                }
+            }
+            wn != 0
+        };
+        let rows: Vec<Vec<u8>> = (0..h)
+            .into_par_iter()
+            .map(|y| {
+                (0..w)
+                    .map(|x| {
+                        let mut n = 0u32;
+                        for sy in 0..4 {
+                            for sx in 0..4 {
+                                let px = ox + x as f32 + (sx as f32 + 0.5) / 4.0;
+                                let py = oy + y as f32 + (sy as f32 + 0.5) / 4.0;
+                                n += inside(px, py) as u32;
+                            }
+                        }
+                        (n * 255 / 16) as u8
+                    })
+                    .collect()
+            })
+            .collect();
+        for (y, row) in rows.iter().enumerate() {
+            for (x, a) in row.iter().enumerate() {
+                if *a > 0 {
+                    img.put_pixel(x as u32, y as u32, image::Rgba([fc[0], fc[1], fc[2], *a]));
+                }
+            }
+        }
+    }
+    if stroke {
+        for (i, p) in img.pixels_mut().enumerate() {
+            let a = (hw - dist[i] + 0.5).clamp(0.0, 1.0);
+            if a <= 0.0 {
+                continue;
+            }
+            let c = colors[(((along[i] / total) * k as f32) as usize).min(k - 1)];
+            // Over the fill.
+            let (sa, da) = (a, p.0[3] as f32 / 255.0);
+            let oa = sa + da * (1.0 - sa);
+            for (d, sc) in p.0[..3].iter_mut().zip(c) {
+                *d = ((sc as f32 * sa + *d as f32 * da * (1.0 - sa)) / oa).round() as u8;
+            }
+            p.0[3] = (oa * 255.0).round() as u8;
+        }
+    }
+    let centre = [ox + w as f32 / 2.0, oy + h as f32 / 2.0];
+    Some((img, centre))
+}
+
 fn render_zone(
     w: f32,
     h: f32,
@@ -1055,6 +1669,18 @@ fn place(src: &image::RgbaImage, cx: f32, cy: f32, degrees: f32) -> (i32, i32, u
     (min_x, min_y, ow, oh, out)
 }
 
+/// A raster of straight-alpha pixels placed at (`x0`, `y0`), cut as a layer of that clip and
+/// opacity would be: a stroke being painted, shown before it goes into its layer.
+/// `placed`: x0, y0, width, height, pixels.
+pub fn placed_raster(
+    placed: (i32, i32, u32, u32, Vec<u8>),
+    clip_to: Clip,
+    opacity: f32,
+    pieces: &Pieces,
+) -> Raster {
+    clip(placed, clip_to, opacity, None, pieces)
+}
+
 /// Applies the clip (pieces) and the opacity to placed pixels.
 fn clip(
     (x0, y0, w, h, mut pixels): (i32, i32, u32, u32, Vec<u8>),
@@ -1143,6 +1769,52 @@ pub fn rasterize(
             let placed = self::place(&img, place.x, place.y, place.rotation);
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
+        Kind::Border {
+            piece,
+            bands,
+            edges,
+            area,
+        } => {
+            pieces.piece(*piece).ok_or(EditError::NoPiece(*piece))?;
+            let Some(d) = assets.distances(pieces, *piece, *edges) else {
+                return Ok(None);
+            };
+            let Some((x0, y0, w, h, mut pixels)) = crate::border::render(&d, bands, *area) else {
+                return Ok(None);
+            };
+            if alpha < 255 {
+                for p in pixels.as_chunks_mut::<4>().0 {
+                    p[3] = (p[3] as u32 * alpha as u32 / 255) as u8;
+                }
+            }
+            Raster::Pixels {
+                x0,
+                y0,
+                w,
+                h,
+                pixels,
+            }
+        }
+        Kind::Path {
+            points,
+            width,
+            colors,
+            smooth,
+            closed,
+            place,
+            fill,
+        } => {
+            let Some((img, [ox, oy])) =
+                render_path(points, *width, colors, *smooth, *closed, *fill)
+            else {
+                return Ok(None);
+            };
+            // The image's centre, from the path's, turned with it.
+            let (sin, cos) = place.rotation.to_radians().sin_cos();
+            let (cx, cy) = (place.x + ox * cos - oy * sin, place.y + ox * sin + oy * cos);
+            let placed = self::place(&img, cx, cy, place.rotation);
+            clip(placed, place.clip, layer.opacity, None, pieces)
+        }
         Kind::Image {
             file,
             width,
@@ -1186,9 +1858,47 @@ pub fn rasterize(
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
     };
+    // A pattern instead of its colours, in its shape.
+    let raster = match &layer.style.pattern {
+        Some(p) if !layer.material_only => match raster_pixels(&raster, pieces) {
+            Some((x0, y0, w, h, mut px)) => {
+                p.paint((x0, y0, w, h), &mut px);
+                Raster::Pixels {
+                    x0,
+                    y0,
+                    w,
+                    h,
+                    pixels: px,
+                }
+            }
+            None => raster,
+        },
+        _ => raster,
+    };
+    // A gradient instead of its colours, its shape kept.
+    let raster = match &layer.style.gradient {
+        Some(g) if !layer.material_only && !g.stops.is_empty() => {
+            match raster_pixels(&raster, pieces) {
+                Some((x0, y0, w, h, mut px)) => {
+                    g.paint((x0, y0, w, h), &mut px);
+                    Raster::Pixels {
+                        x0,
+                        y0,
+                        w,
+                        h,
+                        pixels: px,
+                    }
+                }
+                None => raster,
+            }
+        }
+        _ => raster,
+    };
     // Its material only: the shape for the region map, nothing on the texture.
     Ok(Some(if layer.material_only {
         Raster::Material(Box::new(raster))
+    } else if !layer.style.blend.is_normal() {
+        Raster::Blend(layer.style.blend, Box::new(raster))
     } else {
         raster
     }))
@@ -1216,7 +1926,7 @@ pub(crate) fn drawing(
     assets: &mut Assets,
 ) -> Result<Option<image::RgbaImage>, EditError> {
     Ok(match &layer.kind {
-        Kind::Fill { .. } => None,
+        Kind::Fill { .. } | Kind::Border { .. } => None,
         Kind::Zone {
             color,
             width,
@@ -1225,6 +1935,15 @@ pub(crate) fn drawing(
             edge,
             ..
         } => Some(render_zone(*width, *height, *shape, *edge, *color)),
+        Kind::Path {
+            points,
+            width,
+            colors,
+            smooth,
+            closed,
+            fill,
+            ..
+        } => render_path(points, *width, colors, *smooth, *closed, *fill).map(|(img, _)| img),
         Kind::Image {
             file,
             width,
@@ -1258,8 +1977,19 @@ fn shifted(place: &Placement, sx: f32, sy: f32) -> (f32, f32) {
 /// Size of an image or text layer before rotation (texture pixels), for handles on screen.
 pub fn natural_size(layer: &EditLayer, assets: &mut Assets) -> Option<(f32, f32)> {
     match &layer.kind {
-        Kind::Fill { .. } => None,
+        Kind::Fill { .. } | Kind::Border { .. } => None,
         Kind::Zone { width, height, .. } => Some((*width, *height)),
+        Kind::Path {
+            points,
+            width,
+            smooth,
+            closed,
+            ..
+        } => {
+            let line = path_line(points, *smooth, *closed);
+            let [x0, y0, x1, y1] = line_bounds(&line, *width / 2.0)?;
+            Some((x1 - x0, y1 - y0))
+        }
         Kind::Image { file, width, .. } => {
             let img = assets.image(file).ok()?;
             let (w, h) = image_size(&img, *width);
@@ -1327,7 +2057,159 @@ mod tests {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_filled_path_is_a_shape() {
+        // A triangle, filled red, no line around it.
+        let (img, _) = render_path(
+            &[[0.0, 0.0], [40.0, 0.0], [0.0, 40.0]],
+            0.0,
+            &[[0, 0, 0]],
+            false,
+            false,
+            Some([255, 0, 0]),
+        )
+        .unwrap();
+        let at = |x: u32, y: u32| img.get_pixel(x, y).0;
+        // The box starts 2 texels before the shape.
+        assert_eq!(at(2 + 5, 2 + 5), [255, 0, 0, 255]);
+        assert_eq!(at(2 + 35, 2 + 35)[3], 0);
+        // On the slanted side: a smooth edge.
+        let edge = at(2 + 20, 2 + 19)[3];
+        assert!(edge > 0 && edge < 255, "{edge}");
+        // With a white line 4 wide: white on the edge, red inside.
+        let (img, _) = render_path(
+            &[[0.0, 0.0], [40.0, 0.0], [0.0, 40.0]],
+            4.0,
+            &[[255, 255, 255]],
+            false,
+            false,
+            Some([255, 0, 0]),
+        )
+        .unwrap();
+        assert_eq!(img.get_pixel(4 + 10, 4).0, [255, 255, 255, 255]);
+        assert_eq!(img.get_pixel(4 + 10, 4 + 10).0, [255, 0, 0, 255]);
+    }
+
+    #[test]
+    fn a_gradient_recolours_a_layer_and_can_fade_out() {
+        let p = pieces();
+        let mut assets = Assets::default();
+        let mut l = layer(Kind::Fill {
+            color: [0, 0, 0],
+            piece: Some(1),
+            area: None,
+        });
+        // Piece 1 spans x 2..8: red on the left, blue and transparent on the right.
+        l.style.gradient = Some(Gradient {
+            kind: GradientKind::Linear,
+            angle: 0.0,
+            stops: vec![
+                Stop {
+                    at: 0.0,
+                    color: [255, 0, 0],
+                    alpha: 1.0,
+                },
+                Stop {
+                    at: 1.0,
+                    color: [0, 0, 255],
+                    alpha: 0.0,
+                },
+            ],
+        });
+        let r = rasterize(&l, &p, &mut assets).unwrap().unwrap();
+        let (x0, y0, w, _, px) = raster_pixels(&r, &p).unwrap();
+        let at = |x: i32, y: i32| {
+            let i = (((y - y0) as u32 * w + (x - x0) as u32) * 4) as usize;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        let (left, right) = (at(2, 5), at(7, 5));
+        assert!(left[0] > 200 && left[2] < 50 && left[3] > 200, "{left:?}");
+        assert!(
+            right[2] > 150 && right[0] < 100 && right[3] < 60,
+            "{right:?}"
+        );
+        // Off the piece: still nothing.
+        assert_eq!(r.alpha_at(9, 5, &p.labels, p.size), 0);
+        assert_eq!(r.alpha_at(1, 5, &p.labels, p.size), 0);
+        // Radial: the middle is the first stop.
+        let g = Gradient {
+            kind: GradientKind::Radial,
+            angle: 0.0,
+            stops: vec![
+                Stop {
+                    at: 0.0,
+                    color: [0, 255, 0],
+                    alpha: 1.0,
+                },
+                Stop {
+                    at: 1.0,
+                    color: [0, 0, 0],
+                    alpha: 1.0,
+                },
+            ],
+        };
+        assert_eq!(g.at(0.0).0, [0.0, 255.0, 0.0]);
+        assert_eq!(g.at(0.5).0, [0.0, 127.5, 0.0]);
+    }
+
+    #[test]
+    fn an_svg_logo_is_drawn_sharp_at_its_size() {
+        let dir = std::env::temp_dir().join(format!("lmueditor-svg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("logo.svg"),
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">
+                <rect x="0" y="0" width="10" height="10" fill="#ff0000"/>
+                <rect x="10" y="0" width="10" height="10" fill="#0000ff"/></svg>"##,
+        )
+        .unwrap();
+        let mut assets = Assets::new(&dir);
+        let natural = assets.image("logo.svg").unwrap();
+        assert_eq!(natural.dimensions(), (1024, 512));
+        // At 200 px wide: drawn at that size, a sharp edge in the middle.
+        let img = assets
+            .scaled("logo.svg", Prep::default(), 200, 100)
+            .unwrap();
+        assert_eq!(img.dimensions(), (200, 100));
+        assert_eq!(img.get_pixel(99, 50).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(100, 50).0, [0, 0, 255, 255]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_clipped_layer_draws_only_on_the_one_below() {
+        let p = pieces();
+        let mut assets = Assets::default();
+        // Below: piece 2 only. Above: every piece, cut to it.
+        let below = rasterize(
+            &layer(Kind::Fill {
+                color: [0, 0, 0],
+                piece: Some(2),
+                area: None,
+            }),
+            &p,
+            &mut assets,
+        )
+        .unwrap()
+        .unwrap();
+        let above = rasterize(
+            &layer(Kind::Fill {
+                color: [9, 9, 9],
+                piece: None,
+                area: None,
+            }),
+            &p,
+            &mut assets,
+        )
+        .unwrap()
+        .unwrap();
+        let cut = clip_to(&above, &below, &p).unwrap();
+        assert_eq!(cut.alpha_at(10, 5, &p.labels, p.size), 255);
+        assert_eq!(cut.alpha_at(4, 5, &p.labels, p.size), 0);
     }
 
     #[test]
@@ -1844,5 +2726,65 @@ mod tests {
         eraser.material_only = false;
         let json = serde_json::to_string(&eraser).unwrap();
         assert!(!json.contains("material_only"));
+    }
+
+    #[test]
+    fn a_path_is_smooth_and_its_colours_follow_its_length() {
+        let (img, centre) = render_path(
+            &[[-30.0, 0.0], [30.0, 0.0]],
+            3.0,
+            &[[255, 0, 0], [255, 255, 255], [0, 0, 255]],
+            false,
+            false,
+            None,
+        )
+        .unwrap();
+        let (w, h) = img.dimensions();
+        assert!(w >= 64 && h >= 8);
+        let at = |x: f32, y: f32| {
+            let (ix, iy) = (
+                (x - centre[0] + w as f32 / 2.0) as u32,
+                (y - centre[1] + h as f32 / 2.0) as u32,
+            );
+            img.get_pixel(ix, iy).0
+        };
+        assert_eq!(at(-20.0, 0.5), [255, 0, 0, 255]);
+        assert_eq!(at(0.0, 0.5), [255, 255, 255, 255]);
+        assert_eq!(at(20.0, 0.5), [0, 0, 255, 255]);
+        // Antialiased edge, nothing beyond.
+        let edge = at(0.0, 1.5)[3];
+        assert!(edge > 0 && edge < 255, "{edge}");
+        assert_eq!(at(0.0, 3.5)[3], 0);
+        // Smooth: a curve through three points passes through them.
+        let line = path_line(&[[0.0, 0.0], [10.0, 10.0], [20.0, 0.0]], true, false);
+        assert!(line.len() > 6);
+        assert!(
+            line.iter()
+                .any(|p| (p[0] - 10.0).abs() < 0.01 && (p[1] - 10.0).abs() < 0.01)
+        );
+        assert_eq!(line.last(), Some(&[20.0, 0.0]));
+        // Drawn where it is placed, cut by its piece.
+        let pieces = pieces();
+        let layer = layer(Kind::Path {
+            fill: None,
+            points: vec![[-4.0, 0.0], [4.0, 0.0]],
+            width: 2.0,
+            colors: vec![[10, 200, 10]],
+            smooth: false,
+            closed: false,
+            place: Placement {
+                x: 5.0,
+                y: 6.0,
+                rotation: 0.0,
+                clip: Clip::Piece(1),
+                sticker: false,
+            },
+        });
+        let r = rasterize(&layer, &pieces, &mut Assets::new(&temp("path")))
+            .unwrap()
+            .unwrap();
+        assert_eq!(r.alpha_at(4, 6, &pieces.labels, 16), 255);
+        // Beyond piece 1 (x >= 8): cut.
+        assert_eq!(r.alpha_at(8, 6, &pieces.labels, 16), 0);
     }
 }

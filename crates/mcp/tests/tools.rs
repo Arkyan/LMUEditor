@@ -79,6 +79,7 @@ async fn tools_over_http_on_the_bmw() {
         names,
         [
             "add_layer",
+            "draw",
             "export",
             "fill_piece",
             "fit_layer",
@@ -86,15 +87,21 @@ async fn tools_over_http_on_the_bmw() {
             "get_project",
             "get_selection",
             "get_view",
+            "list_annotations",
             "list_layers",
             "list_livery_layers",
+            "list_logos",
             "list_pins",
+            "piece_edge",
             "probe",
+            "remove_annotations",
             "remove_layer",
             "render_region",
+            "save_logo",
             "set_template_layers",
             "split_base",
-            "update_layer"
+            "update_layer",
+            "view_logos"
         ]
     );
     let r = call("get_project", json!({})).await.unwrap();
@@ -204,6 +211,7 @@ async fn tools_over_http_on_the_bmw() {
             dir: PathBuf::from("C:/liveries/raccoon"),
             layers: Vec::new(),
             folders: Vec::new(),
+            annotations: Vec::new(),
         });
     }
     let p = json_of(&call("get_project", json!({})).await.unwrap());
@@ -284,6 +292,7 @@ async fn changes_are_handed_to_the_editor() {
             dir: PathBuf::from("C:/liveries/raccoon"),
             layers: Vec::new(),
             folders: Vec::new(),
+            annotations: Vec::new(),
         });
         let w = woken.clone();
         s.waker = Some(Arc::new(move || {
@@ -337,4 +346,70 @@ async fn changes_are_handed_to_the_editor() {
     assert_eq!(listed["livery"], "Raccoon");
     client.cancel().await.unwrap();
     editor.join().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_logo_library_over_http() {
+    let root = std::env::temp_dir().join(format!("lmueditor-mcp-logos-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let lib = root.join("Logos");
+    let shared = lmueditor_mcp::shared();
+    shared.write().unwrap().logos_dir = Some(lib.clone());
+    let server = lmueditor_mcp::serve_http(shared.clone(), 0).unwrap();
+    let url = format!("http://{}/mcp", server.addr);
+    let client = ClientConfig::default()
+        .serve(StreamableHttpClientTransport::from_config(
+            StreamableHttpClientTransportConfig::with_uri(url),
+        ))
+        .await
+        .unwrap();
+    let call = |name: &'static str, args: Value| {
+        let mut params = CallToolRequestParams::new(name);
+        if let Value::Object(m) = args {
+            params = params.with_arguments(m);
+        }
+        client.call_tool(params)
+    };
+    // Every tool is there, with no template open.
+    let tools = client.list_all_tools().await.unwrap();
+    let mut names: Vec<_> = tools.iter().map(|t| t.name.to_string()).collect();
+    names.sort();
+    for t in [
+        "list_logos",
+        "view_logos",
+        "save_logo",
+        "list_annotations",
+        "draw",
+    ] {
+        assert!(names.iter().any(|n| n == t), "{t} missing: {names:?}");
+    }
+
+    let svg = root.join("total.svg");
+    std::fs::write(
+        &svg,
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#e00000"/></svg>"##,
+    )
+    .unwrap();
+    let saved = call(
+        "save_logo",
+        json!({"file": svg, "name": "TotalEnergies", "category": "Sponsors"}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(json_of(&saved)["category"], "Sponsors", "{}", text(&saved));
+    let list = json_of(&call("list_logos", json!({"query": "total"})).await.unwrap());
+    assert_eq!(list["logos"][0]["name"], "TotalEnergies");
+    assert_eq!(list["logos"][0]["vector"], true);
+    assert_eq!(list["categories"], json!(["Sponsors"]));
+    // Seen as an image.
+    let seen = call("view_logos", json!({"names": ["totalenergies"]}))
+        .await
+        .unwrap();
+    assert!(seen.content.iter().any(|c| c.as_image().is_some()));
+    let none = call("view_logos", json!({"names": ["Shell"]}))
+        .await
+        .unwrap();
+    assert_eq!(json_of(&none)["error"], "no_logo");
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -40,13 +40,39 @@ const SYSTEM: &str = "Tu es intégré à LMUEditor, l'éditeur de livrées Le Ma
 l'utilisateur, dans le panneau « Claude » à gauche de la texture. Réponds en français, \
 brièvement, sans titres. Tu agis sur ce qui est ouvert dans l'éditeur uniquement par les outils \
 mcp__lmueditor__* : commence par get_project, list_livery_layers, get_selection ou get_view quand \
-la demande en dépend (« ici », « ce logo », « mon épingle »), et vérifie le résultat avec \
+la demande en dépend (« ici », « ce logo », « mon épingle ») ; « mon trait », « ce que \
+j'ai tracé », « le long de ma ligne » : ce sont les annotations que l'utilisateur trace pour toi \
+(outil Annoter), lis-les avec list_annotations (leurs points servent tels quels à un calque path) \
+et regarde-les avec render_region et l'overlay annotations ; retire-les avec remove_annotations \
+une fois utilisées si l'utilisateur le veut, et vérifie le résultat avec \
 render_region avant de dire que c'est fait. Les stickers du template (flèches, logos, \
 numéros) restent au-dessus de la livrée : pour en retirer un, masque son calque avec \
 set_template_layers (trouve-le avec probe ou list_layers). Pour retirer le carbone du template \
 à un endroit, pose une gomme : une zone (ou un aplat de la pièce) en matière « paint » avec \
 material_only, qui ne dessine rien. Range les calques dans des dossiers (outil folder, ou le \
-champ folder d'add_layer) quand la livrée en a beaucoup. Tu n'as ni terminal ni accès aux fichiers : pour une \
+champ folder d'add_layer) quand la livrée en a beaucoup. Un liseré le long du bord d'une \
+pièce ou autour de ses ouvertures (vitres, prises d'air, feux) est UN calque border (add_layer \
+type border, piece, bands : [{width, color}] du bord vers l'intérieur, edges all / outer / holes, \
+area pour une seule ouverture) : calculé au pixel près, même largeur partout, sans trou ni \
+jonction ; ne le trace jamais à la main avec des points. Une bande ou une courbe qui traverse \
+une pièce est UN calque path (points, piece_edge pour suivre un bord, colors pour plusieurs \
+couleurs). Jamais une suite de petites zones, qui laisse des marches. Pour une finition au \
+pixel près (un raccord, un coin, un détail), l'outil draw peint des pixels un par un, des \
+rectangles, des lignes, des polygones et un pot de peinture (shape bucket : remplit une face du \
+maillage jusqu'à ses lignes, bounds lines ou lines_included) sur un calque de dessin posé 1:1 \
+(erase pour gommer ; shape selection remplit ce que l'utilisateur a sélectionné au lasso ou à la \
+baguette magique, « ma sélection »). Une forme pleine de n'importe quel contour (une flamme, un \
+aileron de requin, une virgule) est un calque path avec fill (width 0 pour pas de trait). Garde toujours les bords adoucis (antialias, par défaut) : en jeu, un \
+bord en escalier de pixels se voit ; antialias false seulement pour du pixel art demandé, et \
+pour un pixel ou un rectangle aligné sur les pixels. L'utilisateur a les mêmes outils dans la barre à gauche \
+de la vue (crayon, pinceau, gomme, pot de peinture, pipette) ; zoome avec render_region sur une petite zone pour vérifier au pixel. Pour un logo, regarde d'abord la bibliothèque de logos de l'utilisateur \
+(list_logos, view_logos pour les voir et choisir la bonne version) et pose-le avec add_layer type \
+image et logo : son nom ; une image qu'il te joint et veut garder va dans la bibliothèque avec \
+save_logo. Préfère un SVG (net à toute taille). Un dégradé ou un fondu \
+se met sur n'importe quel calque (champ gradient d'add_layer / update_layer) ; clip_below limite \
+un calque à celui juste en dessous (un dégradé ou un logo dans une bande). pattern met un motif \
+(rayures, damier, chevrons, trame de points avec fade pour un fondu tramé, camo) dans la forme \
+d'un calque ; blend le fond avec le dessous (multiply pour une ombre, screen pour un reflet). Tu n'as ni terminal ni accès aux fichiers : pour une \
 image, l'utilisateur la joint au message (tu la vois, son chemin suit « Image jointe ») et \
 add_layer la copie dans la livrée avec ce chemin. L'utilisateur voit \
 chaque changement aussitôt et peut l'annuler avec Ctrl+Z ; n'exporte ou n'envoie au jeu que s'il \
@@ -520,6 +546,28 @@ impl Chat {
         }
     }
 
+    /// Adds a pasted image (a screenshot, an image copied from a page) to the next message: kept
+    /// as a PNG file, so Claude can also put it on the livery.
+    pub fn attach_image(&mut self, img: &egui::ColorImage) -> Result<PathBuf, String> {
+        let [w, h] = img.size;
+        let rgba: Vec<u8> = img
+            .pixels
+            .iter()
+            .flat_map(|c| c.to_srgba_unmultiplied())
+            .collect();
+        let buf = image::RgbaImage::from_raw(w as u32, h as u32, rgba).ok_or("image vide")?;
+        let dir = work_dir().join("collages");
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis());
+        let path = dir.join(format!("image-collée-{stamp}.png"));
+        buf.save(&path).map_err(|e| e.to_string())?;
+        self.attach([path.clone()]);
+        self.scroll = true;
+        Ok(path)
+    }
+
     /// Asks Claude to stop the answer under way (the conversation goes on).
     pub fn stop(&mut self) {
         if !self.busy {
@@ -967,6 +1015,21 @@ mod tests {
         chat.set_model(Some("sonnet".into()));
         assert_eq!(chat.model(), Some("sonnet"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_pasted_image_goes_with_the_next_message() {
+        let local = std::env::temp_dir().join(format!("lmueditor-paste-{}", std::process::id()));
+        // SAFETY: tests of this module do not read LOCALAPPDATA concurrently with this one.
+        unsafe { std::env::set_var("LOCALAPPDATA", &local) };
+        let mut chat = Chat::default();
+        let img = egui::ColorImage::filled([3, 2], egui::Color32::from_rgb(200, 10, 10));
+        let path = chat.attach_image(&img).unwrap();
+        assert_eq!(chat.attachments, std::slice::from_ref(&path));
+        let back = image::open(&path).unwrap().into_rgba8();
+        assert_eq!(back.dimensions(), (3, 2));
+        assert_eq!(back.get_pixel(0, 0).0, [200, 10, 10, 255]);
+        let _ = std::fs::remove_dir_all(&local);
     }
 
     #[test]

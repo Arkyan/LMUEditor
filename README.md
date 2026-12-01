@@ -16,7 +16,7 @@ C:\Users\didry\.cargo-target\lmueditor\release\LMUEditor.exe
 ```
 
 Le dossier de compilation est hors de OneDrive (`.cargo/config.toml`). Au premier lancement,
-« Dossiers » (en haut à droite) indique le dossier des templates (`Support\LiveryTemplates`
+« Dossiers du jeu et des livrées » (menu « ⋯ » en haut à droite) indique le dossier des templates (`Support\LiveryTemplates`
 du jeu ou une copie) et celui des livrées (`UserData\Liveries`, seulement mémorisé en v0).
 
 L'accueil liste « Mes livrées ». « Nouvelle livrée » demande un nom et une voiture, puis range
@@ -77,13 +77,20 @@ annule le découpage : les calques ajoutés repartent et l'image de base revient
 
 ### Éditer une livrée
 
-L'onglet « Livrée » (à gauche) tient l'image de base et les calques de la livrée ;
-« Ajouter un calque » propose :
+L'écran d'une livrée : à gauche les onglets « Livrée » (ses calques), « Template » (les calques
+du PSD), « Épingles » et « Claude » ; au centre la texture ; à droite l'inspecteur, qui ne montre
+que la sélection : les réglages du calque sélectionné, ou la pièce cliquée avec « Peindre cette
+pièce » et « Retirer le carbone ». Ce qui est sous le curseur (pièce, matière, couleur, calques
+du template) s'affiche dans la barre du bas. En haut : enregistrer, annuler / rétablir,
+« Affichage » (livrée, matières, contours des pièces, maillage, épingles ; touches L, M, P, W, E),
+le zoom, « ⋯ » (exporter sans envoyer, ouvrir le dossier, dossiers, aide) et « Envoyer au jeu ».
+
+Dans l'onglet « Livrée », « Ajouter » propose :
 
 - **Image de base** (facultative) : un `customskin.tga` existant ou le rendu d'un script, copié
   dans `sources\base.tga` ; un script qui réécrit ce fichier met l'écran à jour tout seul. À
   l'import, les stickers du template absents de l'image (ceux que son script avait retirés ou
-  recolorés) sont masqués, et restent réactivables dans l'onglet « Calques ».
+  recolorés) sont masqués, et restent réactivables dans l'onglet « Template ».
 - **Aplat** : la pièce sélectionnée (ou toutes les pièces : la couleur de base) d'une couleur,
   ou seulement une **partie** de la pièce quand le profil de la voiture la nomme (le toit de la
   BMW, qui partage sa pièce avec le flanc gauche ; pare-soleil, capot, toit de la Corvette).
@@ -91,11 +98,105 @@ L'onglet « Livrée » (à gauche) tient l'image de base et les calques de la li
   tourner et étirer (poignées des côtés), limité à une pièce.
 - **Bande** : une bande sur l'axe de la voiture, avec un liseré de chaque côté (la bande
   centrale du skill : blanc, écart, rouge), à étirer et recolorer.
-- **Image** : un logo (PNG, JPEG, TGA), copié dans `sources\`, posé au point le plus dégagé de
+- **Liseré de bord** : des bandes de couleur le long des bords de la pièce choisie, du bord
+  vers l'intérieur (par exemple 6 px de gris puis 8 px de rouge), autour de tous ses bords, de
+  son contour seulement ou de ses ouvertures seulement (vitres, prises d'air, feux). Il est
+  calculé au pixel près à partir du vrai bord de la pièce (distance exacte de chaque pixel au
+  bord) : même largeur partout, sans trou, sans jonction, avec des courbes propres. Claude en
+  pose avec `add_layer` (type `border`, `bands`, `edges`, `area` pour une seule ouverture).
+- **Tracé** : une ligne lisse et antialiasée par des points (une bande qui traverse une pièce,
+  une courbe), d'une épaisseur donnée, en une couleur ou en plusieurs à parts égales sur sa
+  longueur (un tricolore en un seul calque), limitée à sa pièce : un tracé posé à cheval sur le
+  bord d'une pièce s'arrête net sur ce bord. Sur la fiche d'une pièce, « Tracer le bord » en pose
+  un qui fait le tour de la pièce, juste à l'intérieur ; Claude en dessine avec `add_layer`
+  (type `path`) et `piece_edge`, qui donne les points du bord d'une pièce entre deux endroits.
+- **Dessin** : ce que peignent les outils de dessin (voir ci-dessous), une image de
+  `sources\dessins\` posée pixel pour pixel sur la texture.
+- **Image** : un logo (SVG, PNG, JPEG, TGA ; un SVG est redessiné à la taille du calque, net à
+  toutes les tailles), copié dans `sources\`, posé au point le plus dégagé de
   la pièce sélectionnée et limité à cette pièce. Options : retirer son fond uni, le recolorer
   d'une seule couleur, un contour (le bord blanc d'un autocollant), une ombre.
 - **Texte** : une police Windows (Arial Black, Impact, Bahnschrift…), sa taille, sa couleur,
   un contour et une ombre.
+
+**Outils de dessin** (la barre à gauche de la texture, livrée ouverte) : on peint soi-même sur
+la texture, le maillage (`W`) affiché ou non.
+
+| Outil | Touche | Ce qu'il fait |
+| --- | --- | --- |
+| Sélection | `V` | comme avant : choisir une pièce ou un calque, déplacer la vue, poignées |
+| Crayon | `N` | des pixels entiers, sans adoucissement (taille 1 = un pixel) |
+| Pinceau | `B` | un trait rond aux bords adoucis ; un trait ne fonce pas là où il repasse |
+| Gomme | `X` | efface sur le calque de dessin sélectionné |
+| Pot de peinture | `G` | remplit d'un clic : **dans les lignes** du maillage (sans les peindre), **lignes comprises** (la zone et les lignes qui l'entourent), **même couleur** (avec une tolérance) ou **pièce entière** |
+| Pipette | `I` | prend la couleur d'un pixel (`Alt` + clic avec les autres outils) |
+| Annoter pour Claude | `A` | des traits droits, comme à la règle (main levée en option), pour montrer quelque chose au Claude intégré : « un liseré le long de mon trait », « le logo ici ». Ils sont gardés avec la livrée, jamais exportés ; Claude les lit (`list_annotations`, leurs points servent tels quels à un tracé), les voit (`render_region`, overlay `annotations`) et peut les retirer (`remove_annotations`) |
+
+| Lasso | `Q` | sélectionne une zone tracée à la main |
+| Baguette magique | `J` | sélectionne d'un clic une face du maillage, une couleur ou une pièce |
+| Plume | `C` | lignes et formes point par point : un clic par point, un clic sur le premier pour fermer, double-clic ou `Entrée` pour finir, `Retour arrière` retire le dernier, `Échap` annule ; « Remplir » en fait une forme pleine, « Courbe » la lisse |
+
+**Sélection** : `Maj` ajoute à la sélection, `Alt` en retire, `Échap` la retire. La peinture,
+le pot de peinture et la gomme restent dedans ; la barre du haut la remplit de la couleur, l'efface
+du calque de dessin sélectionné, ou en fait un calque à part (« Copier en calque » : ce que la
+texture montre là). Claude remplit « ta sélection » avec `draw` (forme `selection`).
+
+**Formes et tracés modifiables** : avec la sélection, les points du tracé ou de la forme
+sélectionnés se déplacent à la souris ; un double-clic (ou `Alt` + clic) sur un trait ajoute un
+point, un clic droit sur un point le retire. Dans l'inspecteur, « Remplissage » remplit
+l'intérieur, une épaisseur de 0 retire le trait. Claude dessine les mêmes formes (`fill` d'un
+calque `path`).
+
+**Historique** (bouton à côté de Annuler / Rétablir) : chaque modification nommée (« Ajout :
+logo », « Déplacement : 87 »...) ; un clic sur une étape y revient. La livrée s'**enregistre toute
+seule** 30 secondes après une modification, quand rien n'est en cours : une coupure ne perd presque
+rien.
+
+La barre du haut règle la couleur (avec celles de la livrée en un clic), la taille (`[` et `]`),
+l'opacité, la limite du pot de peinture, « Règle » (le crayon et le pinceau tracent des traits
+droits, `Maj` par pas de 15°) et « Rester dans la pièce » : le trait ne déborde pas
+sur les pièces voisines de la texture, qui sont ailleurs sur la voiture. `Maj` + clic trace une
+ligne droite depuis le dernier point ; la molette zoome, `Espace` + glisser ou le clic molette
+déplacent la vue. Ce qui est peint va dans le calque de dessin sélectionné, sinon dans un
+nouveau calque « Dessin » ; chaque trait s'annule avec `Ctrl+Z`.
+
+**Bibliothèque de logos** (onglet « Logos ») : tes logos rangés une fois pour toutes tes
+livrées, dans `%USERPROFILE%\LMUEditor\Logos` (un sous-dossier = une catégorie : Sponsors,
+Constructeurs, Drapeaux…). « Ajouter » ou un glisser-déposer sur l'onglet les y copie, une
+catégorie se crée avec le bouton dossier ; vignettes sur damier (les logos blancs se voient),
+recherche sans accents, double-clic pour poser le logo sur la pièce sélectionnée (il est copié
+dans la livrée), clic droit pour le supprimer. Sur un calque image, le bouton à côté du fichier
+l'ajoute à la bibliothèque (un logo extrait d'une livrée importée, par exemple). Le Claude
+intégré s'en sert aussi : `list_logos`, `view_logos` (il voit les logos pour choisir la bonne
+version), `save_logo` (range une image que tu lui joins) et `add_layer` avec `logo` : son nom.
+
+**Dégradé** (inspecteur, sous l'opacité, pour tout calque) : les couleurs du calque deviennent
+un dégradé linéaire (avec un angle) ou radial, sur autant de couleurs que voulu, chacune avec son
+opacité : un fondu vers le transparent se fait en mettant la dernière à 0 %. La forme du calque
+reste (un texte, un tracé, un liseré en dégradé), et un léger tramage évite les bandes en jeu.
+
+**Motif** (inspecteur, pour tout calque) : les couleurs du calque deviennent un motif dans sa
+forme : rayures, damier, chevrons, trame de points ou camouflage, avec sa taille, son angle, son
+épaisseur et ses couleurs (chacune avec son opacité : 0 % laisse voir le dessous entre les
+motifs). « Fondu » amincit les rayures ou les points d'un bord à l'autre du calque : le fondu
+tramé des livrées de course. Le camouflage prend autant de teintes que voulu, « Autre tirage »
+change ses taches. Les bords sont adoucis.
+
+**Fusion** : comment le calque se mélange au dessous, comme dans Photoshop : Produit (ombre,
+salissure, le blanc ne change rien), Écran (reflet, lueur), Superposition (une texture qui garde
+les couleurs), Obscurcir, Éclaircir. L'export en tient compte.
+
+**Aligner** : déplacé à la souris, un logo, un texte ou une zone s'aimante au centre et aux bords
+de sa pièce, à l'axe de la voiture et aux centres et bords des autres calques ; une ligne rose
+montre où (`Alt` pour le placer librement). Dans l'inspecteur, « Aligner » le centre dans sa pièce
+de gauche à droite (↔), de haut en bas (↕) ou le met sur l'axe.
+
+Claude a les mêmes réglages (`pattern`, `blend`).
+
+**Limiter au calque du dessous** (masque d'écrêtage) : le calque n'apparaît que là où le calque
+juste en dessous dessine, comme dans Photoshop : une rayure, un motif ou un dégradé dans une bande,
+un logo coupé à une zone. Une petite flèche le signale dans la liste. Claude a les mêmes réglages
+(`gradient`, `clip_below` de `add_layer` et `update_layer`).
 
 **Taille maximale** (bouton à côté de la largeur, de la taille ou des dimensions) : le calque
 prend la plus grande taille que sa pièce permet autour de sa position, avec 12 px de marge
@@ -112,17 +213,17 @@ force l'un ou l'autre ; « Séparer la copie » en fait un calque à part, à re
 
 **Retirer le carbone du template** : sur la pièce sélectionnée, « Retirer le carbone »
 (inspecteur, sous ses matières) fait de tout son carbone de la peinture ; pour un bout de pièce,
-« Ajouter un calque › Gomme à carbone » pose une zone invisible, à placer, étirer et tourner comme
+« Ajouter › Gomme à carbone » pose une zone invisible, à placer, étirer et tourner comme
 une zone, sous laquelle le carbone devient peinture. Ce sont des calques « matière seule » (case
 de l'inspecteur, pour un aplat ou une zone) : ils ne dessinent rien sur la texture, ils ne
 changent que la carte des matières, à l'export comme dans la vue « Matières » (qui ne montre les
 matières que sur les pièces). Ils s'annulent avec `Ctrl+Z`, et Claude en pose avec
 `material_only`.
 
-**Dossiers** : le bouton à côté de « Ajouter un calque » crée un dossier (le calque sélectionné y
+**Dossiers** : le bouton à côté de « Ajouter » crée un dossier (le calque sélectionné y
 va) et le nomme aussitôt ; un double-clic le renomme. Un calque glissé sur un dossier y entre,
 glissé entre les calques d'un dossier il en fait partie, glissé ailleurs il en sort ; le clic
-droit sur un calque le range dans un dossier. Un dossier se replie (chevron), se masque (son œil
+droit sur un calque le range dans un dossier. Un dossier se replie (chevron ; ouvert ou fermé, il le reste à la réouverture), se masque (son œil
 masque ses calques, à l'écran comme à l'export), se glisse avec tous ses calques, et se supprime
 par clic droit, avec ou sans ses calques. Un découpage range ses calques dans « Aplats »,
 « Zones » et « Logos et motifs ». Claude crée, renomme, masque, déplace et supprime des dossiers
@@ -139,7 +240,7 @@ rétablissent les calques, l'image de base et les calques du template affichés 
 changement fait par Claude est une étape à lui, même pendant qu'on tape dans le chat), `Suppr` supprime le calque, `Ctrl+D` le duplique, les flèches le déplacent,
 `Ctrl+C` / `Ctrl+V` le copient vers une autre livrée (son image suit).
 
-« Exporter » écrit `customskin.tga` et `customskin_region.tga` dans le dossier de la livrée
+« ⋯ › Exporter sans envoyer au jeu » écrit `customskin.tga` et `customskin_region.tga` dans le dossier de la livrée
 (4096 px, 24 bits, non compressés, au même format que le skill), sans les calques guides
 (masque, régions, maillage). La carte des matières part de celle de l'image de base (ou du
 template), marque logos et textes en sticker, garde le carbone du template, puis applique les
@@ -186,7 +287,7 @@ chemin. Claude Code y est lancé sans terminal ni accès aux fichiers, avec les 
 l'éditeur (le serveur HTTP `http://127.0.0.1:47821/mcp`, sans rien installer), depuis
 `%LOCALAPPDATA%\LMUEditor\claude`.
 
-Le trombone (ou une image glissée sur l'onglet) joint une image au message : Claude la voit, et
+Le trombone, une image collée (`Ctrl+V` : une capture, une image copiée) ou glissée sur l'onglet joint une image au message : Claude la voit, et
 peut la poser sur la livrée comme logo. Les rendus de la texture que Claude regarde pour vérifier
 son travail s'affichent dans la discussion, sous l'outil qui les a faits. Le menu à côté choisit
 le modèle (Opus, Sonnet, Haiku, ou celui de Claude Code par défaut) ; le choix est gardé.
@@ -233,8 +334,8 @@ l'antibrouillard, puis demander « regarde mon épingle » → Claude répond «
 y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
-`add_layer` (aplat, partie de pièce, zone, bande, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Calques » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
+`add_layer` (aplat, partie de pièce, zone, bande, liseré de bord, tracé, image, texte, avec les mêmes réglages que
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `draw` (dessin au pixel près sur un calque de dessin posé 1:1 sur la texture : pixels un par un, rectangles, lignes d'un pixel sans trou ou plus épaisses, polygones pleins, pot de peinture borné par les lignes du maillage, avec ou sans antialiasing, et gomme ; `render_region` agrandit une petite zone, chaque pixel en carré net, pour vérifier), `piece_edge` (les points du bord d'une pièce, entre deux endroits ou tout autour, décalés vers l'intérieur, pour un tracé qui le suit), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Template » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.

@@ -17,6 +17,15 @@ pub struct Settings {
     /// The model of the Claude tab (Claude Code's alias: `opus`, `sonnet`...; `None`: its
     /// default).
     pub claude_model: Option<String>,
+    /// The logo library (`None`: the default folder).
+    pub logos: Option<PathBuf>,
+}
+
+impl Settings {
+    /// Where the logo library is.
+    pub fn logos_dir(&self) -> PathBuf {
+        self.logos.clone().unwrap_or_else(crate::logos::default_dir)
+    }
 }
 
 pub fn settings_path() -> PathBuf {
@@ -87,6 +96,7 @@ mod tests {
             library: Some("D:/Livrées".into()),
             sent: None,
             claude_model: Some("sonnet".into()),
+            logos: None,
         };
         s.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), s);

@@ -36,6 +36,23 @@ pub const WIRE_COLOR: [u8; 3] = [0, 224, 255];
 /// The template's mesh lines as an overlay, in [`WIRE_COLOR`] (the line's brightness becomes
 /// its opacity). It is drawn over everything on screen and never goes into the texture.
 pub fn wire(cache: &LayerCache, size: u32) -> Result<Option<Pyramid>, PsdError> {
+    let Some(alpha) = wire_alpha(cache, size)? else {
+        return Ok(None);
+    };
+    let mut out = vec![0u8; alpha.len() * 4];
+    out.par_chunks_mut(4)
+        .zip(alpha.par_iter())
+        .for_each(|(d, a)| {
+            if *a > 0 {
+                d[..3].copy_from_slice(&WIRE_COLOR);
+                d[3] = *a;
+            }
+        });
+    Ok(Some(Pyramid::from_rgba(size, out)))
+}
+
+/// Opacity of the mesh lines, texel by texel (`size` × `size`): the paint bucket stops at them.
+pub fn wire_alpha(cache: &LayerCache, size: u32) -> Result<Option<Vec<u8>>, PsdError> {
     let Some(l) = cache.layers.iter().find(|l| l.has_pixels && is_wire(l)) else {
         return Ok(None);
     };
@@ -43,29 +60,24 @@ pub fn wire(cache: &LayerCache, size: u32) -> Result<Option<Pyramid>, PsdError> 
         return Ok(None);
     };
     let n = size as usize;
-    let mut out = vec![0u8; n * n * 4];
+    let mut out = vec![0u8; n * n];
     let [x0, y0, ..] = l.bbox;
     let w = img.width as usize;
-    out.par_chunks_mut(n * 4).enumerate().for_each(|(y, row)| {
+    out.par_chunks_mut(n).enumerate().for_each(|(y, row)| {
         let sy = y as i64 - y0 as i64;
         if sy < 0 || sy >= img.height as i64 {
             return;
         }
-        for x in 0..n {
+        for (x, d) in row.iter_mut().enumerate() {
             let sx = x as i64 - x0 as i64;
             if sx < 0 || sx >= w as i64 {
                 continue;
             }
             let s = &img.pixels[(sy as usize * w + sx as usize) * 4..][..4];
-            let a = (s[0].max(s[1]).max(s[2]) as u32 * s[3] as u32 / 255) as u8;
-            if a > 0 {
-                let d = &mut row[x * 4..x * 4 + 4];
-                d[..3].copy_from_slice(&WIRE_COLOR);
-                d[3] = a;
-            }
+            *d = (s[0].max(s[1]).max(s[2]) as u32 * s[3] as u32 / 255) as u8;
         }
     });
-    Ok(Some(Pyramid::from_rgba(size, out)))
+    Ok(Some(out))
 }
 
 pub fn materials(pieces: &Pieces) -> Pyramid {

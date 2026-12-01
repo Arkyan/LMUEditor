@@ -1,4 +1,4 @@
-//! The MCP tools: eight that read, five that change the livery open in the editor (its own
+//! The MCP tools: nine that read, the others change the livery open in the editor (its own
 //! layers, never the template). One tool set, two backends:
 //! * `Local`: inside the editor, reads the shared state directly (served over HTTP);
 //! * `Remote`: in the `lmueditor-mcp` stdio bridge, forwards each call to the editor and
@@ -33,7 +33,9 @@ pub const INSTRUCTIONS: &str = "LMUEditor: the Le Mans Ultimate livery template 
 user's editor, and the livery of their library being made on it. Coordinates are texture pixels \
 (0-4095), origin top-left; boxes are (x0, y0, x1, y1) with x1, y1 excluded. Pieces are UV islands \
 numbered like the livery skill; the mirror of (x, y) is (x, axis2 - y). When the user says 'look \
-at my pin' or points at something, call list_pins / get_selection / get_view first, then probe or \
+at my pin', 'my line', 'what I drew' or points at something, call list_pins / list_annotations / \
+get_selection / get_view first (annotations are strokes the user drew for you, see them with \
+render_region overlay annotations), then probe or \
 render_region for details. A livery is built from layers (list_livery_layers): fill_piece paints \
 a piece, add_layer adds an image (logo) or a text, update_layer / remove_layer change them; fit_layer gives a \
 logo the largest size its piece allows; split_base turns an existing livery image (the base \
@@ -42,8 +44,15 @@ copies a layer on the other side of the car (left door -> right door) and keeps 
 template's stickers stay on top, as in the game; set_template_layers hides one the livery should \
 not have (find it with list_layers or probe). To remove the template's carbon somewhere, add a \
 zone (or a fill of the piece) with material \"paint\" and material_only true: a carbon eraser that \
-draws nothing; render_region with the materials overlay shows the result at once. Keep a long \
-layer list tidy with folders (the folder tool, or the folder field of add_layer). Check the result with render_region, then \
+draws nothing; render_region with the materials overlay shows the result at once. For a logo, look in the user's \
+logo library first (list_logos, view_logos; add_layer type image with logo: its name); save_logo \
+keeps an image there for all their liveries. Keep a long \
+layer list tidy with folders (the folder tool, or the folder field of add_layer). A stripe or a \
+liseré along a piece's edge or round its openings (windows, vents) is one border layer (add_layer \
+type border: bands of colour from the edge inwards, exact to the texel, no gap); a stripe across a \
+piece is one path layer; never a chain of zones. For details to the texel, draw paints pixels, \
+rectangles, lines, polygons and paint-bucket fills (a face of the mesh up to its lines) on a \
+drawing layer, placed 1:1, with smooth edges by default (a staircase of texels shows in game). Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
 // ---------------------------------------------------------------- arguments
@@ -67,6 +76,27 @@ pub struct ProbeArgs {
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PieceEdgeArgs {
+    pub piece: u16,
+    /// Where the line starts, near the edge ([x, y]); with `to`. Without them: all round.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<[f32; 2]>,
+    /// Where it ends, near the edge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to: Option<[f32; 2]>,
+    /// The longer way round from `from` to `to` (default: the shorter).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub long: Option<bool>,
+    /// Texels inside the piece (negative: outside). For a stripe flush with the edge: inset
+    /// = half its width; or 0 and a width twice the stripe's, the piece cutting the outer half.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inset: Option<f32>,
+    /// Texels between points (default 16).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub step: Option<f32>,
+}
+
+#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RenderRegionArgs {
     pub x0: u32,
     pub y0: u32,
@@ -74,10 +104,13 @@ pub struct RenderRegionArgs {
     pub x1: u32,
     /// Excluded.
     pub y1: u32,
-    /// Any of "wire", "materials", "pieces", "pins", "axis".
+    /// Any of "wire", "materials", "pieces", "pins", "axis", "annotations" (the strokes the
+    /// user drew to show you something).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlays: Option<Vec<String>>,
-    /// Longest side of the PNG in pixels (default 1024). The image is never enlarged.
+    /// Longest side of the PNG in pixels (default 1024). A region of 256 texels or less is
+    /// enlarged by a whole factor (up to 16), each texel a sharp square: zoom on a small
+    /// region to check a drawing to the texel.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_size: Option<u32>,
 }
@@ -89,7 +122,10 @@ pub struct NoArgs {}
 #[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct LayerArgs {
     /// add_layer: "fill", "zone" (rectangle or ellipse), "band" (a zone along the car, on its
-    /// axis, with pinstripes), "image" or "text".
+    /// axis, with pinstripes), "border" (bands of colour along the edges of `piece`, exact to
+    /// the texel: a liseré round a window, an opening or the piece's outline), "path" (a smooth
+    /// line through `points`: a stripe or a curve across the piece; one layer however long),
+    /// "image" or "text".
     #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<String>,
     /// Name shown in the editor's layer list ("TOTAL left door").
@@ -106,10 +142,13 @@ pub struct LayerArgs {
     /// piece's edges). 0 = every piece. Default for a new image or text: none (any piece).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece: Option<u16>,
-    /// Image: path of a PNG, JPEG, TGA or BMP on this computer; it is copied into the
-    /// livery's sources folder.
+    /// Image: path of an SVG (vector: sharp at any size, the best for a logo), PNG, JPEG,
+    /// TGA or BMP on this computer; it is copied into the livery's sources folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// Image: a logo of the user's logo library, by its name (list_logos), instead of `file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
     /// Text: what it says (several lines with \n, centred).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -120,9 +159,42 @@ pub struct LayerArgs {
     /// Text: font size in texture pixels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<f32>,
-    /// Image: width in texture pixels (height follows the image's proportions).
+    /// Image: width in texture pixels (height follows the image's proportions). Zone: its
+    /// width. Path: the line's thickness.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
+    /// Path: its points, texture pixels [x, y] (piece_edge gives the points of a piece's edge).
+    /// Given again, they replace the line.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<[f32; 2]>>,
+    /// Path: its colours, "#rrggbb", in equal parts along its length (["#0055a4", "#ffffff",
+    /// "#ef4135"]: a French tricolour in one layer). One colour: `color`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<Vec<String>>,
+    /// Path: a smooth curve through its points (true, the default for a new path) or straight
+    /// segments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    /// Path: back to its first point.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub closed: Option<bool>,
+    /// Path: its inside filled with this colour, "#rrggbb" (a shape of any outline: a swoosh,
+    /// a flame, a shark fin; "" = not filled). width 0 = no line around it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<String>,
+    /// Border: its bands from the piece's edge inwards, each `width` texels of `color`
+    /// ([{"width": 6, "color": "#a0a0a0"}, {"width": 8, "color": "#d01010"}]: 6 px of grey
+    /// along the edge, then 8 px of red). Exact to the texel, the same width all round, no gap.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bands: Option<Vec<BandArgs>>,
+    /// Border: which edges of `piece` it follows: "all" (default), "outer" (its outline) or
+    /// "holes" (the openings inside it: windows, vents, light holes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edges: Option<String>,
+    /// Border or fill: only within this box [x0, y0, x1, y1] (ends excluded), e.g. around one
+    /// window of a piece with several; [] = the whole piece.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub area: Option<Vec<u32>>,
     /// Image or text: centre x. Default for a new layer: the roomiest point of `piece`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub x: Option<f32>,
@@ -202,6 +274,149 @@ pub struct LayerArgs {
     /// axis, like the nose, bumpers, bonnet, roof), "turned" (180 - rotation) or "same".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_turn: Option<String>,
+    /// The layer's colours replaced by a gradient (its shape kept): {"type": "linear" or
+    /// "radial", "angle": degrees (0 = left to right, 90 = top to bottom), "stops": [{"at": 0 to
+    /// 1, "color": "#rrggbb", "alpha": 0 to 1}]} across the box of what it draws. A stop with
+    /// alpha 0 makes a fade to transparent. "stops": [] removes the gradient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<GradientArgs>,
+    /// Drawn only where the layer just below it draws (a clipping mask): a gradient or a
+    /// pattern inside a stripe, a logo cut to a band. Put it just above that layer (`above`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_below: Option<bool>,
+    /// The layer's colours replaced by a pattern in its shape: {"type": "stripes", "checker",
+    /// "chevrons", "dots" (a halftone) or "camo", "size": period in texels (default 40),
+    /// "angle": degrees, "ratio": 0 to 1 (stripe width, dot diameter; default 0.5), "colors":
+    /// [{"color": "#rrggbb", "alpha": 0 to 1}] (the pattern's colour then the one between,
+    /// alpha 0 to see what is under; camo: one per shade), "fade": true (stripes or dots thin
+    /// out across the layer: a halftone fade), "seed": another camo}. "colors": [] removes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pattern: Option<PatternArgs>,
+    /// How the layer mixes with what is under it: "normal", "multiply" (darkens: shadow, grime),
+    /// "screen" (lightens: shine), "overlay" (a texture keeping the colours), "darken",
+    /// "lighten".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blend: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct PatternArgs {
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f32>,
+    pub colors: Vec<InkArgs>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fade: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct InkArgs {
+    /// "#rrggbb"
+    pub color: String,
+    /// 0 to 1 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f32>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GradientArgs {
+    /// "linear" (default) or "radial".
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f32>,
+    pub stops: Vec<StopArgs>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct StopArgs {
+    /// 0 to 1 along the gradient.
+    pub at: f32,
+    /// "#rrggbb"
+    pub color: String,
+    /// 0 to 1 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f32>,
+}
+
+/// One band of a border.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct BandArgs {
+    /// Texels (fractions allowed: 2.5 gives a soft last texel).
+    pub width: f32,
+    /// "#rrggbb"
+    pub color: String,
+}
+
+/// One drawing operation of the draw tool.
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DrawOpArgs {
+    /// "pixels" (each point is one texel), "rect" (points: two corners [x0, y0], [x1, y1],
+    /// texels x0..x1-1, y0..y1-1), "line" (through the points' texels, `width` thick; 1 without
+    /// antialias = one texel, no gap), "polygon" (filled; its corners in texel-corner
+    /// coordinates, a texel is in when its centre is) or "bucket" (a paint bucket from the one
+    /// point: the area of its piece up to the mesh lines, see `bounds`) or "selection" (what
+    /// the user selected with the lasso or the magic wand; no points).
+    pub shape: String,
+    /// Texture texels [x, y].
+    #[serde(default)]
+    pub points: Vec<[f32; 2]>,
+    /// "#rrggbb" (default white).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    /// pixels: a colour per point, "#rrggbb" (else `color`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colors: Option<Vec<String>>,
+    /// line: thickness in texels (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<f32>,
+    /// Smooth edges, a gradient over the edge texels, for lines, polygons and bucket fills
+    /// (default true: in game a staircase of texels shows). false: whole texels, for pixel art
+    /// asked for; pixels and rect are always whole texels.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antialias: Option<bool>,
+    /// 0 to 1 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f32>,
+    /// Makes what it covers transparent again (an eraser for the drawing).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub erase: Option<bool>,
+    /// bucket: what stops the fill, "lines" (default: the template's mesh lines, the fill
+    /// stays inside them), "lines_included" (the lines around the area too), "color" (texels
+    /// of about the colour clicked, within `tolerance`) or "piece" (the whole piece).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bounds: Option<String>,
+    /// bucket with bounds "color": how far a channel may differ (0-255, default 24).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tolerance: Option<u8>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct DrawArgs {
+    /// A drawing layer to draw on again (its id); without it, a new drawing layer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<u32>,
+    /// The operations, in order.
+    pub ops: Vec<DrawOpArgs>,
+    /// New layer: its name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// New layer: the piece it is cut to (nothing drawn outside it), 0 or none = not cut.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub piece: Option<u16>,
+    /// New layer: its folder, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<String>,
+    /// New layer: just above this layer id (default: on top).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub above: Option<u32>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -235,6 +450,46 @@ pub struct FolderArgs {
     /// move: the layer the folder goes just above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub above: Option<u32>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ListLogosArgs {
+    /// Words the name or category must hold ("total blanc"), case and accents aside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Only this category (a folder of the library: "Sponsors").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ViewLogosArgs {
+    /// Logo names (list_logos), or
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<String>>,
+    /// words to find them by. At most 12 logos are shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SaveLogoArgs {
+    /// An image file on this computer (an image the user attached: its path).
+    pub file: String,
+    /// Its name in the library (default: the file's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its category, a folder of the library ("Sponsors", "Constructeurs", "Drapeaux"; made
+    /// if there is none; default: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RemoveAnnotationsArgs {
+    /// Annotation ids (list_annotations); none: all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -401,6 +656,27 @@ impl LmuTools {
                     ),
                     Some(p) => local(p),
                 })
+            }
+        }
+    }
+
+    /// Runs a tool on the logo library (no template needed).
+    async fn run_logos(
+        &self,
+        name: &str,
+        args: Value,
+        local: impl FnOnce(&std::path::Path) -> CallToolResult,
+    ) -> Result<CallToolResult, McpError> {
+        match &self.backend {
+            Backend::Remote(r) => Ok(r.call(name, args).await),
+            Backend::Local(shared) => {
+                let dir = shared
+                    .read()
+                    .map_err(|_| McpError::internal_error("state lock poisoned", None))?
+                    .logos_dir
+                    .clone()
+                    .unwrap_or_else(lmueditor_core::logos::default_dir);
+                Ok(local(&dir))
             }
         }
     }
@@ -574,6 +850,210 @@ impl LmuTools {
     }
 
     #[tool(
+        description = "The user's logo library (sponsors, makes, flags, numbers... kept once for all their liveries; a category is a folder): each logo's name, category, file, whether it is vector (SVG, sharp at any size) and its size in pixels. Filter with query (words of the name or category) or category. Look at them with view_logos; put one on the livery with add_layer type image and logo: its name."
+    )]
+    async fn list_logos(
+        &self,
+        Parameters(args): Parameters<ListLogosArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run_logos("list_logos", forward, |dir| {
+            use lmueditor_core::logos;
+            let all = logos::list(dir);
+            let found: Vec<&logos::Logo> = match &args.query {
+                Some(q) => logos::search(&all, q),
+                None => all.iter().collect(),
+            };
+            let found: Vec<Value> = found
+                .into_iter()
+                .filter(|l| {
+                    args.category
+                        .as_deref()
+                        .is_none_or(|c| l.category.eq_ignore_ascii_case(c.trim()))
+                })
+                .take(300)
+                .map(|l| {
+                    let size = if l.vector() {
+                        None
+                    } else {
+                        image::image_dimensions(&l.path).ok()
+                    };
+                    json!({
+                        "name": l.name,
+                        "category": l.category,
+                        "file": l.path,
+                        "vector": l.vector(),
+                        "size": size.map(|(w, h)| [w, h]),
+                    })
+                })
+                .collect();
+            ok_json(json!({
+                "library": dir,
+                "categories": logos::categories(dir),
+                "count": all.len(),
+                "logos": found,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Shows logos of the user's library as images (on a grey checkerboard, so white and black logos both show), to choose the right one (the white or the dark version, the long or the square one): by names, or by query. At most 12."
+    )]
+    async fn view_logos(
+        &self,
+        Parameters(args): Parameters<ViewLogosArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run_logos("view_logos", forward, |dir| {
+            use lmueditor_core::logos;
+            let all = logos::list(dir);
+            let mut chosen: Vec<&logos::Logo> = Vec::new();
+            for n in args.names.iter().flatten() {
+                match logos::find(&all, n) {
+                    Some(l) => chosen.push(l),
+                    None => {
+                        return tool_error("no_logo", &format!("no logo {n:?} (list_logos)"));
+                    }
+                }
+            }
+            if let Some(q) = &args.query {
+                chosen.extend(logos::search(&all, q));
+            }
+            if args.names.is_none() && args.query.is_none() {
+                chosen = all.iter().collect();
+            }
+            chosen.dedup_by(|a, b| a.path == b.path);
+            let mut blocks = Vec::new();
+            for l in chosen.into_iter().take(12) {
+                blocks.push(ContentBlock::text(format!(
+                    "{} ({}{})",
+                    l.name,
+                    if l.category.is_empty() {
+                        "no category"
+                    } else {
+                        &l.category
+                    },
+                    if l.vector() { ", SVG" } else { "" }
+                )));
+                match lmueditor_core::edit::image_file(&l.path, 256) {
+                    Ok(img) => {
+                        let (w, h) = img.dimensions();
+                        let mut out = image::RgbaImage::new(w, h);
+                        for (x, y, p) in out.enumerate_pixels_mut() {
+                            let check = ((x / 8 + y / 8) % 2 == 0) as u8;
+                            let bg = [128 + 30 * check, 128 + 30 * check, 128 + 30 * check];
+                            let src = img.get_pixel(x, y).0;
+                            let a = src[3] as u32;
+                            let mix = |k: usize| {
+                                ((src[k] as u32 * a + bg[k] as u32 * (255 - a)) / 255) as u8
+                            };
+                            *p = image::Rgba([mix(0), mix(1), mix(2), 255]);
+                        }
+                        let mut png = Vec::new();
+                        if image::DynamicImage::ImageRgba8(out)
+                            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                            .is_ok()
+                        {
+                            blocks.push(ContentBlock::image(
+                                base64::engine::general_purpose::STANDARD.encode(png),
+                                "image/png",
+                            ));
+                        }
+                    }
+                    Err(e) => blocks.push(ContentBlock::text(format!("  unreadable: {e}"))),
+                }
+            }
+            if blocks.is_empty() {
+                return tool_error("no_logo", "no logo found (list_logos)");
+            }
+            CallToolResult::success(blocks)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Adds an image file (an image the user attached, a logo of a livery's sources) to the user's logo library, under a name and a category, so it can be used on any livery. Returns the logo."
+    )]
+    async fn save_logo(
+        &self,
+        Parameters(args): Parameters<SaveLogoArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run_logos(
+            "save_logo",
+            forward,
+            |dir| match lmueditor_core::logos::add(
+                dir,
+                std::path::Path::new(&args.file),
+                args.category.as_deref().unwrap_or(""),
+                args.name.as_deref(),
+            ) {
+                Ok(l) => ok_json(json!({
+                    "name": l.name,
+                    "category": l.category,
+                    "file": l.path,
+                    "vector": l.vector(),
+                })),
+                Err(e) => tool_error("not_saved", &e.to_string()),
+            },
+        )
+        .await
+    }
+
+    #[tool(
+        description = "Strokes the user drew over the texture to show you something (\"a stripe along my line\", \"the logo here\", \"this part\"): for each, its id, its points [x, y] in texture pixels in the order drawn (simplified, ready for a path layer's points), its box, its length and the pieces it crosses. See them in place with render_region and the overlay \"annotations\". They are not part of the livery and never exported."
+    )]
+    async fn list_annotations(&self) -> Result<CallToolResult, McpError> {
+        self.run("list_annotations", json!({}), |p| {
+            let prof = p.profile.as_ref().map(|lp| &lp.profile);
+            let list = p.document.as_ref().map(|d| d.annotations.as_slice()).unwrap_or_default();
+            let out: Vec<Value> = list
+                .iter()
+                .map(|a| {
+                    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                    for q in &a.points {
+                        (x0, y0, x1, y1) = (x0.min(q[0]), y0.min(q[1]), x1.max(q[0]), y1.max(q[1]));
+                    }
+                    let mut pieces: Vec<u16> = Vec::new();
+                    if let Some(pc) = &p.pieces {
+                        for q in &a.points {
+                            if let Some(id) = pc.piece_at(q[0].max(0.0) as u32, q[1].max(0.0) as u32)
+                                && !pieces.contains(&id)
+                            {
+                                pieces.push(id);
+                            }
+                        }
+                    }
+                    json!({
+                        "id": a.id,
+                        "points": a.points.iter().map(|q| [q[0].round(), q[1].round()]).collect::<Vec<_>>(),
+                        "box": [x0.floor(), y0.floor(), x1.ceil() + 1.0, y1.ceil() + 1.0],
+                        "length": lmueditor_core::annotations::length(&a.points).round(),
+                        "pieces": pieces.iter().map(|id| json!({
+                            "piece": id,
+                            "name": prof.and_then(|pr| pr.piece(*id)?.name.clone()),
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            ok_json(Value::Array(out))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Removes the user's annotation strokes once you have used them: the ids given, or all of them without ids. The user can undo it (Ctrl+Z)."
+    )]
+    async fn remove_annotations(
+        &self,
+        Parameters(args): Parameters<RemoveAnnotationsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("remove_annotations", forward).await
+    }
+
+    #[tool(
         description = "Pins placed by the user on the texture: id, x, y, piece under the pin, comment, creation time."
     )]
     async fn list_pins(&self) -> Result<CallToolResult, McpError> {
@@ -595,6 +1075,47 @@ impl LmuTools {
                 })
                 .collect();
             ok_json(Value::Array(pins))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Points of a piece's edge, smoothed: from the edge point nearest `from` to the one nearest `to` (the shorter way round, or the longer with long), or all around it; `inset` texels inside the piece. Give them to add_layer type path (with the same piece) for a stripe that follows the edge cleanly, in one layer: no chain of small zones."
+    )]
+    async fn piece_edge(
+        &self,
+        Parameters(args): Parameters<PieceEdgeArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run("piece_edge", forward, |p| {
+            let Some(pieces) = p.pieces.as_ref() else {
+                return tool_error("no_pieces", "The pieces of this template are not known.");
+            };
+            if pieces.piece(args.piece).is_none() {
+                return tool_error("no_piece", &format!("No piece {}.", args.piece));
+            }
+            let ends = match (args.from, args.to) {
+                (Some(a), Some(b)) => Some((a, b)),
+                (None, None) => None,
+                _ => return tool_error("ends", "Give both from and to, or neither (all round)."),
+            };
+            match pieces.edge_line(
+                args.piece,
+                ends,
+                args.long.unwrap_or(false),
+                args.inset.unwrap_or(0.0),
+                args.step.unwrap_or(16.0),
+            ) {
+                None => tool_error("no_edge", "This piece has no edge to follow."),
+                Some((points, closed)) => ok_json(json!({
+                    "piece": args.piece,
+                    "closed": closed,
+                    "points": points
+                        .iter()
+                        .map(|q| [(q[0] * 10.0).round() / 10.0, (q[1] * 10.0).round() / 10.0])
+                        .collect::<Vec<_>>(),
+                })),
+            }
         })
         .await
     }
@@ -640,7 +1161,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "PNG image of a region of the texture as the editor shows it, with optional overlays: wire (mesh lines), materials (red carbon, green other, blue sticker), pieces (outlines), pins, axis. Longest side <= max_size (default 1024)."
+        description = "PNG image of a region of the texture as the editor shows it, with optional overlays: wire (mesh lines), materials (red carbon, green other, blue sticker), pieces (outlines), pins, axis. Longest side <= max_size (default 1024); a small region (256 texels or less) is enlarged, each texel a sharp square, to check work to the texel."
     )]
     async fn render_region(
         &self,
@@ -662,6 +1183,10 @@ impl LmuTools {
                 pieces: p.pieces.as_deref(),
                 materials: p.livery_materials.as_ref().map(|m| m.as_slice()),
                 pins: &p.pins,
+                annotations: p
+                    .document
+                    .as_ref()
+                    .map_or(&[][..], |d| d.annotations.as_slice()),
                 rect: [args.x0, args.y0, args.x1, args.y1],
                 overlays,
                 max_size: args.max_size.unwrap_or(1024).clamp(16, 4096),
@@ -699,7 +1224,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Adds a layer to the livery: type fill (colour over a piece, every piece with piece 0, or a named part of it), zone (a rectangle or ellipse of colour, width x height, with optional pinstripes), band (a long zone on the car's axis), image (a logo file, placed by its centre and width; its background can be removed, it can be recoloured, outlined, shadowed) or text (text, font, size, colour, outline, shadow). Zones, images and texts go by default on the roomiest point of `piece` and are cut at its edges. material sets what the region map says there. mirror adds its copy on the other side of the car. Returns the new layer and its id."
+        description = "Adds a layer to the livery: type fill (colour over a piece, every piece with piece 0, or a named part of it), zone (a rectangle or ellipse of colour, width x height, with optional pinstripes), band (a long zone on the car's axis), border (bands of colour along a piece's edges or round its openings, exact to the texel: the way to make a liseré), path (a line through points), image (a logo file, placed by its centre and width; its background can be removed, it can be recoloured, outlined, shadowed) or text (text, font, size, colour, outline, shadow). Zones, images and texts go by default on the roomiest point of `piece` and are cut at its edges. material sets what the region map says there. mirror adds its copy on the other side of the car. Returns the new layer and its id."
     )]
     async fn add_layer(
         &self,
@@ -751,6 +1276,17 @@ impl LmuTools {
     ) -> Result<CallToolResult, McpError> {
         let forward = serde_json::to_value(&args).unwrap_or_default();
         self.command("folder", forward).await
+    }
+
+    #[tool(
+        description = "Draws to the texel on a drawing layer (an image placed 1:1 on the texture, no resampling): pixels one by one (each with its colour if wanted), rectangles, lines (1 texel thick without gap, or any width) filled polygons and a paint bucket (fills a face of the mesh up to its lines, with or without them), with or without antialias, or erases parts of the drawing. Without `layer` it makes a new drawing layer (cut to `piece` if given); with it, it draws on that one again. Use it for exact finishes a layer type cannot give; check with render_region. Returns the layer and its box."
+    )]
+    async fn draw(
+        &self,
+        Parameters(args): Parameters<DrawArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("draw", forward).await
     }
 
     #[tool(description = "Removes a livery layer (the user can undo it).")]

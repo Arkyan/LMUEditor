@@ -10,6 +10,8 @@ mod layer_editor;
 mod layer_names;
 mod layers_panel;
 mod livery_panel;
+mod logos_panel;
+mod paint;
 mod pins_panel;
 mod settings_window;
 mod templates_panel;
@@ -135,6 +137,8 @@ struct Doc {
     /// The folders as last saved.
     saved_folders: Vec<folders::Folder>,
     edit: editing::Editing,
+    /// Since when it has had changes not saved (saved on its own after a while).
+    dirty_since: Option<Instant>,
 }
 
 /// An export done: the livery's folder, and what sending it to the game did.
@@ -167,6 +171,8 @@ enum SideTab {
     #[default]
     Layers,
     Pins,
+    /// The logo library.
+    Logos,
     /// The conversation with Claude.
     Claude,
 }
@@ -179,6 +185,8 @@ struct EditorApp {
     /// Template browser shown as a dialog (when a template is already open).
     browser_open: bool,
     help_open: bool,
+    /// The help was opened this frame (from a menu): that click does not close it.
+    help_just_opened: bool,
     /// Where the "?" button is: a click on it must not count as "clicked elsewhere".
     help_button: Option<Rect>,
     livery: Option<OpenLivery>,
@@ -244,6 +252,28 @@ struct EditorApp {
     error: Option<String>,
     pixel_zoom: f32,
     frames: FrameStats,
+    /// The drawing tools.
+    paint: paint::Paint,
+    /// The "Logos" tab.
+    logos: logos_panel::LogosPanel,
+    /// The selection shown in the view (its `selection_gen`).
+    shown_selection: u64,
+    /// The mesh lines' opacity, read once per template (`Some(None)`: it has none).
+    wire_alpha: Option<Option<Arc<Vec<u8>>>>,
+}
+
+/// A path's points on the texture: from its centre, turned with it.
+fn path_to_texture(points: &[[f32; 2]], place: &edit::Placement) -> Vec<Vec2> {
+    let (sin, cos) = place.rotation.to_radians().sin_cos();
+    points
+        .iter()
+        .map(|p| {
+            Vec2::new(
+                place.x + p[0] * cos - p[1] * sin,
+                place.y + p[0] * sin + p[1] * cos,
+            )
+        })
+        .collect()
 }
 
 /// Frame timing, logged at debug level (`RUST_LOG=LMUEditor=debug`) to check the 60 fps target.
@@ -390,6 +420,7 @@ impl EditorApp {
                     }
                 }
                 self.project = Some(o.project);
+                self.wire_alpha = None;
                 let composite = Arc::new(RwLock::new(o.composite));
                 self.composite = Some(composite.clone());
                 if let (Ok(mut shared), Some(project)) = (self.shared.write(), &self.project) {
@@ -509,11 +540,17 @@ impl EditorApp {
             shown: !project.livery_hidden,
             saved_layers: project.layers.clone(),
             saved_folders: project.folders.clone(),
-            edit: editing::Editing::new(&dir),
+            edit: {
+                let mut e = editing::Editing::new(&dir);
+                // The folders as the list was left: open or closed.
+                e.closed = project.closed_folders.iter().copied().collect();
+                e
+            },
             dir,
             project,
             // A first save gives every livery its thumbnail.
             dirty: moved || migrated || !has_thumbnail,
+            dirty_since: None,
         });
         // An image given along with the livery (command line, drop) wins over its own.
         if self.livery_pending.is_none() {
@@ -561,6 +598,35 @@ impl EditorApp {
         }
     }
 
+    /// Saves the livery on its own once it has had changes for a while and nothing is going on:
+    /// a crash or a power cut loses half a minute at most.
+    fn autosave(&mut self, ctx: &egui::Context, idle: bool) {
+        const AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+        let Some(doc) = &mut self.doc else { return };
+        if !doc.dirty {
+            doc.dirty_since = None;
+            return;
+        }
+        let since = *doc.dirty_since.get_or_insert_with(Instant::now);
+        let busy = self.export_job.is_some()
+            || self.split_job.is_some()
+            || self.paint.stroke.is_some()
+            || self.loading.is_some();
+        if since.elapsed() < AFTER || !idle || busy {
+            // Woken up to save even if nothing else happens.
+            ctx.request_repaint_after(
+                AFTER
+                    .saturating_sub(since.elapsed())
+                    .max(std::time::Duration::from_secs(1)),
+            );
+            return;
+        }
+        self.save_doc();
+        if self.doc.as_ref().is_some_and(|d| !d.dirty) {
+            self.info = texts::AUTOSAVED.to_owned();
+        }
+    }
+
     /// Back to the home screen: the open livery is saved, the template closed.
     fn go_home(&mut self) {
         if self.loading.is_some() {
@@ -571,8 +637,14 @@ impl EditorApp {
             // Not saved (the error is shown): stay rather than lose the changes.
             return;
         }
+        // The drawings kept for undo go with its history.
+        if let Some(doc) = &self.doc {
+            commands::prune_drawings(&doc.dir, &doc.project.layers);
+        }
         self.doc = None;
         self.project = None;
+        self.wire_alpha = None;
+        self.set_selection(None);
         self.composite = None;
         self.pieces = None;
         self.pieces_error = None;
@@ -970,6 +1042,28 @@ impl EditorApp {
         }
     }
 
+    /// Images pasted (Ctrl+V of an image, a screenshot): on the Claude tab, they go with the
+    /// next message.
+    fn handle_pasted_images(&mut self, ctx: &egui::Context) {
+        let pasted: Vec<Arc<egui::ColorImage>> = ctx.input(|i| {
+            i.events
+                .iter()
+                .filter_map(|e| match e {
+                    egui::Event::PasteImage(img) => Some(img.clone()),
+                    _ => None,
+                })
+                .collect()
+        });
+        if pasted.is_empty() || self.tab != SideTab::Claude || self.project.is_none() {
+            return;
+        }
+        for img in pasted {
+            if let Err(e) = self.chat.attach_image(&img) {
+                self.error = Some(texts::chat_attach_error(texts::PASTED_IMAGE, &e));
+            }
+        }
+    }
+
     /// Files dropped on the window: a PSD opens as a template, an image as a livery.
     fn handle_dropped_files(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| {
@@ -979,6 +1073,12 @@ impl EditorApp {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
+        // On the Logos tab, images go into the library.
+        if self.tab == SideTab::Logos && !dropped.is_empty() {
+            let category = self.logos.category.clone().unwrap_or_default();
+            self.add_logos(&dropped, &category);
+            return;
+        }
         // On the Claude tab, images go with the next message.
         if self.tab == SideTab::Claude && self.project.is_some() && !dropped.is_empty() {
             self.chat.attach(dropped);
@@ -1019,6 +1119,21 @@ impl EditorApp {
 
     /// The template's mesh layer: shown as the "Lignes" overlay, over everything, never in the
     /// texture.
+    /// The mesh lines' opacity (read the first time it is asked).
+    fn wire(&mut self) -> Option<Arc<Vec<u8>>> {
+        if self.wire_alpha.is_none() {
+            let (Some(project), Some(pieces)) = (&self.project, &self.pieces) else {
+                return None;
+            };
+            let w = lmueditor_core::overlays::wire_alpha(&project.cache, pieces.size)
+                .ok()
+                .flatten()
+                .map(Arc::new);
+            self.wire_alpha = Some(w);
+        }
+        self.wire_alpha.clone().flatten()
+    }
+
     fn wire_layer(&self) -> Option<usize> {
         self.project
             .as_ref()?
@@ -1055,6 +1170,654 @@ impl EditorApp {
     }
 
     // ------------------------------------------------------------------ livery layers
+
+    // ------------------------------------------------------------------ drawing tools
+
+    /// A click with the pen: a point; on the first point, the shape closed; on the last point
+    /// (a double-click), the line finished.
+    fn pen_click(&mut self, p: [f32; 2], ctx: &egui::Context) {
+        // 8 screen points, in texels.
+        let tol = 8.0 * ctx.pixels_per_point() / self.pixel_zoom.max(1e-3);
+        let near = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]) <= tol;
+        let pts = self.paint.pen.get_or_insert_with(Vec::new);
+        if pts.len() >= 3 && near(p, pts[0]) {
+            self.finish_pen(true);
+        } else if pts.last().is_some_and(|l| near(p, *l)) {
+            self.finish_pen(false);
+        } else {
+            pts.push(p);
+        }
+    }
+
+    /// Enter finishes the pen's line, Backspace takes its last point back, Escape drops it.
+    fn pen_keys(&mut self, ctx: &egui::Context) {
+        if self.paint.pen.is_none() || ctx.egui_wants_keyboard_input() {
+            return;
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
+            self.finish_pen(false);
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.paint.pen = None;
+        } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace))
+            && let Some(pts) = &mut self.paint.pen
+        {
+            pts.pop();
+            if pts.is_empty() {
+                self.paint.pen = None;
+            }
+        }
+    }
+
+    /// The pen's line becomes a path layer (a shape when filled or closed).
+    fn finish_pen(&mut self, closed: bool) {
+        let Some(pts) = self.paint.pen.take() else {
+            return;
+        };
+        if pts.len() < 2 {
+            return;
+        }
+        let Ok((centre, rel)) = commands::path_points(&pts) else {
+            return;
+        };
+        let fill = self.paint.pen_fill.then_some(self.paint.pen_fill_color);
+        let name = if fill.is_some() {
+            texts::SHAPE_NAME
+        } else {
+            texts::PATH_NAME
+        };
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name: name.to_owned(),
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Path {
+                    points: rel,
+                    width: self.paint.pen_width,
+                    colors: vec![self.paint.color],
+                    smooth: self.paint.pen_smooth,
+                    closed: closed || fill.is_some(),
+                    place: edit::Placement {
+                        x: centre[0],
+                        y: centre[1],
+                        rotation: 0.0,
+                        clip: edit::Clip::Pieces,
+                        sticker: false,
+                    },
+                    fill,
+                },
+                material: None,
+                mirror: None,
+                material_only: false,
+                style: Default::default(),
+            },
+            false,
+        );
+    }
+
+    /// The selected path's points dragged, added or removed in the view.
+    fn handle_path_events(&mut self, events: Vec<viewer::PathEvent>) {
+        use viewer::PathEvent as E;
+        let Some(doc) = &mut self.doc else { return };
+        let Some(l) = doc
+            .project
+            .layers
+            .iter_mut()
+            .find(|l| Some(l.id) == doc.edit.selected)
+        else {
+            return;
+        };
+        let Kind::Path { points, place, .. } = &mut l.kind else {
+            return;
+        };
+        // From the texture to the path's own frame: its centre, its turn.
+        let (sin, cos) = place.rotation.to_radians().sin_cos();
+        let to_rel = |t: Vec2| {
+            let (dx, dy) = (t.x - place.x, t.y - place.y);
+            [
+                (dx * cos + dy * sin).round(),
+                (-dx * sin + dy * cos).round(),
+            ]
+        };
+        for e in events {
+            match e {
+                E::Move(i, t) => {
+                    if let Some(p) = points.get_mut(i) {
+                        *p = to_rel(t);
+                    }
+                }
+                E::Insert(i, t) => {
+                    let i = i.min(points.len());
+                    points.insert(i, to_rel(t));
+                }
+                E::Remove(i) => {
+                    if points.len() > 2 && i < points.len() {
+                        points.remove(i);
+                    }
+                }
+                E::Begin | E::End => {}
+            }
+        }
+    }
+
+    /// What the drawing tools did in the view.
+    fn handle_paint(&mut self, ctx: &egui::Context, events: Vec<viewer::PaintEvent>) {
+        use viewer::PaintEvent as E;
+        if events.is_empty() {
+            return;
+        }
+        let mods = ctx.input(|i| i.modifiers);
+        ctx.request_repaint();
+        for e in events {
+            match e {
+                E::Down(t) => {
+                    let p = [t.x, t.y];
+                    let combine = if mods.shift {
+                        lmueditor_core::fill::Combine::Add
+                    } else if mods.alt {
+                        lmueditor_core::fill::Combine::Subtract
+                    } else {
+                        lmueditor_core::fill::Combine::Replace
+                    };
+                    if self.paint.tool == paint::Tool::Lasso {
+                        self.paint.lasso = Some((vec![p], combine));
+                    } else if self.paint.tool == paint::Tool::Wand {
+                        if let Some(area) = self.bucket_area(p) {
+                            self.set_selection(lmueditor_core::fill::combine(
+                                self.paint.selection.as_ref(),
+                                &area,
+                                combine,
+                            ));
+                        }
+                    } else if self.paint.tool == paint::Tool::Pen {
+                        if self.doc.is_some() {
+                            self.pen_click(p, ctx);
+                        }
+                    } else if self.paint.tool == paint::Tool::Annotate {
+                        if self.doc.is_some() {
+                            self.paint.note = Some(vec![p, p]);
+                        }
+                    } else if self.paint.tool == paint::Tool::Picker || mods.alt {
+                        self.pick_color(p);
+                    } else if self.doc.is_none() {
+                        self.error = Some(texts::PAINT_NEEDS_LIVERY.to_owned());
+                    } else if self.paint.tool == paint::Tool::Bucket {
+                        self.bucket(p);
+                    } else {
+                        self.begin_stroke(p, mods.shift);
+                    }
+                }
+                E::Drag(t) => {
+                    if let Some((pts, _)) = &mut self.paint.lasso
+                        && pts
+                            .last()
+                            .is_some_and(|l| (l[0] - t.x).hypot(l[1] - t.y) >= 1.0)
+                    {
+                        pts.push([t.x, t.y]);
+                    }
+                    self.extend_note([t.x, t.y], mods.shift);
+                    self.extend_stroke([t.x, t.y], mods.shift);
+                }
+                E::Up(t) => {
+                    if let Some((mut pts, combine)) = self.paint.lasso.take() {
+                        pts.push([t.x, t.y]);
+                        let size = self.pieces.as_ref().map_or(4096, |p| p.size);
+                        match lmueditor_core::fill::polygon(&pts, size) {
+                            Some(area) => self.set_selection(lmueditor_core::fill::combine(
+                                self.paint.selection.as_ref(),
+                                &area,
+                                combine,
+                            )),
+                            // A click alone: nothing selected any more.
+                            None if combine == lmueditor_core::fill::Combine::Replace => {
+                                self.set_selection(None)
+                            }
+                            None => {}
+                        }
+                    }
+                    self.extend_note([t.x, t.y], mods.shift);
+                    self.end_note();
+                    self.extend_stroke([t.x, t.y], mods.shift);
+                    self.end_stroke();
+                }
+            }
+        }
+        self.stroke_preview();
+    }
+
+    fn pick_color(&mut self, p: [f32; 2]) {
+        let Some(c) = &self.composite else { return };
+        if let Some(px) = c
+            .read()
+            .ok()
+            .and_then(|c| c.image.pixel(p[0].max(0.0) as u32, p[1].max(0.0) as u32))
+        {
+            self.paint.color = [px[0], px[1], px[2]];
+        }
+    }
+
+    /// The selected layer, and whether it is a drawing (what the tools paint on).
+    fn drawing_target(&mut self) -> (Option<EditLayer>, Option<EditLayer>) {
+        let Some(doc) = &mut self.doc else {
+            return (None, None);
+        };
+        let selected = doc
+            .edit
+            .selected
+            .and_then(|id| doc.project.layers.iter().find(|l| l.id == id))
+            .cloned();
+        let target = selected
+            .clone()
+            .filter(|l| commands::is_drawing(l, &mut doc.edit.assets));
+        (selected, target)
+    }
+
+    fn begin_stroke(&mut self, p: [f32; 2], shift: bool) {
+        let Some((tip, size, erase)) = self.paint.tip() else {
+            return;
+        };
+        let (selected, target) = self.drawing_target();
+        if erase && target.is_none() {
+            self.error = Some(texts::ERASER_NEEDS_DRAWING.to_owned());
+            return;
+        }
+        let Some(pieces) = &self.pieces else { return };
+        let piece = self
+            .paint
+            .in_piece
+            .then(|| pieces.piece_at(p[0].max(0.0) as u32, p[1].max(0.0) as u32))
+            .flatten();
+        let (clip, layer_opacity) = target
+            .as_ref()
+            .and_then(|l| Some((l.placement()?.clip, l.opacity)))
+            .unwrap_or((edit::Clip::Pieces, 1.0));
+        let clip = match (clip, piece) {
+            (edit::Clip::Pieces, Some(pc)) => edit::Clip::Piece(pc),
+            (c, _) => c,
+        };
+        let mut cover = lmueditor_core::draw::Cover::default();
+        let from = if shift {
+            self.paint.last.unwrap_or(p)
+        } else {
+            p
+        };
+        cover.segment(from, p, size, tip, pieces.size);
+        let ruler = self.paint.ruler;
+        self.paint.stroke = Some(paint::PaintStroke {
+            target: target.map(|l| l.id),
+            above: selected.map(|l| l.id),
+            cover,
+            start: if ruler { from } else { p },
+            ruler,
+            last: p,
+            piece,
+            erase,
+            tip,
+            size,
+            clip,
+            layer_opacity,
+        });
+    }
+
+    fn extend_stroke(&mut self, p: [f32; 2], shift: bool) {
+        let (Some(st), Some(pieces)) = (&mut self.paint.stroke, &self.pieces) else {
+            return;
+        };
+        if st.ruler {
+            // A straight line from where it began: drawn again as the pointer moves.
+            let p = if shift { paint::snap(st.start, p) } else { p };
+            if st.last != p {
+                st.cover = lmueditor_core::draw::Cover::default();
+                st.cover.segment(st.start, p, st.size, st.tip, pieces.size);
+                st.last = p;
+            }
+        } else if st.last != p {
+            st.cover.segment(st.last, p, st.size, st.tip, pieces.size);
+            st.last = p;
+        }
+    }
+
+    /// The annotation being drawn follows the pointer: a straight line from where it began,
+    /// or (by hand) a point every texel or so.
+    fn extend_note(&mut self, p: [f32; 2], shift: bool) {
+        let freehand = self.paint.note_freehand;
+        let Some(note) = &mut self.paint.note else {
+            return;
+        };
+        if freehand {
+            let last = note[note.len() - 1];
+            if (p[0] - last[0]).hypot(p[1] - last[1]) >= 1.0 {
+                note.push(p);
+            }
+        } else {
+            let start = note[0];
+            note.truncate(1);
+            note.push(if shift { paint::snap(start, p) } else { p });
+        }
+    }
+
+    /// The annotation drawn goes with the livery's (Claude sees it).
+    fn end_note(&mut self) {
+        let Some(note) = self.paint.note.take() else {
+            return;
+        };
+        let Some(doc) = &mut self.doc else { return };
+        let points = lmueditor_core::annotations::simplify(&note, 0.75);
+        let points = if points.len() == 2 && points[0] == points[1] {
+            vec![points[0]]
+        } else {
+            points
+        };
+        let id = lmueditor_core::annotations::next_id(&doc.project.annotations);
+        doc.project
+            .annotations
+            .push(lmueditor_core::annotations::Annotation { id, points });
+        doc.dirty = true;
+    }
+
+    /// The stroke goes into its drawing layer.
+    fn end_stroke(&mut self) {
+        let Some(mut st) = self.paint.stroke.take() else {
+            return;
+        };
+        if let (Some(pc), Some(pieces)) = (st.piece, &self.pieces) {
+            let n = pieces.size as i32;
+            st.cover.keep(|x, y| {
+                x >= 0 && y >= 0 && x < n && y < n && pieces.labels[(y * n + x) as usize] == pc
+            });
+        }
+        if let Some(sel) = &self.paint.selection {
+            st.cover
+                .weight(|x, y| lmueditor_core::fill::at(sel, x, y) as f32 / 255.0);
+        }
+        self.paint.last = Some(st.last);
+        let op = lmueditor_core::draw::Op {
+            shape: st.cover.to_shape(),
+            color: self.paint.color,
+            opacity: if st.erase { 1.0 } else { self.paint.opacity },
+            antialias: false,
+            erase: st.erase,
+        };
+        self.commit_drawing(&[op], st.target);
+    }
+
+    /// Fills the area clicked, within the selection.
+    fn bucket(&mut self, p: [f32; 2]) {
+        let Some(mut area) = self.bucket_area(p) else {
+            return;
+        };
+        if self.paint.soft_bucket
+            && let Some(pieces) = &self.pieces
+        {
+            area = lmueditor_core::fill::soften(pieces, &area);
+        }
+        if let Some(sel) = &self.paint.selection {
+            let r = area.0;
+            let w = (r[2] - r[0]) as usize;
+            for (i, c) in area.1.iter_mut().enumerate() {
+                let (x, y) = (r[0] + (i % w) as i32, r[1] + (i / w) as i32);
+                *c = (*c as u32 * lmueditor_core::fill::at(sel, x, y) as u32 / 255) as u8;
+            }
+        }
+        let (rect, cover) = area;
+        let (_, target) = self.drawing_target();
+        let op = lmueditor_core::draw::Op {
+            shape: lmueditor_core::draw::Shape::Mask { rect, cover },
+            color: self.paint.color,
+            opacity: self.paint.opacity,
+            antialias: false,
+            erase: false,
+        };
+        self.paint.last = Some(p);
+        self.commit_drawing(&[op], target.map(|l| l.id));
+    }
+
+    /// The area the bucket or the magic wand takes from `p` (an error shown when none).
+    fn bucket_area(&mut self, p: [f32; 2]) -> Option<lmueditor_core::fill::Area> {
+        let bounds = self.paint.bucket.bounds(self.paint.tolerance);
+        let wire = match bounds {
+            lmueditor_core::fill::Bounds::Wire { .. } => match self.wire() {
+                Some(w) => Some(w),
+                None => {
+                    self.error = Some(texts::BUCKET_NO_WIRE.to_owned());
+                    return None;
+                }
+            },
+            _ => None,
+        };
+        let (Some(pieces), Some(composite)) = (&self.pieces, &self.composite) else {
+            return None;
+        };
+        let area = {
+            let shown = composite.read().ok();
+            let color_at = |x: u32, y: u32| {
+                shown
+                    .as_ref()
+                    .and_then(|c| c.image.pixel(x, y))
+                    .unwrap_or_default()
+            };
+            lmueditor_core::fill::area(
+                pieces,
+                wire.as_deref().map(Vec::as_slice),
+                &color_at,
+                (p[0].max(0.0) as u32, p[1].max(0.0) as u32),
+                bounds,
+            )
+        };
+        if area.is_none() {
+            self.error = Some(texts::BUCKET_OFF_PIECE.to_owned());
+        }
+        area
+    }
+
+    /// Puts the selection in place, and shows it.
+    fn set_selection(&mut self, sel: Option<lmueditor_core::fill::Area>) {
+        self.paint.selection = sel;
+        self.paint.selection_gen += 1;
+    }
+
+    /// Fill, erase, copy the selection, or forget it.
+    fn selection_action(&mut self, a: paint::SelectionAction) {
+        use paint::SelectionAction as A;
+        let Some(sel) = self.paint.selection.clone() else {
+            return;
+        };
+        match a {
+            A::Clear => self.set_selection(None),
+            A::Fill | A::Erase => {
+                let (_, target) = self.drawing_target();
+                if a == A::Erase && target.is_none() {
+                    self.error = Some(texts::ERASER_NEEDS_DRAWING.to_owned());
+                    return;
+                }
+                let op = lmueditor_core::draw::Op {
+                    shape: lmueditor_core::draw::Shape::Mask {
+                        rect: sel.0,
+                        cover: sel.1,
+                    },
+                    color: self.paint.color,
+                    opacity: if a == A::Erase {
+                        1.0
+                    } else {
+                        self.paint.opacity
+                    },
+                    antialias: false,
+                    erase: a == A::Erase,
+                };
+                self.commit_drawing(&[op], target.map(|l| l.id));
+            }
+            A::Copy => {
+                let (Some(composite), Some(doc), Some(pieces)) =
+                    (&self.composite, &mut self.doc, &self.pieces)
+                else {
+                    return;
+                };
+                let (r, cover) = &sel;
+                let (w, h) = ((r[2] - r[0]) as u32, (r[3] - r[1]) as u32);
+                let mut img = image::RgbaImage::new(w, h);
+                if let Ok(c) = composite.read() {
+                    for (x, y, p) in img.enumerate_pixels_mut() {
+                        let a = cover[(y * w + x) as usize];
+                        if a == 0 {
+                            continue;
+                        }
+                        let px = c
+                            .image
+                            .pixel(r[0] as u32 + x, r[1] as u32 + y)
+                            .unwrap_or_default();
+                        *p = image::Rgba([px[0], px[1], px[2], a]);
+                    }
+                }
+                let mut t = commands::Target {
+                    dir: &doc.dir,
+                    pieces,
+                    assets: &mut doc.edit.assets,
+                    fonts: &self.fonts,
+                    profile: self.profile.as_ref().map(|p| &p.profile),
+                    wire: None,
+                    color_at: None,
+                    selection: None,
+                };
+                let canvas = lmueditor_core::draw::Canvas {
+                    origin: [r[0], r[1]],
+                    image: img,
+                };
+                match commands::save_drawing(canvas, None, Some(texts::SEL_COPY_NAME), None, &mut t)
+                {
+                    Ok(layer) => self.add_layer(layer, false),
+                    Err(e) => self.error = Some(e),
+                }
+            }
+        }
+    }
+
+    /// Draws on the drawing layer `target`, or on a new one above the selected layer.
+    fn commit_drawing(&mut self, ops: &[lmueditor_core::draw::Op], target: Option<u32>) {
+        let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
+            return;
+        };
+        let existing =
+            target.and_then(|id| doc.project.layers.iter().find(|l| l.id == id).cloned());
+        let mut t = commands::Target {
+            dir: &doc.dir,
+            pieces,
+            assets: &mut doc.edit.assets,
+            fonts: &self.fonts,
+            profile: self.profile.as_ref().map(|p| &p.profile),
+            wire: None,
+            color_at: None,
+            selection: None,
+        };
+        let drawn = commands::draw_on(
+            ops,
+            existing.as_ref(),
+            existing.is_none().then_some(texts::DRAWING_NAME),
+            None,
+            &mut t,
+        );
+        match (drawn, existing) {
+            (Ok(layer), Some(_)) => {
+                if let Some(l) = doc.project.layers.iter_mut().find(|l| l.id == layer.id) {
+                    *l = layer;
+                }
+            }
+            (Ok(layer), None) => self.add_layer(layer, false),
+            // All of it erased: the layer goes.
+            (Err(e), Some(l)) if e == commands::EMPTY_DRAWING => {
+                doc.project.layers.retain(|x| x.id != l.id);
+                doc.edit.selected = None;
+            }
+            (Err(e), None) if e == commands::EMPTY_DRAWING => {}
+            (Err(e), _) => self.error = Some(e),
+        }
+        if let Some(doc) = &mut self.doc {
+            doc.edit.set_preview(None);
+            doc.shown = true;
+        }
+    }
+
+    /// The stroke being painted, on screen before it goes into its layer.
+    fn stroke_preview(&mut self) {
+        let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
+            return;
+        };
+        let Some(st) = &self.paint.stroke else {
+            doc.edit.set_preview(None);
+            return;
+        };
+        let r = st.cover.rect;
+        let (w, h) = ((r[2] - r[0]).max(0) as u32, (r[3] - r[1]).max(0) as u32);
+        if w == 0 || h == 0 {
+            return;
+        }
+        // Within the selection.
+        let mut st_cover = st.cover.clone();
+        if let Some(sel) = &self.paint.selection {
+            st_cover.weight(|x, y| lmueditor_core::fill::at(sel, x, y) as f32 / 255.0);
+        }
+        let st_cover = &st_cover;
+        let preview = if !st.erase {
+            let c = self.paint.color;
+            let mut px = Vec::with_capacity(st.cover.data.len() * 4);
+            for v in &st_cover.data {
+                px.extend_from_slice(&[c[0], c[1], c[2], (v * 255.0).round() as u8]);
+            }
+            let raster = edit::placed_raster(
+                (r[0], r[1], w, h, px),
+                st.clip,
+                self.paint.opacity * st.layer_opacity,
+                pieces,
+            );
+            editing::Preview::Over {
+                after: st.target.or(st.above),
+                raster: Arc::new(raster),
+            }
+        } else {
+            let Some(id) = st.target else { return };
+            let Some(layer) = doc.project.layers.iter().find(|l| l.id == id) else {
+                return;
+            };
+            let Ok(mut canvas) = commands::canvas_of(layer, &mut doc.edit.assets) else {
+                return;
+            };
+            let mut cover = st_cover.clone();
+            if let Some(pc) = st.piece {
+                let n = pieces.size as i32;
+                cover.keep(|x, y| {
+                    x >= 0 && y >= 0 && x < n && y < n && pieces.labels[(y * n + x) as usize] == pc
+                });
+            }
+            canvas.draw(
+                &[lmueditor_core::draw::Op {
+                    shape: cover.to_shape(),
+                    color: [0, 0, 0],
+                    opacity: 1.0,
+                    antialias: false,
+                    erase: true,
+                }],
+                pieces.size,
+            );
+            let (cw, ch) = canvas.image.dimensions();
+            let clip = layer.placement().map_or(edit::Clip::Pieces, |p| p.clip);
+            let raster = edit::placed_raster(
+                (
+                    canvas.origin[0],
+                    canvas.origin[1],
+                    cw,
+                    ch,
+                    canvas.image.into_raw(),
+                ),
+                clip,
+                layer.opacity,
+                pieces,
+            );
+            editing::Preview::Replace {
+                id,
+                raster: Arc::new(raster),
+            }
+        };
+        doc.edit.set_preview(Some(preview));
+    }
 
     /// Sends changed layers to the composite and re-uploads what they touched.
     fn sync_edits(&mut self, ctx: &egui::Context) {
@@ -1124,12 +1887,14 @@ impl EditorApp {
                 .find(|l| Some(l.id) == doc.edit.selected)?;
             match &l.kind {
                 Kind::Fill { piece, .. } => *piece,
-                Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
-                    match place.clip {
-                        edit::Clip::Piece(id) => Some(id),
-                        edit::Clip::Pieces => None,
-                    }
-                }
+                Kind::Border { piece, .. } => Some(*piece),
+                Kind::Zone { place, .. }
+                | Kind::Path { place, .. }
+                | Kind::Image { place, .. }
+                | Kind::Text { place, .. } => match place.clip {
+                    edit::Clip::Piece(id) => Some(id),
+                    edit::Clip::Pieces => None,
+                },
             }
         })
     }
@@ -1158,13 +1923,12 @@ impl EditorApp {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         };
         // The base colour goes under everything else.
         self.add_layer(layer, piece.is_none());
     }
 
-    /// A rectangle, an ellipse, or a band along the car (on its axis, with pinstripes, as
-    /// the skill's centre stripe).
     /// The template's carbon of a piece becomes paint: an invisible fill of it set to paint.
     fn remove_carbon(&mut self, piece: u16) {
         let name = texts::no_carbon_name(
@@ -1185,6 +1949,50 @@ impl EditorApp {
                 material: Some(lmueditor_core::pieces::Material::Paint),
                 mirror: None,
                 material_only: true,
+                style: Default::default(),
+            },
+            false,
+        );
+    }
+
+    /// A line all round a piece's edge, just inside it: one path layer, cut by the piece.
+    fn trace_edge(&mut self, piece: u16) {
+        const WIDTH: f32 = 12.0;
+        let Some(pieces) = &self.pieces else { return };
+        let Some((abs, closed)) = pieces.edge_line(piece, None, false, WIDTH / 2.0, 16.0) else {
+            return;
+        };
+        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+        for p in &abs {
+            (x0, y0, x1, y1) = (x0.min(p[0]), y0.min(p[1]), x1.max(p[0]), y1.max(p[1]));
+        }
+        let c = [((x0 + x1) / 2.0).round(), ((y0 + y1) / 2.0).round()];
+        let name = texts::path_name(&self.piece_name(piece));
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name,
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Path {
+                    points: abs.iter().map(|p| [p[0] - c[0], p[1] - c[1]]).collect(),
+                    width: WIDTH,
+                    colors: vec![[245, 245, 245]],
+                    smooth: true,
+                    closed,
+                    fill: None,
+                    place: edit::Placement {
+                        x: c[0],
+                        y: c[1],
+                        rotation: 0.0,
+                        clip: edit::Clip::Piece(piece),
+                        sticker: false,
+                    },
+                },
+                material: None,
+                mirror: None,
+                material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -1213,6 +2021,7 @@ impl EditorApp {
                 material: Some(lmueditor_core::pieces::Material::Paint),
                 mirror: None,
                 material_only: true,
+                style: Default::default(),
             },
             false,
         );
@@ -1220,6 +2029,39 @@ impl EditorApp {
         self.viewer.shown.materials = true;
     }
 
+    /// A border of the selected piece (or of the selected layer's): one white band along all
+    /// its edges, to set.
+    fn add_border(&mut self) {
+        let Some(piece) = self.target_piece() else {
+            self.error = Some(texts::BORDER_NEEDS_PIECE.to_owned());
+            return;
+        };
+        self.add_layer(
+            EditLayer {
+                id: 0,
+                name: texts::BORDER_NAME.to_owned(),
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Border {
+                    piece,
+                    bands: vec![lmueditor_core::border::Band {
+                        width: 8.0,
+                        color: [245, 245, 245],
+                    }],
+                    edges: lmueditor_core::border::Edges::All,
+                    area: None,
+                },
+                material: None,
+                mirror: None,
+                material_only: false,
+                style: Default::default(),
+            },
+            false,
+        );
+    }
+
+    /// A rectangle, an ellipse, or a band along the car (on its axis, with pinstripes, as
+    /// the skill's centre stripe).
     fn add_zone(&mut self, kind: livery_panel::ZoneKind) {
         use livery_panel::ZoneKind as Z;
         let target = self.target_piece();
@@ -1279,26 +2121,91 @@ impl EditorApp {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
     }
 
     fn add_image(&mut self) {
-        let target = self.target_piece();
-        let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
+        if self.doc.is_none() {
             return;
-        };
+        }
         let Some(path) = rfd::FileDialog::new()
             .add_filter(
                 texts::DIALOG_FILTER_IMAGE,
-                &["png", "jpg", "jpeg", "tga", "bmp"],
+                &["png", "svg", "jpg", "jpeg", "tga", "bmp"],
             )
             .pick_file()
         else {
             return;
         };
-        let file = match library::import_source(&doc.dir, &path) {
+        self.add_image_file(&path);
+    }
+
+    /// What the Logos tab asked for.
+    fn handle_logo_action(&mut self, action: logos_panel::LogoAction) {
+        use logos_panel::LogoAction as A;
+        let dir = self.settings.logos_dir();
+        match action {
+            A::None => {}
+            A::Place(path) => self.add_image_file(&path),
+            A::Add(category) => {
+                let exts: Vec<&str> = lmueditor_core::logos::EXTENSIONS.to_vec();
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter(texts::DIALOG_FILTER_IMAGE, &exts)
+                    .pick_files()
+                {
+                    self.add_logos(&files, &category);
+                }
+            }
+            A::NewCategory(name) => {
+                let folder = dir.join(library::safe_name(&name));
+                if let Err(e) = std::fs::create_dir_all(&folder) {
+                    self.error = Some(texts::library_error(&e.to_string()));
+                }
+                self.logos.refresh();
+            }
+            A::Delete(path) => {
+                if let Err(e) = trash::delete(&path) {
+                    self.error = Some(texts::library_error(&e.to_string()));
+                }
+                self.logos.selected = None;
+                self.logos.refresh();
+            }
+            A::OpenFolder => {
+                let _ = std::fs::create_dir_all(&dir);
+                home::reveal(&dir);
+            }
+        }
+    }
+
+    /// Copies image files into the logo library.
+    fn add_logos(&mut self, files: &[PathBuf], category: &str) {
+        let dir = self.settings.logos_dir();
+        let mut added = 0;
+        for f in files {
+            match lmueditor_core::logos::add(&dir, f, category, None) {
+                Ok(l) => {
+                    added += 1;
+                    self.logos.selected = Some(l.path);
+                }
+                Err(e) => self.error = Some(texts::library_error(&e.to_string())),
+            }
+        }
+        if added > 0 {
+            self.info = texts::logos_added(added);
+        }
+        self.logos.refresh();
+    }
+
+    /// An image layer of a file (copied into the livery), on the selected piece.
+    fn add_image_file(&mut self, path: &Path) {
+        let target = self.target_piece();
+        let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
+            return;
+        };
+        let file = match library::import_source(&doc.dir, path) {
             Ok(f) => f,
             Err(e) => {
                 self.error = Some(texts::library_error(&e.to_string()));
@@ -1336,6 +2243,7 @@ impl EditorApp {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -1364,6 +2272,7 @@ impl EditorApp {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -1395,6 +2304,7 @@ impl EditorApp {
             A::AddFill => self.add_fill(),
             A::AddZone(k) => self.add_zone(k),
             A::AddEraser => self.add_eraser(),
+            A::AddBorder => self.add_border(),
             A::Move(id, to, folder) => {
                 if let Some(doc) = &mut self.doc
                     && let Some(from) = doc.project.layers.iter().position(|l| l.id == id)
@@ -1500,6 +2410,39 @@ impl EditorApp {
             (A::Fit, Some(c), Some(project)) => c.read().ok().map(|c| c.covered(project.layers())),
             _ => None,
         };
+        if matches!(action, A::SaveToLogos) {
+            let found = self.doc.as_ref().and_then(|doc| {
+                let l = doc
+                    .project
+                    .layers
+                    .iter()
+                    .find(|l| Some(l.id) == doc.edit.selected)?;
+                match &l.kind {
+                    Kind::Image { file, .. } => Some((doc.dir.join(file), l.name.clone())),
+                    _ => None,
+                }
+            });
+            if let Some((path, name)) = found {
+                let dir = self.settings.logos_dir();
+                let category = self.logos.category.clone().unwrap_or_default();
+                match lmueditor_core::logos::add(&dir, &path, &category, Some(&name)) {
+                    Ok(l) => {
+                        self.info = texts::logos_added(1);
+                        self.logos.selected = Some(l.path);
+                        self.logos.refresh();
+                    }
+                    Err(e) => self.error = Some(texts::library_error(&e.to_string())),
+                }
+            }
+            return;
+        }
+        if matches!(action, A::Deselect) {
+            if let Some(doc) = &mut self.doc {
+                doc.edit.selected = None;
+                doc.edit.picking = None;
+            }
+            return;
+        }
         let Some(doc) = &mut self.doc else { return };
         let Some(id) = doc.edit.selected else { return };
         let layers = &mut doc.project.layers;
@@ -1507,7 +2450,29 @@ impl EditorApp {
             return;
         };
         match action {
-            A::None => {}
+            A::None | A::Deselect | A::SaveToLogos => {}
+            A::Center(across) => {
+                if let (Some(pieces), Some(p)) = (&self.pieces, layers[i].placement_mut()) {
+                    let piece = match p.clip {
+                        edit::Clip::Piece(id) => Some(id),
+                        edit::Clip::Pieces => {
+                            pieces.piece_at(p.x.max(0.0) as u32, p.y.max(0.0) as u32)
+                        }
+                    };
+                    if let Some(b) = piece.and_then(|id| pieces.piece(id)).map(|pc| pc.bbox) {
+                        if across {
+                            p.x = ((b[0] + b[2]) as f32 / 2.0).round();
+                        } else {
+                            p.y = ((b[1] + b[3]) as f32 / 2.0).round();
+                        }
+                    }
+                }
+            }
+            A::OnAxis => {
+                if let (Some(pieces), Some(p)) = (&self.pieces, layers[i].placement_mut()) {
+                    p.y = pieces.axis2 as f32 / 2.0;
+                }
+            }
             A::Delete => {
                 layers.remove(i);
                 doc.edit.selected = None;
@@ -1551,9 +2516,6 @@ impl EditorApp {
                 doc.edit.selected = Some(copy.id);
                 layers.insert(i + 1, copy);
             }
-            A::Up if i + 1 < layers.len() => layers.swap(i, i + 1),
-            A::Down if i > 0 => layers.swap(i, i - 1),
-            A::Up | A::Down => {}
             A::Pick(pick) => {
                 doc.edit.picking = (doc.edit.picking != Some(pick)).then_some(pick);
             }
@@ -1574,6 +2536,10 @@ impl EditorApp {
             {
                 match (&mut l.kind, pick) {
                     (Kind::Fill { piece: p, .. }, editing::Pick::Fill(_)) => *p = Some(piece),
+                    (Kind::Border { piece: p, area, .. }, editing::Pick::Fill(_)) => {
+                        *p = piece;
+                        *area = None;
+                    }
                     (
                         Kind::Zone { place, .. }
                         | Kind::Image { place, .. }
@@ -1659,7 +2625,14 @@ impl EditorApp {
                     *piece = None;
                     *area = None;
                 }
-                Kind::Zone { place, .. } | Kind::Image { place, .. } | Kind::Text { place, .. } => {
+                Kind::Border { .. } => {
+                    self.error = Some(texts::BORDER_OTHER_CAR.to_owned());
+                    return;
+                }
+                Kind::Zone { place, .. }
+                | Kind::Path { place, .. }
+                | Kind::Image { place, .. }
+                | Kind::Text { place, .. } => {
                     place.clip = edit::Clip::Pieces;
                 }
             }
@@ -1739,6 +2712,7 @@ impl EditorApp {
             folders: doc.project.folders.clone(),
             base: doc.project.livery.clone(),
             template,
+            annotations: doc.project.annotations.clone(),
         })
     }
 
@@ -1764,6 +2738,7 @@ impl EditorApp {
         let Some(s) = target else { return };
         doc.project.layers = s.layers;
         doc.project.folders = s.folders;
+        doc.project.annotations = s.annotations;
         doc.dirty = true;
         if doc.project.livery != s.base {
             doc.project.livery = s.base.clone();
@@ -2181,11 +3156,25 @@ impl EditorApp {
             }
             _ => None,
         };
+        let wire = if tool == "draw" { self.wire() } else { None };
+        let selection = self.paint.selection.clone();
+        let composite = self.composite.clone();
+        let shown = composite.as_ref().and_then(|c| c.read().ok());
+        let color_at = |x: u32, y: u32| {
+            shown
+                .as_ref()
+                .and_then(|c| c.image.pixel(x, y))
+                .unwrap_or_default()
+        };
         let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
             return Err("no livery open".into());
         };
+        let logos_dir = self.settings.logos_dir();
         let parse = |v: serde_json::Value| -> Result<lmueditor_mcp::LayerArgs, String> {
-            serde_json::from_value(v).map_err(|e| e.to_string())
+            let mut a: lmueditor_mcp::LayerArgs =
+                serde_json::from_value(v).map_err(|e| e.to_string())?;
+            commands::resolve_logo(&mut a, &logos_dir)?;
+            Ok(a)
         };
         let mut target = commands::Target {
             dir: &doc.dir,
@@ -2193,6 +3182,9 @@ impl EditorApp {
             assets: &mut doc.edit.assets,
             fonts: &self.fonts,
             profile: self.profile.as_ref().map(|p| &p.profile),
+            wire: wire.as_deref().map(Vec::as_slice),
+            color_at: Some(&color_at),
+            selection: selection.as_ref(),
         };
         let layers = &mut doc.project.layers;
         let reply = |l: &EditLayer| serde_json::json!({ "id": l.id, "layer": l });
@@ -2246,8 +3238,9 @@ impl EditorApp {
                 Ok(out)
             }
             "update_layer" => {
-                let u: lmueditor_mcp::UpdateLayerArgs =
+                let mut u: lmueditor_mcp::UpdateLayerArgs =
                     serde_json::from_value(args).map_err(|e| e.to_string())?;
+                commands::resolve_logo(&mut u.fields, &logos_dir)?;
                 let i = layers
                     .iter()
                     .position(|l| l.id == u.id)
@@ -2260,6 +3253,77 @@ impl EditorApp {
                     put_in_named_folder(&mut doc.project.folders, u.id, name);
                 }
                 Ok(out)
+            }
+            "draw" => {
+                let a: lmueditor_mcp::DrawArgs =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                let i = match a.layer {
+                    Some(id) => Some(
+                        layers
+                            .iter()
+                            .position(|l| l.id == id)
+                            .ok_or(format!("no layer {id}"))?,
+                    ),
+                    None => None,
+                };
+                let mut layer = commands::draw(&a, i.map(|i| &layers[i]), &mut target)?;
+                let id = match i {
+                    Some(i) => {
+                        layers[i] = layer.clone();
+                        layer.id
+                    }
+                    None => {
+                        layer.id = edit::next_id(layers);
+                        let at = match a.above {
+                            Some(id) => {
+                                layers
+                                    .iter()
+                                    .position(|l| l.id == id)
+                                    .ok_or(format!("no layer {id}"))?
+                                    + 1
+                            }
+                            None => layers.len(),
+                        };
+                        layers.insert(at, layer.clone());
+                        if let Some(name) = &a.folder {
+                            put_in_named_folder(&mut doc.project.folders, layer.id, name);
+                        }
+                        layer.id
+                    }
+                };
+                doc.edit.selected = Some(id);
+                doc.shown = true;
+                let (w, h) = match &layer.kind {
+                    Kind::Image { file, .. } => doc
+                        .edit
+                        .assets
+                        .image(file)
+                        .map(|i| (i.width(), i.height()))
+                        .unwrap_or_default(),
+                    _ => (0, 0),
+                };
+                let (x, y) = layer.placement().map_or((0.0, 0.0), |p| (p.x, p.y));
+                let x0 = (x - w as f32 / 2.0).round() as i32;
+                let y0 = (y - h as f32 / 2.0).round() as i32;
+                Ok(serde_json::json!({
+                    "id": id,
+                    "layer": layer,
+                    "box": [x0, y0, x0 + w as i32, y0 + h as i32],
+                }))
+            }
+            "remove_annotations" => {
+                let r: lmueditor_mcp::RemoveAnnotationsArgs =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                let before = doc.project.annotations.len();
+                match &r.ids {
+                    Some(ids) => doc.project.annotations.retain(|a| !ids.contains(&a.id)),
+                    None => doc.project.annotations.clear(),
+                }
+                doc.dirty = true;
+                Ok(serde_json::json!({
+                    "removed": before - doc.project.annotations.len(),
+                    "left": doc.project.annotations.iter().map(|a| a.id).collect::<Vec<_>>(),
+                }))
             }
             "folder" => {
                 let f: lmueditor_mcp::FolderArgs =
@@ -2310,6 +3374,10 @@ impl EditorApp {
         let Ok(mut shared) = self.shared.try_write() else {
             return;
         };
+        let logos = Some(self.settings.logos_dir());
+        if shared.logos_dir != logos {
+            shared.logos_dir = logos;
+        }
         let Some(state) = shared.project.as_mut() else {
             return;
         };
@@ -2345,6 +3413,7 @@ impl EditorApp {
             dir: d.dir.clone(),
             layers: d.project.layers.clone(),
             folders: d.project.folders.clone(),
+            annotations: d.project.annotations.clone(),
         });
         if state.document != document {
             state.document = document;
@@ -2508,59 +3577,14 @@ impl EditorApp {
 
     /// How much of the toolbar fits in the window: 0 = every label, 1 = view toggles as
     /// icons, 2 = every control as an icon and no tag next to the name.
-    fn toolbar_level(&self, ui: &egui::Ui, name: &str, tags: &[String], clickable: bool) -> u8 {
-        if self.project.is_none() {
-            return 0;
-        }
-        let p = ui.painter();
-        let toggle = |text: &str| widgets::toggle_width(p, text) + 2.0;
-        const ICON: f32 = 32.0;
-        const DIVIDER: f32 = 19.0;
-        let doc = self.doc.is_some();
-        let livery = match (&self.livery, doc) {
-            (_, true) => toggle(texts::LIVERY) + 2.0 * ICON,
-            (Some(_), false) => toggle(texts::LIVERY) + ICON,
-            (None, false) => toggle(texts::OPEN_LIVERY),
-        };
-        let overlays = [
-            texts::OVERLAY_WIRE,
-            texts::OVERLAY_MATERIALS,
-            texts::OVERLAY_OUTLINES,
-            texts::OVERLAY_PINS,
-        ]
-        .iter()
-        .map(|t| toggle(t))
-        .sum::<f32>();
-        // Home, name, save state, the two dividers, then the right side: zoom and buttons.
-        let right = 3.0 * ICON + 56.0 + DIVIDER + 2.0 * ICON + if doc { ICON } else { 0.0 };
-        let fixed = ICON + 4.0 + 2.0 * DIVIDER + right + 12.0;
-        let save = if doc {
-            SAVE_W
-                + 8.0
-                + widgets::button_width(p, true, texts::EXPORT)
-                + 4.0
-                + widgets::button_width(p, true, texts::SEND_TO_GAME)
-                + 4.0
-        } else {
-            0.0
-        };
-        let title = title_width(p, name, tags, clickable);
-        let available = ui.available_width();
-        if fixed + title + save + livery + overlays <= available {
-            0
-        } else if fixed + title + save + livery + 4.0 * ICON <= available {
-            1
-        } else {
-            2
-        }
-    }
-
     fn top_bar(&mut self, ui: &mut egui::Ui) {
         let mut go_home = false;
         let mut save = false;
         let mut export = false;
         let mut send = false;
         let (mut undo, mut redo) = (false, false);
+        // A step of the history clicked: so many undos (> 0) or redos (< 0).
+        let mut history_jump: Option<i64> = None;
         // The name shown: the livery of the library (with its car), else the template.
         let (icon, name, mut tags, clickable) = match (&self.doc, &self.project) {
             (Some(doc), _) => {
@@ -2581,164 +3605,145 @@ impl EditorApp {
                 false,
             ),
         };
-        let level = self.toolbar_level(ui, &name, &tags, clickable);
-        if level == 2 {
+        // A narrow window: the car's tags go first.
+        if ui.available_width() < 1180.0 {
             tags.clear();
         }
-        // Labels are dropped (icons keep their tooltips) when the bar is too narrow.
-        let label = |text: &'static str, from: u8| if level >= from { "" } else { text };
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
             if self.project.is_some() {
                 go_home = widgets::icon_button(ui, theme::icon::HOME, texts::HOME).clicked();
-                ui.add_space(2.0);
             }
             if title_button(ui, icon, &name, &tags, clickable).clicked() {
                 self.browser_open = true;
             }
             if let Some(doc) = &self.doc {
-                ui.add_space(6.0);
-                save = save_control(ui, doc.dirty, level == 2);
                 ui.add_space(4.0);
-                let exporting = self.export_job.is_some();
-                ui.add_enabled_ui(!exporting, |ui| {
-                    let text = if exporting {
-                        texts::EXPORTING
-                    } else {
-                        texts::EXPORT
-                    };
-                    export = widgets::button(ui, Some(theme::icon::EXPORT), text, false)
-                        .on_hover_text(texts::EXPORT_HINT)
-                        .clicked();
-                    ui.add_space(4.0);
-                    let hint = match &self.settings.game.liveries {
-                        Some(d) => texts::send_hint(&d.display().to_string()),
-                        None => texts::GAME_FOLDER_NEEDED.to_owned(),
-                    };
-                    send = widgets::button(ui, Some(theme::icon::GAME), texts::SEND_TO_GAME, false)
-                        .on_hover_text(hint)
-                        .clicked();
-                });
-            }
-
-            if let Some(doc) = &self.doc {
+                save = save_control(ui, doc.dirty, false);
                 divider(ui);
-                let ctx = ui.ctx().clone();
-                let mut on = doc.shown;
-                widgets::toggle(
-                    ui,
-                    theme::icon::BRUSH,
-                    label(texts::LIVERY, 2),
-                    &mut on,
-                    texts::LIVERY_SHOWN_HINT,
-                );
                 let (can_undo, can_redo) = (doc.edit.can_undo(), doc.edit.can_redo());
-                if on != doc.shown {
-                    self.set_livery_visible(&ctx, on);
-                }
                 ui.add_enabled_ui(can_undo, |ui| {
                     undo = widgets::icon_button(ui, theme::icon::UNDO, texts::UNDO).clicked();
                 });
                 ui.add_enabled_ui(can_redo, |ui| {
                     redo = widgets::icon_button(ui, theme::icon::REDO, texts::REDO).clicked();
                 });
-            } else if self.project.is_some() {
-                divider(ui);
-                let ctx = ui.ctx().clone();
-                match self
-                    .livery
-                    .as_ref()
-                    .map(|l| (l.visible, l.path.display().to_string()))
-                {
-                    None => {
-                        let mut off = false;
-                        let (text, hint) = (texts::OPEN_LIVERY, texts::OPEN_LIVERY_HINT);
-                        let text = label(text, 2);
-                        if widgets::toggle(ui, theme::icon::IMAGE, text, &mut off, hint).clicked() {
-                            self.pick_livery();
-                        }
-                    }
-                    Some((visible, path)) => {
-                        let mut on = visible;
-                        widgets::toggle(
-                            ui,
-                            theme::icon::BRUSH,
-                            label(texts::LIVERY, 2),
-                            &mut on,
-                            &texts::livery_tip(&path),
-                        );
-                        if on != visible {
-                            self.set_livery_visible(&ctx, on);
-                        }
-                        if widgets::icon_button(ui, theme::icon::CLOSE, texts::CLOSE_LIVERY)
-                            .clicked()
-                        {
-                            self.close_livery(&ctx);
-                        }
-                    }
-                }
+                let btn = widgets::icon_button(ui, theme::icon::HISTORY, texts::HISTORY_HINT);
+                let (done, undone) = doc.edit.history();
+                egui::Popup::menu(&btn)
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.set_min_width(260.0);
+                        ui.label(RichText::new(texts::HISTORY).font(theme::semibold(13.0)));
+                        ui.add_space(4.0);
+                        egui::ScrollArea::vertical()
+                            .max_height(420.0)
+                            .show(ui, |ui| {
+                                // Undone steps, the furthest first: a click redoes up to it.
+                                for (i, label) in undone.iter().enumerate().rev() {
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(*label)
+                                                    .color(theme::TEXT_FAINT)
+                                                    .italics(),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .clicked()
+                                    {
+                                        history_jump = Some(-(i as i64 + 1));
+                                    }
+                                }
+                                // Steps done, the last (where the livery is) first.
+                                for (i, label) in done.iter().enumerate() {
+                                    let text = RichText::new(*label);
+                                    let text = if i == 0 {
+                                        text.strong().color(theme::ACCENT)
+                                    } else {
+                                        text
+                                    };
+                                    if ui.add(egui::Button::new(text).frame(false)).clicked()
+                                        && i > 0
+                                    {
+                                        history_jump = Some(i as i64);
+                                    }
+                                }
+                                let start = RichText::new(texts::HISTORY_START);
+                                let start = if done.is_empty() {
+                                    start.strong().color(theme::ACCENT)
+                                } else {
+                                    start
+                                };
+                                if ui.add(egui::Button::new(start).frame(false)).clicked()
+                                    && !done.is_empty()
+                                {
+                                    history_jump = Some(done.len() as i64);
+                                }
+                                if done.is_empty() && undone.is_empty() {
+                                    ui.label(
+                                        RichText::new(texts::HISTORY_EMPTY).color(theme::TEXT_WEAK),
+                                    );
+                                }
+                            });
+                    });
             }
             if self.project.is_some() {
                 divider(ui);
-                let has = |o: Overlay| self.viewer.available.contains(&o);
-                let (wire, materials, outlines) = (
-                    has(Overlay::Wire),
-                    has(Overlay::Materials),
-                    has(Overlay::Pieces),
-                );
-                let shown = &mut self.viewer.shown;
-                ui.add_enabled_ui(wire, |ui| {
-                    widgets::toggle(
-                        ui,
-                        theme::icon::WIRE,
-                        label(texts::OVERLAY_WIRE, 1),
-                        &mut shown.wire,
-                        texts::TIP_WIRE,
-                    )
-                });
-                ui.add_enabled_ui(materials, |ui| {
-                    widgets::toggle(
-                        ui,
-                        theme::icon::MATERIALS,
-                        label(texts::OVERLAY_MATERIALS, 1),
-                        &mut shown.materials,
-                        texts::TIP_MATERIALS,
-                    )
-                });
-                ui.add_enabled_ui(outlines, |ui| {
-                    widgets::toggle(
-                        ui,
-                        theme::icon::OUTLINES,
-                        label(texts::OVERLAY_OUTLINES, 1),
-                        &mut shown.pieces,
-                        texts::TIP_OUTLINES,
-                    )
-                });
-                widgets::toggle(
-                    ui,
-                    theme::icon::PIN,
-                    label(texts::OVERLAY_PINS, 1),
-                    &mut shown.pins,
-                    texts::TIP_PINS,
-                );
+                self.view_menu(ui);
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if widgets::icon_button(ui, theme::icon::SETTINGS, texts::MENU_SETTINGS).clicked() {
-                    self.settings_window.open = true;
+                ui.spacing_mut().item_spacing.x = 4.0;
+                // The main action, on the right: the livery in the game.
+                if self.doc.is_some() {
+                    let busy = self.export_job.is_some();
+                    let hint = match &self.settings.game.liveries {
+                        Some(d) => texts::send_hint(&d.display().to_string()),
+                        None => texts::GAME_FOLDER_NEEDED.to_owned(),
+                    };
+                    ui.add_enabled_ui(!busy, |ui| {
+                        let text = if busy {
+                            texts::EXPORTING
+                        } else {
+                            texts::SEND_TO_GAME
+                        };
+                        send = widgets::button(ui, Some(theme::icon::GAME), text, true)
+                            .on_hover_text(hint)
+                            .clicked();
+                    });
                 }
-                let help = widgets::icon_button(ui, theme::icon::HELP, texts::HELP);
-                self.help_button = Some(help.rect);
-                if help.clicked() {
-                    self.help_open = !self.help_open;
-                }
-                if let Some(doc) = &self.doc
-                    && widgets::icon_button(ui, theme::icon::FOLDER_OPEN, texts::OPEN_DOC_FOLDER)
-                        .clicked()
-                {
-                    home::reveal(&doc.dir);
-                }
+                // Everything else, in one menu.
+                let more = widgets::icon_button(ui, theme::icon::MORE, texts::MORE_MENU);
+                egui::Popup::menu(&more).show(|ui| {
+                    ui.set_min_width(250.0);
+                    if let Some(doc) = &self.doc {
+                        let busy = self.export_job.is_some();
+                        if ui
+                            .add_enabled(!busy, egui::Button::new(texts::EXPORT_ONLY))
+                            .on_hover_text(texts::EXPORT_HINT)
+                            .clicked()
+                        {
+                            export = true;
+                            ui.close();
+                        }
+                        if ui.button(texts::OPEN_DOC_FOLDER).clicked() {
+                            home::reveal(&doc.dir);
+                            ui.close();
+                        }
+                        ui.separator();
+                    }
+                    if ui.button(texts::MENU_SETTINGS_LONG).clicked() {
+                        self.settings_window.open = true;
+                        ui.close();
+                    }
+                    if ui.button(texts::HELP).clicked() {
+                        self.help_open = true;
+                        self.help_just_opened = true;
+                        ui.close();
+                    }
+                });
+                self.help_button = Some(more.rect);
                 if self.project.is_some() {
                     divider(ui);
                     if widgets::icon_button(ui, theme::icon::FIT, texts::ZOOM_FIT).clicked() {
@@ -2747,7 +3752,7 @@ impl EditorApp {
                     if widgets::icon_button(ui, theme::icon::PLUS, texts::ZOOM_IN).clicked() {
                         self.viewer.zoom_by(1.25);
                     }
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(52.0, 30.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(48.0, 30.0), Sense::hover());
                     ui.painter().text(
                         r.center(),
                         Align2::CENTER_CENTER,
@@ -2771,8 +3776,104 @@ impl EditorApp {
             let ctx = ui.ctx().clone();
             self.undo_redo(&ctx, redo);
         }
+        if let Some(n) = history_jump {
+            let ctx = ui.ctx().clone();
+            for _ in 0..n.unsigned_abs() {
+                self.undo_redo(&ctx, n < 0);
+            }
+        }
         if go_home {
             self.go_home();
+        }
+    }
+
+    /// "Affichage": what is shown over the texture, named, in one menu. The button says which
+    /// views are on.
+    fn view_menu(&mut self, ui: &mut egui::Ui) {
+        let ctx = ui.ctx().clone();
+        let has = |o: Overlay| self.viewer.available.contains(&o);
+        let livery_on = match (&self.doc, &self.livery) {
+            (Some(doc), _) => Some(doc.shown),
+            (None, Some(l)) => Some(l.visible),
+            (None, None) => None,
+        };
+        let s = &self.viewer.shown;
+        let on: Vec<&str> = [
+            (s.materials, texts::OVERLAY_MATERIALS),
+            (s.pieces, texts::OVERLAY_OUTLINES),
+            (s.wire, texts::OVERLAY_WIRE),
+        ]
+        .into_iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, t)| t)
+        .chain((livery_on == Some(false)).then_some(texts::LIVERY_HIDDEN))
+        .collect();
+        let label = if on.is_empty() {
+            texts::VIEW_MENU.to_owned()
+        } else {
+            format!("{} · {}", texts::VIEW_MENU, on.join(", "))
+        };
+        let button = widgets::button(ui, Some(theme::icon::EYE), &label, false)
+            .on_hover_text(texts::VIEW_MENU_HINT);
+        let mut livery = livery_on;
+        let mut open_livery = false;
+        let mut close_livery = false;
+        egui::Popup::menu(&button)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                ui.set_min_width(260.0);
+                match &mut livery {
+                    Some(v) => {
+                        ui.checkbox(v, texts::VIEW_LIVERY);
+                    }
+                    None => {
+                        if ui
+                            .button(texts::OPEN_LIVERY)
+                            .on_hover_text(texts::OPEN_LIVERY_HINT)
+                            .clicked()
+                        {
+                            open_livery = true;
+                            ui.close();
+                        }
+                    }
+                }
+                if self.doc.is_none()
+                    && self.livery.is_some()
+                    && ui.button(texts::CLOSE_LIVERY).clicked()
+                {
+                    close_livery = true;
+                    ui.close();
+                }
+                ui.separator();
+                let shown = &mut self.viewer.shown;
+                ui.add_enabled(
+                    has(Overlay::Materials),
+                    egui::Checkbox::new(&mut shown.materials, texts::VIEW_MATERIALS),
+                )
+                .on_hover_text(texts::TIP_MATERIALS);
+                ui.add_enabled(
+                    has(Overlay::Pieces),
+                    egui::Checkbox::new(&mut shown.pieces, texts::VIEW_OUTLINES),
+                )
+                .on_hover_text(texts::TIP_OUTLINES);
+                ui.add_enabled(
+                    has(Overlay::Wire),
+                    egui::Checkbox::new(&mut shown.wire, texts::VIEW_WIRE),
+                )
+                .on_hover_text(texts::TIP_WIRE);
+                ui.checkbox(&mut shown.pins, texts::VIEW_PINS)
+                    .on_hover_text(texts::TIP_PINS);
+            });
+        if livery != livery_on
+            && let Some(v) = livery
+        {
+            self.set_livery_visible(&ctx, v);
+        }
+        if open_livery {
+            self.pick_livery();
+        }
+        if close_livery {
+            self.close_livery(&ctx);
         }
     }
 
@@ -2807,6 +3908,39 @@ impl EditorApp {
                         2.0,
                         egui::Stroke::new(1.0, theme::BORDER),
                         egui::StrokeKind::Outside,
+                    );
+                    ui.label(
+                        RichText::new(format!("#{r:02X}{g:02X}{b:02X}"))
+                            .font(theme::mono(11.5))
+                            .color(theme::TEXT_WEAK),
+                    );
+                }
+                // The piece, its material, the template layers there.
+                if let Some(project) = &self.project
+                    && let Some(line) =
+                        info_panel::under_cursor_line(&info_panel::InfoContext {
+                            pieces: self.pieces.as_deref(),
+                            pieces_error: None,
+                            profile: self.profile.as_ref(),
+                            profile_error: None,
+                            composite: &c,
+                            livery: self.livery.as_ref().filter(|l| l.visible).map(|l| {
+                                (l.name.as_str(), l.materials.as_ref().map(|m| m.as_slice()))
+                            }),
+                            layers: project.layers(),
+                            hover: Some((x, y)),
+                            selected: None,
+                            materials: self
+                                .doc_materials
+                                .as_ref()
+                                .filter(|_| self.doc.is_some())
+                                .map(|(_, m)| m.as_slice()),
+                            editable: false,
+                        })
+                {
+                    ui.add(
+                        egui::Label::new(RichText::new(line).size(12.0).color(theme::TEXT_WEAK))
+                            .truncate(),
                     );
                 }
             } else if self.project.is_some() {
@@ -2860,6 +3994,7 @@ impl EditorApp {
             texts::TAB_PINS,
             pin_count.filter(|n| *n > 0),
         ));
+        tabs.push((SideTab::Logos, theme::icon::IMAGE, texts::TAB_LOGOS, None));
         tabs.push((SideTab::Claude, theme::icon::CHAT, texts::TAB_CLAUDE, None));
         let bar: Vec<widgets::Tab> = tabs
             .iter()
@@ -2871,6 +4006,7 @@ impl EditorApp {
         }
         let mut livery_action = livery_panel::LiveryAction::None;
         let mut chat_action = chat_panel::ChatAction::None;
+        let mut logo_action = logos_panel::LogoAction::None;
         let chat_unavailable = match &self.mcp_status {
             Some(Err(e)) => Some(texts::chat_unavailable(e)),
             _ => None,
@@ -2911,6 +4047,10 @@ impl EditorApp {
                 (SideTab::Claude, _, _) => {
                     chat_action = chat_panel::ui(ui, &mut self.chat, chat_unavailable.as_deref());
                 }
+                (SideTab::Logos, _, _) => {
+                    let dir = self.settings.logos_dir();
+                    logo_action = self.logos.ui(ui, &dir, self.doc.is_some());
+                }
                 (SideTab::Pins, Some(_), _) if self.pins.is_some() => {
                     let prof = self.profile.as_ref().map(|lp| &lp.profile);
                     let pins = self.pins.as_mut().unwrap();
@@ -2948,6 +4088,7 @@ impl EditorApp {
             });
         let ctx = ui.ctx().clone();
         self.handle_livery_action(&ctx, livery_action);
+        self.handle_logo_action(logo_action);
         match chat_action {
             chat_panel::ChatAction::None => {}
             chat_panel::ChatAction::Send => self.chat.send(&ctx, lmueditor_mcp::port()),
@@ -3038,7 +4179,9 @@ impl EditorApp {
         let on_button = ctx
             .input(|i| i.pointer.interact_pos())
             .is_some_and(|p| self.help_button.is_some_and(|r| r.contains(p)));
-        if (resp.clicked_elsewhere() && !on_button)
+        // The click on the menu item that opened it is not a click elsewhere.
+        let just_opened = std::mem::take(&mut self.help_just_opened);
+        if (resp.clicked_elsewhere() && !on_button && !just_opened)
             || ctx.input(|i| i.key_pressed(egui::Key::Escape))
         {
             self.help_open = false;
@@ -3046,7 +4189,6 @@ impl EditorApp {
     }
 }
 
-/// Thin vertical rule between toolbar groups.
 /// What Claude asks of the folders (the `folder` tool).
 fn folder_command(
     f: &lmueditor_mcp::FolderArgs,
@@ -3179,6 +4321,7 @@ fn put_in_named_folder(folders: &mut Vec<folders::Folder>, layer: u32, name: &st
     folders::put(folders, layer, Some(id));
 }
 
+/// Thin vertical rule between toolbar groups.
 fn divider(ui: &mut egui::Ui) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(17.0, 22.0), Sense::hover());
     ui.painter().vline(
@@ -3386,6 +4529,7 @@ impl eframe::App for EditorApp {
         self.poll_livery(&ctx);
         self.watch_livery();
         self.handle_dropped_files(&ctx);
+        self.handle_pasted_images(&ctx);
         if self.livery.is_some() || self.livery_loading.is_some() {
             // Keep ticking so a rebuilt livery shows up without touching the mouse.
             ctx.request_repaint_after(std::time::Duration::from_millis(500));
@@ -3465,34 +4609,50 @@ impl eframe::App for EditorApp {
                 .resizable(false)
                 .exact_size(300.0)
                 .show(ui, |ui| {
-                    // The selected layer of the livery, above the rest.
+                    // The selected layer of the livery: its settings, alone.
                     if let Some(doc) = doc
                         && let Some(id) = doc.edit.selected
                         && let Some(i) = doc.project.layers.iter().position(|l| l.id == id)
                     {
-                        let n = doc.project.layers.len();
                         let palette = layer_editor::palette(&doc.project.layers);
                         let mirror_possible = pieces.is_some_and(|pc| {
                             let mut l = doc.project.layers[i].clone();
                             l.mirror.get_or_insert_default();
                             l.mirror_copy(pc, profile).is_some()
                         });
-                        widgets::section(ui, texts::LAYER_SECTION);
-                        editor_action = layer_editor::ui(
-                            ui,
-                            &mut doc.project.layers[i],
-                            &layer_editor::EditorContext {
-                                profile,
-                                fonts,
-                                picking: doc.edit.picking,
-                                can_move: (i + 1 < n, i > 0),
-                                palette: &palette,
-                                mirror_possible,
-                            },
-                        );
-                        ui.add_space(12.0);
-                        widgets::separator(ui);
-                        ui.add_space(10.0);
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(texts::LAYER_SECTION)
+                                    .size(12.0)
+                                    .color(theme::TEXT_FAINT),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if widgets::icon_button(ui, theme::icon::CLOSE, texts::DESELECT)
+                                    .clicked()
+                                {
+                                    editor_action = layer_editor::EditorAction::Deselect;
+                                }
+                            });
+                        });
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let a = layer_editor::ui(
+                                    ui,
+                                    &mut doc.project.layers[i],
+                                    &layer_editor::EditorContext {
+                                        profile,
+                                        fonts,
+                                        picking: doc.edit.picking,
+                                        palette: &palette,
+                                        mirror_possible,
+                                    },
+                                );
+                                if !matches!(a, layer_editor::EditorAction::None) {
+                                    editor_action = a;
+                                }
+                            });
+                        return;
                     }
                     info_action = info_panel::ui(
                         ui,
@@ -3522,6 +4682,16 @@ impl eframe::App for EditorApp {
             info_panel::InfoAction::None => {}
             info_panel::InfoAction::Frame(bbox) => self.viewer.frame(bbox),
             info_panel::InfoAction::RemoveCarbon(piece) => self.remove_carbon(piece),
+            info_panel::InfoAction::TraceEdge(piece) => {
+                self.trace_edge(piece);
+                self.select(&ctx, None);
+            }
+            info_panel::InfoAction::PaintPiece(piece) => {
+                self.selected = Some(piece);
+                self.add_fill();
+                // Its colour is chosen next, the piece's highlight would hide it.
+                self.select(&ctx, None);
+            }
         }
         self.handle_editor_action(editor_action);
         self.sync_edits(&ctx);
@@ -3529,6 +4699,11 @@ impl eframe::App for EditorApp {
         let mut clicked = None;
         let mut pin_events = Vec::new();
         let mut gizmo_events = Vec::new();
+        let mut paint_events = Vec::new();
+        let mut path_events = Vec::new();
+        if self.doc.is_some() {
+            self.paint.keys(&ctx);
+        }
         self.viewer.gizmo = self
             .doc
             .as_ref()
@@ -3560,21 +4735,175 @@ impl eframe::App for EditorApp {
                                 .collect()
                         })
                         .unwrap_or_default();
-                    let info = self.viewer.ui(ui, &marks);
+                    // With a livery open: the drawing tools along the view, their settings
+                    // above it.
+                    let full = ui.max_rect();
+                    let mut view = full;
+                    if let Some(doc) = &self.doc {
+                        let strip = Rect::from_min_size(full.min, Vec2::new(46.0, full.height()));
+                        ui.painter().rect_filled(strip, 0.0, theme::PANEL);
+                        ui.painter().vline(
+                            strip.right(),
+                            strip.y_range(),
+                            egui::Stroke::new(1.0, theme::BORDER),
+                        );
+                        ui.scope_builder(
+                            egui::UiBuilder::new().max_rect(strip.shrink2(Vec2::new(6.0, 8.0))),
+                            |ui| self.paint.toolbar(ui),
+                        );
+                        view.min.x = strip.right() + 1.0;
+                        if self.paint.tool != paint::Tool::Select {
+                            let bar = Rect::from_min_size(view.min, Vec2::new(view.width(), 40.0));
+                            ui.painter().rect_filled(bar, 0.0, theme::PANEL);
+                            ui.painter().hline(
+                                bar.x_range(),
+                                bar.bottom(),
+                                egui::Stroke::new(1.0, theme::BORDER),
+                            );
+                            let palette = layer_editor::palette(&doc.project.layers);
+                            let has_wire = self.viewer.available.contains(&Overlay::Wire);
+                            ui.scope_builder(
+                                egui::UiBuilder::new()
+                                    .max_rect(bar.shrink2(Vec2::new(12.0, 6.0)))
+                                    .layout(Layout::left_to_right(Align::Center)),
+                                |ui| {
+                                    self.paint.options(
+                                        ui,
+                                        &palette,
+                                        has_wire,
+                                        doc.project.annotations.len(),
+                                    );
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        let help = if self.paint.tool == paint::Tool::Pen {
+                                            texts::PEN_HELP
+                                        } else {
+                                            texts::PAINT_HELP
+                                        };
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(help)
+                                                    .size(11.5)
+                                                    .color(theme::TEXT_FAINT),
+                                            )
+                                            .truncate(),
+                                        );
+                                    });
+                                },
+                            );
+                            view.min.y = bar.bottom() + 1.0;
+                        }
+                    }
+                    self.viewer.brush = if self.doc.is_some() {
+                        self.paint.cursor()
+                    } else {
+                        None
+                    };
+                    self.viewer.notes = self
+                        .doc
+                        .as_ref()
+                        .map(|d| {
+                            d.project
+                                .annotations
+                                .iter()
+                                .map(|a| (a.id, a.points.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.viewer.note_live = self.paint.note.clone();
+                    self.viewer.pen_live = self.paint.pen.clone();
+                    self.viewer.lasso_live = self.paint.lasso.as_ref().map(|(p, _)| p.clone());
+                    // The selected path's points, to drag with the selection tool.
+                    let path = self
+                        .doc
+                        .as_ref()
+                        .filter(|d| d.shown && self.paint.tool == paint::Tool::Select)
+                        .and_then(|d| {
+                            let l = d
+                                .project
+                                .layers
+                                .iter()
+                                .find(|l| Some(l.id) == d.edit.selected)?;
+                            match &l.kind {
+                                Kind::Path {
+                                    points,
+                                    place,
+                                    closed,
+                                    fill,
+                                    ..
+                                } => Some((
+                                    path_to_texture(points, place),
+                                    *closed || fill.is_some(),
+                                )),
+                                _ => None,
+                            }
+                        });
+                    (self.viewer.path_points, self.viewer.path_closed) = path.unwrap_or_default();
+                    let info = ui
+                        .scope_builder(egui::UiBuilder::new().max_rect(view), |ui| {
+                            self.viewer.ui(ui, &marks)
+                        })
+                        .inner;
                     self.pixel_zoom = info.pixel_zoom;
                     clicked = info.clicked;
                     self.hovered_pin = info.hovered_pin;
                     pin_events = info.pin_events;
                     gizmo_events = info.gizmo_events;
+                    paint_events = info.paint;
+                    path_events = info.path_events;
                 }
             });
         self.handle_home(home_action);
         let dialog_action = self.home.dialogs(&ctx, &mut self.templates);
         self.handle_home(dialog_action);
+        // A layer moved snaps to its piece, the axis and the other layers (Alt: freely).
+        if !gizmo_events.is_empty()
+            && let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces)
+        {
+            let free = ctx.input(|i| i.modifiers.alt);
+            doc.edit.snaps = match (free, doc.edit.selected) {
+                (false, Some(id)) => {
+                    let (xs, ys) = doc.edit.snap_targets(&doc.project.layers, pieces, id);
+                    // 8 screen points.
+                    let tolerance = 8.0 * ctx.pixels_per_point() / self.pixel_zoom.max(1e-3);
+                    Some(editing::Snaps { xs, ys, tolerance })
+                }
+                _ => None,
+            };
+        }
         if let Some(doc) = &mut self.doc {
             for e in gizmo_events {
                 doc.edit.drag(&mut doc.project.layers, e);
             }
+            self.viewer.guides = doc.edit.guides.iter().map(|g| (g.vertical, g.at)).collect();
+        }
+        self.handle_paint(&ctx, paint_events);
+        if let Some(a) = self.paint.selection_action.take() {
+            self.selection_action(a);
+        }
+        if self.shown_selection != self.paint.selection_gen {
+            self.viewer
+                .set_selection(&ctx, self.paint.selection.as_ref());
+            self.shown_selection = self.paint.selection_gen;
+        }
+        // Escape: nothing selected any more.
+        if self.paint.selection.is_some()
+            && self.paint.pen.is_none()
+            && !ctx.egui_wants_keyboard_input()
+            && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.set_selection(None);
+        }
+        self.handle_path_events(path_events);
+        self.pen_keys(&ctx);
+        if let Some(all) = self.paint.clear_notes.take()
+            && let Some(doc) = &mut self.doc
+        {
+            if all {
+                doc.project.annotations.clear();
+            } else {
+                doc.project.annotations.pop();
+            }
+            doc.dirty = true;
         }
         if let Some((x, y)) = clicked
             && self.click_livery(x, y)
@@ -3595,6 +4924,19 @@ impl eframe::App for EditorApp {
         // Layers deleted or moved: their folders follow.
         if let Some(doc) = &mut self.doc {
             folders::tidy(&mut doc.project.layers, &mut doc.project.folders);
+            // Folders opened or closed: kept with the livery (not a change to undo).
+            let mut closed: Vec<u32> = doc
+                .edit
+                .closed
+                .iter()
+                .copied()
+                .filter(|id| doc.project.folders.iter().any(|f| f.id == *id))
+                .collect();
+            closed.sort_unstable();
+            if closed != doc.project.closed_folders {
+                doc.project.closed_folders = closed;
+                doc.dirty = true;
+            }
         }
         if let Some(now) = self.snapshot()
             && let Some(doc) = &mut self.doc
@@ -3613,6 +4955,7 @@ impl eframe::App for EditorApp {
                 self.viewer.drop_overlay(Overlay::Materials);
             }
         }
+        self.autosave(&ctx, idle);
         if idle {
             self.refresh_doc_materials(false);
         } else if self.materials_job.is_some() {
@@ -3726,6 +5069,7 @@ mod tests {
             library: Some(lib.clone()),
             sent: None,
             claude_model: None,
+            logos: None,
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
@@ -3897,7 +5241,8 @@ mod tests {
         add(&mut h, texts::ADD_FILL);
         shot(&mut h, "edit_fill");
         click(&mut h, texts::DELETE);
-        click(&mut h, texts::EXPORT);
+        click(&mut h, texts::MORE_MENU);
+        click(&mut h, texts::EXPORT_ONLY);
         for _ in 0..600 {
             h.step();
             if h.state().export_job.is_none() {
@@ -4144,6 +5489,7 @@ mod tests {
             library: Some(lib.clone()),
             sent: None,
             claude_model: None,
+            logos: None,
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
@@ -4302,6 +5648,7 @@ mod tests {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -4350,7 +5697,8 @@ mod tests {
 
         // Export: the carbon zone is carbon in the region map, the logo a sticker, the roof
         // fill leaves the map alone.
-        click(&mut h, texts::EXPORT);
+        click(&mut h, texts::MORE_MENU);
+        click(&mut h, texts::EXPORT_ONLY);
         for _ in 0..600 {
             h.step();
             if h.state().export_job.is_none() {
@@ -4391,7 +5739,7 @@ mod tests {
                 let p = &pixels[(dy as usize * *w as usize + dx as usize) * 4..][..4];
                 (p[3] > 0).then(|| [p[0], p[1], p[2]])
             }
-            edit::Raster::Fill { .. } | edit::Raster::Material(_) => None,
+            edit::Raster::Fill { .. } | edit::Raster::Material(_) | edit::Raster::Blend(..) => None,
         })
     }
 
@@ -4432,6 +5780,7 @@ mod tests {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -4535,6 +5884,7 @@ mod tests {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         };
         h.state_mut().add_layer(layer.clone(), false);
         h.run_steps(3);
@@ -4644,6 +5994,7 @@ mod tests {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         };
         let mut layers: Vec<EditLayer> = (1..=5).map(layer).collect();
         let mut all = Vec::new();
@@ -4721,5 +6072,965 @@ mod tests {
         ] {
             assert!(ask(bad, &mut layers, &mut all).is_err());
         }
+    }
+
+    /// A tour of the editor for pictures: `LMUEDITOR_TOUR=<templates folder>` (its first PSD)
+    /// and `LMUEDITOR_UI_SHOTS=<folder>`. Run with `--ignored ui_tour`.
+    #[test]
+    #[ignore]
+    fn ui_tour() {
+        let Some(templates) = std::env::var_os("LMUEDITOR_TOUR").map(PathBuf::from) else {
+            return;
+        };
+        let psd = std::fs::read_dir(&templates)
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.extension().is_some_and(|e| e == "psd"))
+            .expect("a PSD");
+        let root = std::env::temp_dir().join(format!("lmueditor-tour-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let lib = root.join("lib");
+        let livery = library::create(&lib, "Raccoon Racing", &psd).unwrap().dir;
+        // Off Windows, its fonts are not there: one of the machine's, in the livery.
+        if let Some(f) = std::env::var_os("LMUEDITOR_TOUR_FONT") {
+            std::fs::copy(&f, livery.join("sources/font.ttf")).unwrap();
+        }
+        let settings = Settings {
+            game: GameFolders {
+                templates: Some(templates.clone()),
+                liveries: Some(root.join("Liveries")),
+            },
+            library: Some(lib.clone()),
+            sent: None,
+            claude_model: None,
+            logos: None,
+        };
+        let size = std::env::var("LMUEDITOR_TOUR_SIZE")
+            .ok()
+            .and_then(|s| {
+                let (w, h) = s.split_once('x')?;
+                Some(egui::vec2(w.parse().ok()?, h.parse().ok()?))
+            })
+            .unwrap_or(egui::vec2(1440.0, 900.0));
+        let mut h = Harness::builder()
+            .with_size(size)
+            .allow_missing_glyphs()
+            .with_accessibility_check(false)
+            .with_context_setup(theme::apply)
+            .wgpu()
+            .build_eframe(|_| {
+                let mut app = EditorApp {
+                    settings,
+                    settings_path: Some(root.join("settings.json")),
+                    fonts: edit::common_fonts(),
+                    ..Default::default()
+                };
+                app.templates.reload(Some(&templates));
+                app.home.reload(&lib);
+                app
+            });
+        h.run_steps(2);
+        shot(&mut h, "tour_0_home");
+        click(&mut h, "Raccoon Racing");
+        wait_until_open(&mut h);
+        shot(&mut h, "tour_1_open");
+        // A few layers, as a livery in progress has.
+        let piece = {
+            let app = h.state();
+            let p = app.pieces.as_ref().expect("pieces");
+            p.piece_at(1000, 900).expect("a piece at the door")
+        };
+        h.state_mut().selected = Some(piece);
+        h.run_steps(2);
+        shot(&mut h, "tour_2_piece");
+        h.state_mut().selected = None;
+        let cmd = |h: &mut Harness<'static, EditorApp>, tool: &str, args: serde_json::Value| {
+            h.state_mut().run_command(tool, args).unwrap();
+            h.run_steps(2);
+        };
+        cmd(
+            &mut h,
+            "fill_piece",
+            serde_json::json!({"piece": 0, "color": "#1d3f8f"}),
+        );
+        cmd(
+            &mut h,
+            "fill_piece",
+            serde_json::json!({"piece": piece, "color": "#d01c28"}),
+        );
+        cmd(
+            &mut h,
+            "add_layer",
+            serde_json::json!({"type": "band", "color": "#f2f2f0"}),
+        );
+        cmd(
+            &mut h,
+            "add_layer",
+            serde_json::json!({"type": "text", "text": "87", "size": 260, "piece": piece, "color": "#ffffff", "folder": "Numéro", "font": "sources/font.ttf"}),
+        );
+        cmd(
+            &mut h,
+            "add_layer",
+            serde_json::json!({"type": "text", "text": "RACCOON", "size": 120, "piece": piece, "color": "#ffd21f", "folder": "Sponsors", "mirror": true, "font": "sources/font.ttf"}),
+        );
+        cmd(
+            &mut h,
+            "add_layer",
+            serde_json::json!({"type": "zone", "piece": piece, "color": "#000000", "material": "paint", "material_only": true, "name": "Gomme à carbone"}),
+        );
+        h.state_mut().tab = SideTab::Livery;
+        h.run_steps(3);
+        shot(&mut h, "tour_3_layer_selected");
+        let first = h.state().doc.as_ref().unwrap().project.layers[1].id;
+        h.state_mut().doc.as_mut().unwrap().edit.selected = Some(first);
+        h.run_steps(3);
+        shot(&mut h, "tour_4_fill_selected");
+        // A logo limited to a piece with a long name: its inspector.
+        let logo = h
+            .state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .project
+            .layers
+            .iter()
+            .find(|l| l.name == "RACCOON")
+            .map(|l| l.id);
+        h.state_mut().doc.as_mut().unwrap().edit.selected = logo;
+        h.run_steps(3);
+        shot(&mut h, "tour_4b_text_selected");
+        h.state_mut().doc.as_mut().unwrap().edit.selected = None;
+        click(&mut h, texts::MORE_MENU);
+        click(&mut h, texts::HELP);
+        h.run_steps(2);
+        assert!(h.state().help_open, "the help stays open");
+        shot(&mut h, "tour_4c_help");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        h.state_mut().tab = SideTab::Layers;
+        h.run_steps(3);
+        shot(&mut h, "tour_5_template_layers");
+        click(&mut h, texts::VIEW_MENU);
+        shot(&mut h, "tour_5b_view_menu");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        h.state_mut().tab = SideTab::Pins;
+        h.run_steps(3);
+        shot(&mut h, "tour_6_pins");
+        h.state_mut().tab = SideTab::Claude;
+        h.run_steps(3);
+        shot(&mut h, "tour_7_claude");
+        h.state_mut().tab = SideTab::Livery;
+        h.state_mut().viewer.shown.materials = true;
+        h.run_steps(4);
+        shot(&mut h, "tour_8_materials");
+        h.state_mut().viewer.shown.materials = false;
+        // A tricolour liseré along a rounded corner of the piece, one path layer.
+        let edge = {
+            let app = h.state();
+            let p = app.pieces.as_ref().unwrap();
+            let bb = p.piece(piece).unwrap().bbox;
+            let from = [bb[0] as f32, bb[1] as f32 + 400.0];
+            let to = [bb[0] as f32 + 500.0, bb[1] as f32];
+            p.edge_line(piece, Some((from, to)), false, 9.0, 16.0)
+                .unwrap()
+                .0
+        };
+        cmd(
+            &mut h,
+            "add_layer",
+            serde_json::json!({"type": "path", "points": edge, "width": 18, "piece": piece,
+                "colors": ["#0055a4", "#ffffff", "#ef4135"], "name": "Liseré FR"}),
+        );
+        let bb = h
+            .state()
+            .pieces
+            .as_ref()
+            .unwrap()
+            .piece(piece)
+            .unwrap()
+            .bbox;
+        h.state_mut()
+            .viewer
+            .frame([bb[0], bb[1], bb[0] + 520, bb[1] + 420]);
+        h.run_steps(4);
+        shot(&mut h, "tour_10_path");
+        let px = |h: &Harness<'static, EditorApp>, x, y| {
+            h.state()
+                .composite
+                .as_ref()
+                .unwrap()
+                .read()
+                .unwrap()
+                .image
+                .pixel(x, y)
+        };
+        // A grey then red liseré round the window of the rear piece: exact to the texel.
+        let rear = h
+            .state()
+            .pieces
+            .as_ref()
+            .unwrap()
+            .piece_at(3000, 600)
+            .unwrap();
+        cmd(
+            &mut h,
+            "add_layer",
+            serde_json::json!({"type": "border", "piece": rear, "edges": "holes",
+                "bands": [{"width": 6, "color": "#a0a0a0"}, {"width": 8, "color": "#d01010"}],
+                "name": "Liseré vitre"}),
+        );
+        // The window spans x 3100..3600: 6 texels of grey left of it, then 8 of red.
+        for (x, want) in [
+            (3099, Some([160, 160, 160])),
+            (3094, Some([160, 160, 160])),
+            (3093, Some([208, 16, 16])),
+            (3086, Some([208, 16, 16])),
+        ] {
+            assert_eq!(px(&h, x, 620).map(|p| [p[0], p[1], p[2]]), want, "x {x}");
+        }
+        assert_ne!(
+            px(&h, 3085, 620).map(|p| [p[0], p[1], p[2]]),
+            Some([208, 16, 16])
+        );
+        // Pixels one by one and a one-texel line, on a drawing layer placed 1:1.
+        let drawn = h
+            .state_mut()
+            .run_command(
+                "draw",
+                serde_json::json!({"name": "Détails", "piece": rear, "ops": [
+                    {"shape": "pixels", "points": [[3200, 330], [3202, 330]], "color": "#00ff00"},
+                    {"shape": "line", "points": [[3150, 350], [3250, 360]], "color": "#ffff00", "antialias": false},
+                    {"shape": "rect", "points": [[3300, 330], [3304, 334]], "color": "#0000ff"}
+                ]}),
+            )
+            .unwrap();
+        h.run_steps(2);
+        assert_eq!(drawn["box"], serde_json::json!([3150, 330, 3304, 361]));
+        assert_eq!(px(&h, 3200, 330), Some([0, 255, 0, 255]));
+        assert_ne!(px(&h, 3201, 330), Some([0, 255, 0, 255]));
+        assert_eq!(px(&h, 3303, 333), Some([0, 0, 255, 255]));
+        assert_ne!(px(&h, 3304, 333), Some([0, 0, 255, 255]));
+        // Drawn on again: erased, and grown.
+        h.state_mut()
+            .run_command(
+                "draw",
+                serde_json::json!({"layer": drawn["id"], "ops": [
+                    {"shape": "pixels", "points": [[3200, 330]], "erase": true},
+                    {"shape": "pixels", "points": [[3140, 345]], "color": "#ff00ff"}
+                ]}),
+            )
+            .unwrap();
+        h.run_steps(2);
+        assert_ne!(px(&h, 3200, 330), Some([0, 255, 0, 255]));
+        assert_eq!(px(&h, 3202, 330), Some([0, 255, 0, 255]));
+        assert_eq!(px(&h, 3140, 345), Some([255, 0, 255, 255]));
+        let border = h
+            .state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .project
+            .layers
+            .iter()
+            .find(|l| l.name == "Liseré vitre")
+            .map(|l| l.id);
+        h.state_mut().doc.as_mut().unwrap().edit.selected = border;
+        h.state_mut().viewer.frame([3040, 300, 3660, 880]);
+        h.run_steps(4);
+        shot(&mut h, "tour_11_border");
+
+        // The drawing tools. The bucket in a triangle of the mesh (lines every 220 px and
+        // diagonals): inside the lines, then with them.
+        h.state_mut().doc.as_mut().unwrap().edit.selected = None;
+        h.state_mut().viewer.shown.wire = true;
+        h.state_mut().paint.tool = paint::Tool::Bucket;
+        h.state_mut().paint.color = [255, 210, 31];
+        let ctx = h.ctx.clone();
+        let at = |x: f32, y: f32| viewer::PaintEvent::Down(Vec2::new(x, y));
+        let up = |x: f32, y: f32| viewer::PaintEvent::Up(Vec2::new(x, y));
+        let layers_before = h.state().doc.as_ref().unwrap().project.layers.len();
+        let on_slope = px(&h, 3200, 1200);
+        h.state_mut()
+            .handle_paint(&ctx, vec![at(3250.5, 1250.5), up(3250.5, 1250.5)]);
+        h.run_steps(2);
+        let doc = h.state().doc.as_ref().unwrap();
+        assert_eq!(doc.project.layers.len(), layers_before + 1);
+        let drawing = doc.project.layers.last().unwrap().clone();
+        assert_eq!(drawing.name, texts::DRAWING_NAME);
+        assert_eq!(doc.edit.selected, Some(drawing.id));
+        let yellow = Some([255, 210, 31, 255]);
+        assert_eq!(px(&h, 3250, 1250), yellow);
+        assert_eq!(px(&h, 3299, 1250), yellow);
+        // The line at x = 3300 and the other side of the diagonal are left.
+        assert_ne!(px(&h, 3300, 1250), yellow);
+        assert_ne!(px(&h, 3150, 1150), yellow);
+        // The slanted side is smoothed: its line texels take part of the colour.
+        let mixed = px(&h, 3200, 1200);
+        assert!(mixed != yellow && mixed != on_slope, "{mixed:?}");
+        // Claude's bucket, smooth by default.
+        let filled = h
+            .state_mut()
+            .run_command(
+                "draw",
+                serde_json::json!({"name": "Face", "ops": [
+                    {"shape": "bucket", "points": [[3150, 1150]], "color": "#00ffff"}
+                ]}),
+            )
+            .unwrap();
+        h.run_steps(2);
+        assert_eq!(px(&h, 3150, 1150), Some([0, 255, 255, 255]));
+        h.state_mut()
+            .run_command("remove_layer", serde_json::json!({"id": filled["id"]}))
+            .unwrap();
+        h.state_mut().doc.as_mut().unwrap().edit.selected =
+            Some(h.state().doc.as_ref().unwrap().project.layers.last().unwrap().id);
+        h.run_steps(2);
+        h.state_mut().paint.bucket = paint::BucketMode::WithLines;
+        h.state_mut()
+            .handle_paint(&ctx, vec![at(3250.5, 1250.5), up(3250.5, 1250.5)]);
+        h.run_steps(2);
+        assert_eq!(px(&h, 3300, 1250), yellow);
+        // Same layer: it was selected.
+        assert_eq!(
+            h.state().doc.as_ref().unwrap().project.layers.len(),
+            layers_before + 1
+        );
+        // A brush stroke, then the eraser across it.
+        h.state_mut().paint.tool = paint::Tool::Brush;
+        h.state_mut().paint.brush = 10.0;
+        h.state_mut().paint.color = [0, 200, 90];
+        h.state_mut().handle_paint(
+            &ctx,
+            vec![
+                at(3400.0, 1400.0),
+                viewer::PaintEvent::Drag(Vec2::new(3500.0, 1400.0)),
+                up(3600.0, 1400.0),
+            ],
+        );
+        h.run_steps(2);
+        assert_eq!(px(&h, 3500, 1400), Some([0, 200, 90, 255]));
+        h.state_mut().paint.tool = paint::Tool::Eraser;
+        h.state_mut()
+            .handle_paint(&ctx, vec![at(3500.5, 1400.5), up(3500.5, 1400.5)]);
+        h.run_steps(2);
+        assert_ne!(px(&h, 3500, 1400), Some([0, 200, 90, 255]));
+        assert_eq!(px(&h, 3420, 1400), Some([0, 200, 90, 255]));
+        // The pencil with the mouse, as the user does: one texel, then Shift + click, a line.
+        h.state_mut().paint.tool = paint::Tool::Pencil;
+        h.state_mut().paint.pencil = 1.0;
+        h.state_mut().paint.color = [255, 0, 255];
+        h.state_mut().viewer.frame([3380, 1430, 3460, 1480]);
+        h.run_steps(3);
+        let click_at = |h: &mut Harness<'static, EditorApp>, x: u32, y: u32, shift: bool| {
+            let pos = h.state().viewer.screen_pos(x, y);
+            let modifiers = if shift {
+                egui::Modifiers::SHIFT
+            } else {
+                egui::Modifiers::NONE
+            };
+            h.event(egui::Event::ModifiersChanged(modifiers));
+            h.event(egui::Event::PointerMoved(pos));
+            h.step();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                });
+                h.step();
+            }
+            h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            h.run_steps(2);
+        };
+        click_at(&mut h, 3400, 1450, false);
+        let magenta = Some([255, 0, 255, 255]);
+        assert_eq!(px(&h, 3400, 1450), magenta);
+        assert_ne!(px(&h, 3401, 1450), magenta);
+        assert_ne!(px(&h, 3400, 1451), magenta);
+        click_at(&mut h, 3410, 1455, true);
+        for x in 3400..=3410 {
+            let n = (1445..1460).filter(|&y| px(&h, x, y) == magenta).count();
+            assert_eq!(n, 1, "column {x}");
+        }
+        // One undo: the line goes, the texel stays.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+        h.run_steps(3);
+        assert_eq!(px(&h, 3400, 1450), magenta);
+        assert_ne!(px(&h, 3405, 1452), magenta);
+        // A straight line with the brush's ruler: from where it is pressed to where it is
+        // released, whatever the way in between.
+        h.state_mut().paint.tool = paint::Tool::Brush;
+        h.state_mut().paint.ruler = true;
+        h.state_mut().paint.brush = 4.0;
+        h.state_mut().paint.color = [255, 128, 0];
+        h.state_mut().viewer.frame([3060, 1080, 3540, 1480]);
+        h.run_steps(3);
+        let drag = |h: &mut Harness<'static, EditorApp>, path: &[(u32, u32)]| {
+            let pos: Vec<egui::Pos2> = path
+                .iter()
+                .map(|&(x, y)| h.state().viewer.screen_pos(x, y))
+                .collect();
+            h.event(egui::Event::PointerMoved(pos[0]));
+            h.step();
+            h.event(egui::Event::PointerButton {
+                pos: pos[0],
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+            for p in &pos[1..] {
+                h.event(egui::Event::PointerMoved(*p));
+                h.step();
+            }
+            let end = *pos.last().unwrap();
+            h.event(egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(3);
+        };
+        drag(&mut h, &[(3100, 1460), (3200, 1400), (3300, 1460)]);
+        let orange = Some([255, 128, 0, 255]);
+        assert_eq!(px(&h, 3200, 1460), orange);
+        assert_ne!(px(&h, 3200, 1400), orange);
+        h.state_mut().paint.ruler = false;
+        // Annotations for Claude: a straight line, then one by hand.
+        h.state_mut().paint.tool = paint::Tool::Annotate;
+        drag(&mut h, &[(3100, 1120), (3180, 1200), (3400, 1150)]);
+        drag(
+            &mut h,
+            &[(3350, 1300), (3380, 1340), (3420, 1330), (3460, 1360)],
+        );
+        let notes = h.state().doc.as_ref().unwrap().project.annotations.clone();
+        assert_eq!(notes.len(), 2);
+        let near = |a: [f32; 2], x: f32, y: f32| (a[0] - x).abs() < 1.5 && (a[1] - y).abs() < 1.5;
+        assert_eq!(notes[0].points.len(), 2, "straight: {:?}", notes[0].points);
+        assert!(
+            near(notes[0].points[0], 3100.5, 1120.5) && near(notes[0].points[1], 3400.5, 1150.5)
+        );
+        h.state_mut().paint.note_freehand = true;
+        drag(
+            &mut h,
+            &[(3350, 1300), (3380, 1340), (3420, 1330), (3460, 1360)],
+        );
+        let notes = h.state().doc.as_ref().unwrap().project.annotations.clone();
+        assert_eq!(notes.len(), 3);
+        assert!(notes[2].points.len() >= 3, "by hand: {:?}", notes[2].points);
+        // Nothing drawn in the livery; Claude reads them, and can remove one.
+        assert_ne!(px(&h, 3250, 1135), Some([255, 40, 200, 255]));
+        h.state_mut().sync_shared();
+        let shared = h.state().shared.clone();
+        let seen = shared
+            .read()
+            .unwrap()
+            .project
+            .as_ref()
+            .and_then(|p| p.document.as_ref())
+            .map(|d| d.annotations.len());
+        assert_eq!(seen, Some(3));
+        shot(&mut h, "tour_13_annotations");
+        h.state_mut()
+            .run_command("remove_annotations", serde_json::json!({"ids": [2]}))
+            .unwrap();
+        assert_eq!(
+            h.state()
+                .doc
+                .as_ref()
+                .unwrap()
+                .project
+                .annotations
+                .iter()
+                .map(|a| a.id)
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        // Kept with the livery.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        h.run_steps(2);
+        assert_eq!(library::load(&livery).unwrap().project.annotations.len(), 2);
+        // Batch 1: a band in a gradient, a stripe cut to it, a vector logo.
+        h.state_mut().paint.tool = paint::Tool::Select;
+        let band = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": rear, "x": 2190, "y": 1050,
+                    "width": 360, "height": 80, "color": "#ff0000", "name": "Bande dégradée",
+                    "gradient": {"type": "linear", "angle": 0, "stops": [
+                        {"at": 0, "color": "#ff0000"}, {"at": 1, "color": "#0000ff"}]}}),
+            )
+            .unwrap();
+        let stripe = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": rear, "x": 2190, "y": 1050,
+                    "width": 40, "height": 400, "color": "#ffffff", "rotation": 30,
+                    "name": "Rayure", "clip_below": true, "above": band["id"]}),
+            )
+            .unwrap();
+        assert_eq!(stripe["layer"]["style"]["clip_below"], true);
+        h.run_steps(3);
+        let left = px(&h, 2020, 1050).unwrap();
+        let right = px(&h, 2360, 1050).unwrap();
+        assert!(left[0] > 200 && left[2] < 60, "{left:?}");
+        assert!(right[2] > 200 && right[0] < 60, "{right:?}");
+        assert_eq!(px(&h, 2190, 1050), Some([255, 255, 255, 255]));
+        // Off the band, the stripe is cut.
+        assert_ne!(px(&h, 2190, 1150), Some([255, 255, 255, 255]));
+        let svg = root.join("logo.svg");
+        std::fs::write(
+            &svg,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+                <rect width="20" height="20" fill="#ffd21f"/>
+                <circle cx="30" cy="10" r="9" fill="#00b050"/></svg>"##,
+        )
+        .unwrap();
+        let logo = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "image", "file": svg, "piece": rear,
+                    "x": 2190, "y": 1300, "width": 300}),
+            )
+            .unwrap();
+        assert_eq!(logo["layer"]["file"], "sources/logo.svg");
+        h.run_steps(3);
+        // 300 x 150 from (2040, 1225): the square's edge at x 2190, sharp.
+        assert_eq!(px(&h, 2189, 1300), Some([255, 210, 31, 255]));
+        assert_ne!(px(&h, 2191, 1225 + 10), Some([255, 210, 31, 255]));
+        // Batch 2: a halftone fade, chevrons cut to it, a shadow in multiply, snapping.
+        let rb = h.state().pieces.as_ref().unwrap().piece(rear).unwrap().bbox;
+        let halftone = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": rear, "x": 2700, "y": 1250,
+                    "width": 400, "height": 160, "color": "#ffffff", "name": "Trame",
+                    "pattern": {"type": "dots", "size": 16, "ratio": 0.9, "fade": true,
+                        "colors": [{"color": "#ffd21f"}, {"color": "#000000", "alpha": 0}]}}),
+            )
+            .unwrap();
+        assert_eq!(halftone["layer"]["style"]["pattern"]["kind"], "dots");
+        let shadow = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": rear, "x": 2700, "y": 1400,
+                    "width": 200, "height": 60, "color": "#808080", "name": "Ombre",
+                    "blend": "multiply"}),
+            )
+            .unwrap();
+        assert_eq!(shadow["layer"]["style"]["blend"], "multiply");
+        h.run_steps(3);
+        // Multiply: the base blue (#1d3f8f) darkened by half.
+        assert_eq!(px(&h, 2700, 1400), Some([14, 31, 71, 255]));
+        // Dots on the left of the band, fewer and fewer to the right.
+        let yellow_in = |h: &Harness<'static, EditorApp>, x0: u32| {
+            (x0..x0 + 60)
+                .flat_map(|x| (1200..1300).map(move |y| (x, y)))
+                .filter(|&(x, y)| {
+                    px(h, x, y).is_some_and(|p| p[0] > 200 && p[1] > 150 && p[2] < 100)
+                })
+                .count()
+        };
+        let (left, right) = (yellow_in(&h, 2510), yellow_in(&h, 2830));
+        assert!(left > 3 * right.max(1), "{left} {right}");
+        // Moved with the mouse near the middle of its piece: it lands on it.
+        let cx = ((rb[0] + rb[2]) / 2) as f32;
+        let snap = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": rear, "x": cx + 40.0, "y": 700,
+                    "width": 120, "height": 40, "color": "#00ff88", "name": "Aimant"}),
+            )
+            .unwrap();
+        let sid = snap["id"].as_u64().unwrap() as u32;
+        h.state_mut().doc.as_mut().unwrap().edit.selected = Some(sid);
+        h.state_mut()
+            .viewer
+            .frame([cx as u32 - 300, 500, cx as u32 + 300, 900]);
+        h.run_steps(4);
+        let from = h.state().viewer.screen_pos(cx as u32 + 40, 700);
+        let to = h.state().viewer.screen_pos(cx as u32 + 3, 700);
+        h.event(egui::Event::PointerMoved(from));
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos: from,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        for k in 1..=6 {
+            h.event(egui::Event::PointerMoved(
+                from + (to - from) * (k as f32 / 6.0),
+            ));
+            h.step();
+        }
+        assert!(
+            !h.state().viewer.guides.is_empty(),
+            "a guide shows while it snaps"
+        );
+        shot(&mut h, "tour_16_snap");
+        h.event(egui::Event::PointerButton {
+            pos: to,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(3);
+        let placed = h
+            .state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .project
+            .layers
+            .iter()
+            .find(|l| l.id == sid)
+            .and_then(|l| l.placement().copied())
+            .unwrap();
+        assert_eq!(placed.x, cx, "snapped to the middle of the piece");
+        h.state_mut().doc.as_mut().unwrap().edit.selected =
+            halftone["id"].as_u64().map(|v| v as u32);
+        h.state_mut().viewer.frame([2480, 1150, 2920, 1460]);
+        h.run_steps(4);
+        shot(&mut h, "tour_17_patterns");
+
+        // Batch 3: a filled shape with the pen, its points edited with the mouse.
+        h.state_mut().doc.as_mut().unwrap().edit.selected = None;
+        h.state_mut().paint.tool = paint::Tool::Pen;
+        h.state_mut().paint.pen_fill = true;
+        h.state_mut().paint.pen_fill_color = [255, 80, 0];
+        h.state_mut().paint.pen_width = 0.0;
+        h.state_mut().paint.pen_smooth = false;
+        h.state_mut().viewer.frame([1960, 480, 2420, 900]);
+        h.run_steps(4);
+        let click_at = |h: &mut Harness<'static, EditorApp>, x: u32, y: u32, button| {
+            let pos = h.state().viewer.screen_pos(x, y);
+            h.event(egui::Event::PointerMoved(pos));
+            h.step();
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.step();
+            }
+            // Not taken for a double-click with the next one.
+            std::thread::sleep(std::time::Duration::from_millis(350));
+            h.run_steps(2);
+        };
+        let left = egui::PointerButton::Primary;
+        for (x, y) in [(2000, 520), (2350, 520), (2350, 820), (2000, 820)] {
+            click_at(&mut h, x, y, left);
+        }
+        assert_eq!(h.state().paint.pen.as_ref().map(Vec::len), Some(4));
+        click_at(&mut h, 2001, 521, left);
+        assert!(h.state().paint.pen.is_none(), "closed on its first point");
+        let doc = h.state().doc.as_ref().unwrap();
+        let shape = doc
+            .project
+            .layers
+            .iter()
+            .find(|l| l.name == texts::SHAPE_NAME)
+            .unwrap()
+            .clone();
+        assert_eq!(doc.edit.selected, Some(shape.id));
+        assert_eq!(px(&h, 2200, 670), Some([255, 80, 0, 255]));
+        // Its points with the selection tool: one dragged...
+        h.state_mut().paint.tool = paint::Tool::Select;
+        h.run_steps(3);
+        assert_eq!(h.state().viewer.path_points.len(), 4);
+        let from = h.state().viewer.screen_pos(2350, 820);
+        let to = h.state().viewer.screen_pos(2380, 860);
+        h.event(egui::Event::PointerMoved(from));
+        h.step();
+        h.event(egui::Event::PointerButton {
+            pos: from,
+            button: left,
+            pressed: true,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.step();
+        for k in 1..=5 {
+            h.event(egui::Event::PointerMoved(
+                from + (to - from) * (k as f32 / 5.0),
+            ));
+            h.step();
+        }
+        h.event(egui::Event::PointerButton {
+            pos: to,
+            button: left,
+            pressed: false,
+            modifiers: egui::Modifiers::NONE,
+        });
+        h.run_steps(3);
+        let pts = |h: &Harness<'static, EditorApp>| h.state().viewer.path_points.clone();
+        let moved = pts(&h)[2];
+        assert!(
+            (moved.x - 2380.0).abs() < 2.0 && (moved.y - 860.0).abs() < 2.0,
+            "{moved:?}"
+        );
+        assert_eq!(px(&h, 2370, 845), Some([255, 80, 0, 255]));
+        // ...one added by a double-click on the top line, one removed by a right-click.
+        let top = h.state().viewer.screen_pos(2175, 520);
+        // Alt + click (a double-click does the same, but the harness's frames are a quarter
+        // of a second apart: too slow for one).
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+        h.event(egui::Event::PointerMoved(top));
+        h.step();
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: top,
+                button: left,
+                pressed,
+                modifiers: egui::Modifiers::ALT,
+            });
+            h.step();
+        }
+        h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+        h.run_steps(3);
+        assert_eq!(pts(&h).len(), 5, "a point added on the line");
+        click_at(&mut h, 2175, 520, egui::PointerButton::Secondary);
+        assert_eq!(pts(&h).len(), 4, "the point removed");
+        shot(&mut h, "tour_18_pen");
+
+        // Selections: a lasso filled, a mesh face with the magic wand that keeps a brush
+        // stroke in it, a selection copied into a layer of its own.
+        h.state_mut().doc.as_mut().unwrap().edit.selected = None;
+        h.state_mut().paint.tool = paint::Tool::Lasso;
+        h.state_mut().paint.color = [0, 255, 255];
+        h.state_mut().paint.opacity = 1.0;
+        let d = |x: f32, y: f32| viewer::PaintEvent::Drag(Vec2::new(x, y));
+        h.state_mut().handle_paint(
+            &ctx,
+            vec![
+                at(3100.0, 1600.0),
+                d(3300.0, 1600.0),
+                d(3300.0, 1700.0),
+                up(3100.0, 1700.0),
+            ],
+        );
+        assert!(h.state().paint.selection.is_some());
+        h.state_mut().selection_action(paint::SelectionAction::Fill);
+        h.run_steps(3);
+        let cyan = Some([0, 255, 255, 255]);
+        assert_eq!(px(&h, 3200, 1650), cyan);
+        assert_ne!(px(&h, 3320, 1650), cyan);
+        // Shift: a second area added; then a magic-wand face replaces it.
+        h.state_mut().paint.tool = paint::Tool::Wand;
+        h.state_mut().paint.bucket = paint::BucketMode::Inside;
+        h.state_mut()
+            .handle_paint(&ctx, vec![at(3600.5, 1050.5), up(3600.5, 1050.5)]);
+        let face = h.state().paint.selection.clone().unwrap();
+        assert!(lmueditor_core::fill::at(&face, 3600, 1050) > 0);
+        // A brush stroke across the face's edge: painted inside only.
+        h.state_mut().doc.as_mut().unwrap().edit.selected = None;
+        h.state_mut().paint.tool = paint::Tool::Brush;
+        h.state_mut().paint.ruler = false;
+        h.state_mut().paint.brush = 8.0;
+        h.state_mut().paint.color = [255, 0, 128];
+        let edge_y = (1100..1400)
+            .find(|&y| lmueditor_core::fill::at(&face, 3600, y) == 0)
+            .unwrap() as f32;
+        h.state_mut().handle_paint(
+            &ctx,
+            vec![
+                at(3600.0, edge_y - 30.0),
+                d(3600.0, edge_y),
+                up(3600.0, edge_y + 30.0),
+            ],
+        );
+        h.run_steps(3);
+        let pink = Some([255, 0, 128, 255]);
+        assert_eq!(px(&h, 3600, edge_y as u32 - 20), pink);
+        assert_ne!(px(&h, 3600, edge_y as u32 + 20), pink);
+        // Copied into a layer of its own.
+        let before = h.state().doc.as_ref().unwrap().project.layers.len();
+        h.state_mut().selection_action(paint::SelectionAction::Copy);
+        h.run_steps(2);
+        let doc = h.state().doc.as_ref().unwrap();
+        assert_eq!(doc.project.layers.len(), before + 1);
+        assert!(
+            doc.project
+                .layers
+                .iter()
+                .any(|l| l.name == texts::SEL_COPY_NAME)
+        );
+        h.state_mut().paint.tool = paint::Tool::Wand;
+        h.state_mut().viewer.frame([3060, 900, 3900, 1500]);
+        h.run_steps(4);
+        shot(&mut h, "tour_19_selection");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert!(h.state().paint.selection.is_none());
+        h.state_mut().paint.tool = paint::Tool::Select;
+        // The history: each change named; a click on one goes back to it.
+        h.run_steps(2);
+        let done: Vec<String> = h
+            .state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .edit
+            .history()
+            .0
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            done[0],
+            texts::history_added(texts::SEL_COPY_NAME),
+            "{done:?}"
+        );
+        click(&mut h, texts::HISTORY_HINT);
+        h.run_steps(2);
+        shot(&mut h, "tour_20_history");
+        // Several steps may bear the same name: the first in the list is the latest.
+        h.get_all_by_label(&done[1]).next().unwrap().click();
+        h.run_steps(3);
+        assert!(
+            !h.state()
+                .doc
+                .as_ref()
+                .unwrap()
+                .project
+                .layers
+                .iter()
+                .any(|l| l.name == texts::SEL_COPY_NAME),
+            "back before the copy"
+        );
+        assert!(h.state().doc.as_ref().unwrap().edit.can_redo());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+
+        // The logo library: added from a file, shown in its tab, put on the livery from it
+        // and by Claude by its name.
+        h.state_mut().settings.logos = Some(root.join("Logos"));
+        h.state_mut()
+            .add_logos(std::slice::from_ref(&svg), "Sponsors");
+        std::fs::write(
+            root.join("drapeau.svg"),
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20">
+                <rect width="10" height="20" fill="#0055a4"/><rect x="10" width="10" height="20" fill="#ffffff"/>
+                <rect x="20" width="10" height="20" fill="#ef4135"/></svg>"##,
+        )
+        .unwrap();
+        h.state_mut()
+            .add_logos(&[root.join("drapeau.svg")], "Drapeaux");
+        h.state_mut().tab = SideTab::Logos;
+        h.run_steps(3);
+        // Thumbnails are made in the background.
+        for _ in 0..50 {
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        shot(&mut h, "tour_15_logos");
+        let before = h.state().doc.as_ref().unwrap().project.layers.len();
+        let flag = root.join("Logos/Drapeaux/drapeau.svg");
+        assert!(flag.is_file());
+        h.state_mut()
+            .handle_logo_action(logos_panel::LogoAction::Place(flag.clone()));
+        h.run_steps(2);
+        let doc = h.state().doc.as_ref().unwrap();
+        assert_eq!(doc.project.layers.len(), before + 1);
+        assert!(doc.project.layers.iter().any(|l| l.name == "drapeau"));
+        let by_claude = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "image", "logo": "drapeau", "piece": rear,
+                    "x": 2600, "y": 1300, "width": 120}),
+            )
+            .unwrap();
+        assert_eq!(by_claude["layer"]["name"], "drapeau");
+        assert!(
+            h.state_mut()
+                .run_command(
+                    "add_layer",
+                    serde_json::json!({"type": "image", "logo": "Shell"}),
+                )
+                .is_err()
+        );
+        h.state_mut().tab = SideTab::Livery;
+        h.state_mut().doc.as_mut().unwrap().edit.selected = band["id"].as_u64().map(|v| v as u32);
+        h.state_mut().viewer.frame([1980, 960, 2400, 1400]);
+        h.run_steps(4);
+        shot(&mut h, "tour_14_style");
+        h.state_mut().doc.as_mut().unwrap().edit.selected = None;
+        h.state_mut().paint.tool = paint::Tool::Bucket;
+        h.state_mut().paint.bucket = paint::BucketMode::Inside;
+        h.state_mut().viewer.frame([3060, 1080, 3540, 1480]);
+        h.run_steps(4);
+        shot(&mut h, "tour_12_paint");
+        h.state_mut().paint.tool = paint::Tool::Select;
+        h.state_mut().viewer.shown.wire = false;
+        // Closed: only the drawing in use is left of those kept for undo.
+        let drawings = livery.join("sources/dessins");
+        assert!(std::fs::read_dir(&drawings).unwrap().count() > 2);
+        h.state_mut().go_home();
+        h.run_steps(2);
+        let left: Vec<_> = std::fs::read_dir(&drawings).unwrap().flatten().collect();
+        // As many as the layers use.
+        let used: std::collections::HashSet<String> = library::load(&livery)
+            .unwrap()
+            .project
+            .layers
+            .iter()
+            .filter_map(|l| match &l.kind {
+                Kind::Image { file, .. } if file.starts_with("sources/dessins/") => {
+                    Some(file.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(left.len(), used.len(), "{left:?}");
+        click(&mut h, "Raccoon Racing");
+        wait_until_open(&mut h);
+        // A folder closed stays closed once the livery is reopened.
+        let sponsors = h
+            .state()
+            .doc
+            .as_ref()
+            .unwrap()
+            .project
+            .folders
+            .iter()
+            .find(|f| f.name == "Sponsors")
+            .unwrap()
+            .id;
+        h.state_mut()
+            .doc
+            .as_mut()
+            .unwrap()
+            .edit
+            .closed
+            .insert(sponsors);
+        h.run_steps(2);
+        h.state_mut().go_home();
+        h.run_steps(2);
+        click(&mut h, "Raccoon Racing");
+        wait_until_open(&mut h);
+        assert!(
+            h.state()
+                .doc
+                .as_ref()
+                .unwrap()
+                .edit
+                .closed
+                .contains(&sponsors)
+        );
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -12,16 +12,22 @@ use crate::{info_panel, livery_panel, texts, theme, widgets};
 
 pub enum EditorAction {
     None,
+    /// Close the inspector: no layer selected.
+    Deselect,
     Delete,
     Duplicate,
-    Up,
-    Down,
     /// Make the copy on the other side a layer of its own.
     DetachMirror,
     /// Grow (or shrink) the layer to the largest size that fits its piece.
     Fit,
     /// Choose a piece on the texture.
     Pick(Pick),
+    /// Copy the image layer's file into the logo library.
+    SaveToLogos,
+    /// Centre the layer on its piece: across (`true`), down (`false`).
+    Center(bool),
+    /// Put the layer's centre on the car's axis.
+    OnAxis,
 }
 
 /// What the editor needs besides the layer.
@@ -29,8 +35,6 @@ pub struct EditorContext<'a> {
     pub profile: Option<&'a Profile>,
     pub fonts: &'a [(&'a str, &'a str)],
     pub picking: Option<Pick>,
-    /// The layer can go up, down.
-    pub can_move: (bool, bool),
     /// Colours already used in the livery, to reuse them in one click.
     pub palette: &'a [[u8; 3]],
     /// The layer has somewhere to be copied on the other side of the car.
@@ -130,7 +134,14 @@ fn target(
 ) -> (bool, bool) {
     let (mut pick, mut all) = (false, false);
     field(ui, label, |ui| {
-        ui.add(egui::Label::new(piece_label(profile, piece)).truncate());
+        // The name, cut where the buttons begin (it never runs under them).
+        let buttons = if piece.is_some() { 64.0 } else { 34.0 };
+        let w = (ui.available_width() - buttons).max(20.0);
+        ui.allocate_ui(Vec2::new(w, 26.0), |ui| {
+            ui.set_max_width(w);
+            ui.add(egui::Label::new(piece_label(profile, piece)).truncate())
+                .on_hover_text(piece_label(profile, piece).text());
+        });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if piece.is_some()
                 && widgets::icon_button(ui, theme::icon::CLOSE, texts::ALL_PIECES).clicked()
@@ -162,7 +173,11 @@ fn outline_field(ui: &mut egui::Ui, outline: &mut Option<Outline>, palette: &[[u
     field(ui, texts::FIELD_OUTLINE, |ui| {
         optional(
             ui,
-            "",
+            if outline.is_some() {
+                ""
+            } else {
+                texts::ADD_OUTLINE
+            },
             outline,
             Outline {
                 width: 6.0,
@@ -180,7 +195,11 @@ fn shadow_field(ui: &mut egui::Ui, shadow: &mut Option<Shadow>) {
     field(ui, texts::FIELD_SHADOW, |ui| {
         optional(
             ui,
-            "",
+            if shadow.is_some() {
+                ""
+            } else {
+                texts::ADD_SHADOW
+            },
             shadow,
             Shadow {
                 dx: 6.0,
@@ -209,17 +228,47 @@ fn placement(
         number(ui, &mut p.x, 1.0, "", (-4096.0, 8192.0));
         number(ui, &mut p.y, 1.0, "", (-4096.0, 8192.0));
     });
+    field(ui, texts::FIELD_ALIGN, |ui| {
+        for (label, hint, a) in [
+            ("↔", texts::CENTER_ACROSS, EditorAction::Center(true)),
+            ("↕", texts::CENTER_DOWN, EditorAction::Center(false)),
+            (texts::ON_AXIS, texts::ON_AXIS_HINT, EditorAction::OnAxis),
+        ] {
+            if ui
+                .add(
+                    egui::Button::new(RichText::new(label).size(12.0))
+                        .min_size(Vec2::new(28.0, 22.0)),
+                )
+                .on_hover_text(hint)
+                .clicked()
+            {
+                *action = a;
+            }
+        }
+    });
     field(ui, texts::FIELD_ROTATION, |ui| {
         number(ui, &mut p.rotation, 0.5, "°", (-360.0, 360.0));
         p.rotation = normalize_angle(p.rotation);
         // A quarter turn either way (logos on the roof read from the front at -90°).
-        for (label, a) in [("-90°", -90.0), ("+90°", 90.0)] {
+        // A turning arrow and "90°": not read as a second value next to the angle.
+        for (icon, a, hint) in [
+            (theme::icon::UNDO, -90.0, texts::QUARTER_LEFT),
+            (theme::icon::REDO, 90.0, texts::QUARTER_RIGHT),
+        ] {
+            let mut job = egui::text::LayoutJob::default();
+            job.append(
+                &icon.to_string(),
+                0.0,
+                egui::TextFormat::simple(theme::icons(11.0), theme::TEXT_WEAK),
+            );
+            job.append(
+                "90°",
+                4.0,
+                egui::TextFormat::simple(theme::body(11.5), theme::TEXT),
+            );
             if ui
-                .add(
-                    egui::Button::new(RichText::new(label).size(11.5))
-                        .min_size(Vec2::new(0.0, 22.0)),
-                )
-                .on_hover_text(texts::QUARTER_TURN)
+                .add(egui::Button::new(job).min_size(Vec2::new(0.0, 22.0)))
+                .on_hover_text(hint)
                 .clicked()
             {
                 p.rotation = normalize_angle(p.rotation + a);
@@ -303,6 +352,318 @@ fn mirror_field(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext, ac
             *action = EditorAction::DetachMirror;
         }
     });
+}
+
+/// The main colour of a layer (a gradient starts from it).
+fn main_color(kind: &Kind) -> [u8; 3] {
+    match kind {
+        Kind::Fill { color, .. } | Kind::Zone { color, .. } | Kind::Text { color, .. } => *color,
+        Kind::Path { colors, .. } => colors.first().copied().unwrap_or([255, 255, 255]),
+        Kind::Border { bands, .. } => bands.first().map_or([255, 255, 255], |b| b.color),
+        Kind::Image { recolor, .. } => recolor.unwrap_or([255, 255, 255]),
+    }
+}
+
+/// A gradient instead of the layer's colours, and its clipping to the layer below.
+fn style_fields(ui: &mut egui::Ui, layer: &mut EditLayer, palette: &[[u8; 3]]) {
+    use lmueditor_core::edit::{Gradient, GradientKind, Stop};
+    if !layer.material_only {
+        let base = main_color(&layer.kind);
+        let mut on = layer.style.gradient.is_some();
+        field(ui, texts::FIELD_GRADIENT, |ui| {
+            if ui
+                .checkbox(&mut on, texts::GRADIENT_ON)
+                .on_hover_text(texts::GRADIENT_HINT)
+                .changed()
+            {
+                layer.style.gradient = on.then(|| Gradient {
+                    kind: GradientKind::Linear,
+                    angle: 0.0,
+                    stops: vec![
+                        Stop {
+                            at: 0.0,
+                            color: base,
+                            alpha: 1.0,
+                        },
+                        Stop {
+                            at: 1.0,
+                            color: base,
+                            alpha: 0.0,
+                        },
+                    ],
+                });
+            }
+        });
+        if let Some(g) = &mut layer.style.gradient {
+            field(ui, "", |ui| {
+                ui.selectable_value(&mut g.kind, GradientKind::Linear, texts::GRADIENT_LINEAR);
+                ui.selectable_value(&mut g.kind, GradientKind::Radial, texts::GRADIENT_RADIAL);
+                if g.kind == GradientKind::Linear {
+                    ui.add(
+                        egui::DragValue::new(&mut g.angle)
+                            .speed(1.0)
+                            .range(-180.0..=180.0)
+                            .suffix("°"),
+                    )
+                    .on_hover_text(texts::GRADIENT_ANGLE_HINT);
+                }
+            });
+            let many = g.stops.len() > 2;
+            let mut remove = None;
+            for (k, st) in g.stops.iter_mut().enumerate() {
+                field(
+                    ui,
+                    if k == 0 {
+                        texts::FIELD_GRADIENT_STOPS
+                    } else {
+                        ""
+                    },
+                    |ui| {
+                        let mut at = (st.at * 100.0).round();
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut at)
+                                    .range(0.0..=100.0)
+                                    .suffix(" %"),
+                            )
+                            .on_hover_text(texts::GRADIENT_AT_HINT)
+                            .changed()
+                        {
+                            st.at = at / 100.0;
+                        }
+                        let mut a = (st.alpha * 100.0).round();
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut a)
+                                    .range(0.0..=100.0)
+                                    .prefix("α ")
+                                    .suffix(" %"),
+                            )
+                            .on_hover_text(texts::GRADIENT_ALPHA_HINT)
+                            .changed()
+                        {
+                            st.alpha = a / 100.0;
+                        }
+                        let w = ui.available_width() - if many { 30.0 } else { 0.0 };
+                        ui.allocate_ui(Vec2::new(w.max(30.0), 26.0), |ui| {
+                            ui.horizontal(|ui| color(ui, &mut st.color, palette));
+                        });
+                        if many
+                            && widgets::icon_button(ui, theme::icon::CLOSE, texts::REMOVE_COLOR)
+                                .clicked()
+                        {
+                            remove = Some(k);
+                        }
+                    },
+                );
+            }
+            if let Some(k) = remove {
+                g.stops.remove(k);
+            }
+            g.stops.sort_by(|a, b| a.at.total_cmp(&b.at));
+            field(ui, "", |ui| {
+                if ui
+                    .button(RichText::new(texts::ADD_COLOR).size(12.0))
+                    .clicked()
+                {
+                    let last = g.stops.last().copied().unwrap_or(Stop {
+                        at: 1.0,
+                        color: base,
+                        alpha: 1.0,
+                    });
+                    // Halfway between the last two, the same colour: to change.
+                    let before = g.stops.iter().rev().nth(1).map_or(0.0, |s| s.at);
+                    g.stops.push(Stop {
+                        at: (before + last.at) / 2.0,
+                        ..last
+                    });
+                    g.stops.sort_by(|a, b| a.at.total_cmp(&b.at));
+                }
+            });
+        }
+    }
+    if !layer.material_only {
+        pattern_fields(ui, layer, palette);
+        field(ui, texts::FIELD_LAYER_BLEND, |ui| {
+            use lmueditor_core::edit::BlendMode;
+            egui::ComboBox::from_id_salt(("blend", layer.id))
+                .selected_text(RichText::new(texts::layer_blend_name(layer.style.blend)).size(12.5))
+                .width(ui.available_width() - 4.0)
+                .show_ui(ui, |ui| {
+                    for m in BlendMode::ALL {
+                        ui.selectable_value(&mut layer.style.blend, m, texts::layer_blend_name(m))
+                            .on_hover_text(texts::layer_blend_hint(m));
+                    }
+                });
+        });
+    }
+    field(ui, "", |ui| {
+        ui.checkbox(&mut layer.style.clip_below, texts::CLIP_BELOW)
+            .on_hover_text(texts::CLIP_BELOW_HINT);
+    });
+}
+
+/// A pattern instead of the layer's colours: stripes, checks, chevrons, dots, camouflage.
+fn pattern_fields(ui: &mut egui::Ui, layer: &mut EditLayer, palette: &[[u8; 3]]) {
+    use lmueditor_core::pattern::{Ink, Pattern, PatternKind};
+    let base = main_color(&layer.kind);
+    let mut on = layer.style.pattern.is_some();
+    field(ui, texts::FIELD_PATTERN, |ui| {
+        if ui
+            .checkbox(&mut on, texts::PATTERN_ON)
+            .on_hover_text(texts::PATTERN_HINT)
+            .changed()
+        {
+            layer.style.pattern = on.then(|| Pattern {
+                kind: PatternKind::Stripes,
+                size: 40.0,
+                angle: 45.0,
+                ratio: 0.5,
+                inks: vec![
+                    Ink {
+                        color: base,
+                        alpha: 1.0,
+                    },
+                    Ink {
+                        color: [0, 0, 0],
+                        alpha: 0.0,
+                    },
+                ],
+                fade: false,
+                seed: 0,
+            });
+        }
+    });
+    let id = layer.id;
+    let Some(p) = &mut layer.style.pattern else {
+        return;
+    };
+    field(ui, "", |ui| {
+        egui::ComboBox::from_id_salt(("pattern", id))
+            .selected_text(RichText::new(texts::pattern_name(p.kind)).size(12.5))
+            .width(ui.available_width() - 4.0)
+            .show_ui(ui, |ui| {
+                for k in [
+                    PatternKind::Stripes,
+                    PatternKind::Checker,
+                    PatternKind::Chevrons,
+                    PatternKind::Dots,
+                    PatternKind::Camo,
+                ] {
+                    if ui
+                        .selectable_value(&mut p.kind, k, texts::pattern_name(k))
+                        .clicked()
+                        && k == PatternKind::Camo
+                        && p.inks.len() < 3
+                    {
+                        // Camouflage: three shades to begin with.
+                        p.inks = vec![
+                            Ink {
+                                color: [52, 64, 40],
+                                alpha: 1.0,
+                            },
+                            Ink {
+                                color: [96, 110, 66],
+                                alpha: 1.0,
+                            },
+                            Ink {
+                                color: [150, 140, 100],
+                                alpha: 1.0,
+                            },
+                        ];
+                    }
+                }
+            });
+    });
+    field(ui, texts::FIELD_PATTERN_SIZE, |ui| {
+        number(ui, &mut p.size, 0.5, " px", (2.0, 2048.0));
+        ui.add(
+            egui::DragValue::new(&mut p.angle)
+                .speed(1.0)
+                .range(-180.0..=180.0)
+                .suffix("°"),
+        )
+        .on_hover_text(texts::PATTERN_ANGLE_HINT);
+    });
+    if p.kind != PatternKind::Camo {
+        field(ui, texts::FIELD_PATTERN_RATIO, |ui| {
+            let mut pct = (p.ratio * 100.0).round();
+            if ui
+                .add(
+                    egui::Slider::new(&mut pct, 0.0..=100.0)
+                        .suffix(" %")
+                        .fixed_decimals(0),
+                )
+                .on_hover_text(texts::PATTERN_RATIO_HINT)
+                .changed()
+            {
+                p.ratio = pct / 100.0;
+            }
+        });
+        if matches!(p.kind, PatternKind::Stripes | PatternKind::Dots) {
+            field(ui, "", |ui| {
+                ui.checkbox(&mut p.fade, texts::PATTERN_FADE)
+                    .on_hover_text(texts::PATTERN_FADE_HINT);
+            });
+        }
+    }
+    let camo = p.kind == PatternKind::Camo;
+    let many = camo && p.inks.len() > 2;
+    let mut remove = None;
+    for (k, ink) in p.inks.iter_mut().enumerate() {
+        let label = if k == 0 {
+            texts::FIELD_PATTERN_INKS
+        } else {
+            ""
+        };
+        field(ui, label, |ui| {
+            let mut a = (ink.alpha * 100.0).round();
+            if ui
+                .add(
+                    egui::DragValue::new(&mut a)
+                        .range(0.0..=100.0)
+                        .prefix("α ")
+                        .suffix(" %"),
+                )
+                .on_hover_text(texts::PATTERN_ALPHA_HINT)
+                .changed()
+            {
+                ink.alpha = a / 100.0;
+            }
+            let w = ui.available_width() - if many { 30.0 } else { 0.0 };
+            ui.allocate_ui(Vec2::new(w.max(30.0), 26.0), |ui| {
+                ui.horizontal(|ui| color(ui, &mut ink.color, palette));
+            });
+            if many && widgets::icon_button(ui, theme::icon::CLOSE, texts::REMOVE_COLOR).clicked() {
+                remove = Some(k);
+            }
+        });
+    }
+    if let Some(k) = remove {
+        p.inks.remove(k);
+    }
+    if camo {
+        field(ui, "", |ui| {
+            if ui
+                .button(RichText::new(texts::ADD_COLOR).size(12.0))
+                .clicked()
+                && p.inks.len() < 8
+            {
+                let last = p.inks.last().copied().unwrap_or(Ink {
+                    color: base,
+                    alpha: 1.0,
+                });
+                p.inks.push(last);
+            }
+            if ui
+                .button(RichText::new(texts::PATTERN_RESEED).size(12.0))
+                .on_hover_text(texts::PATTERN_RESEED_HINT)
+                .clicked()
+            {
+                p.seed = p.seed.wrapping_add(1);
+            }
+        });
+    }
 }
 
 /// Material written into the region map.
@@ -415,6 +776,164 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
                 });
             }
         }
+        Kind::Border {
+            piece,
+            bands,
+            edges,
+            area,
+        } => {
+            let (pick, _) = target(
+                ui,
+                texts::FIELD_PIECE,
+                Some(*piece),
+                cx.profile,
+                cx.picking == Some(Pick::Fill(id)),
+            );
+            if pick {
+                action = EditorAction::Pick(Pick::Fill(id));
+            }
+            field(ui, texts::FIELD_EDGES, |ui| {
+                use lmueditor_core::border::Edges;
+                let choices = [
+                    (Edges::All, texts::EDGES_ALL, texts::EDGES_ALL_HINT),
+                    (Edges::Outer, texts::EDGES_OUTER, texts::EDGES_OUTER_HINT),
+                    (Edges::Holes, texts::EDGES_HOLES, texts::EDGES_HOLES_HINT),
+                ];
+                let shown = choices
+                    .iter()
+                    .find(|c| c.0 == *edges)
+                    .map_or(texts::EDGES_ALL, |c| c.1);
+                egui::ComboBox::from_id_salt(("edges", id))
+                    .selected_text(RichText::new(shown).size(12.5))
+                    .width(ui.available_width() - 4.0)
+                    .show_ui(ui, |ui| {
+                        for (v, label, hint) in choices {
+                            ui.selectable_value(edges, v, label).on_hover_text(hint);
+                        }
+                    });
+            });
+            // Its bands, from the edge inwards.
+            let mut remove = None;
+            let many = bands.len() > 1;
+            for (k, b) in bands.iter_mut().enumerate() {
+                let label = if k == 0 { texts::FIELD_BANDS } else { "" };
+                field(ui, label, |ui| {
+                    let w = ui.available_width() - if many { 34.0 } else { 0.0 };
+                    ui.allocate_ui(Vec2::new(w.max(40.0), 26.0), |ui| {
+                        ui.horizontal(|ui| {
+                            number(ui, &mut b.width, 0.5, " px", (0.25, 512.0));
+                            if !material_only {
+                                color(ui, &mut b.color, palette);
+                            }
+                        });
+                    });
+                    if many
+                        && widgets::icon_button(ui, theme::icon::CLOSE, texts::REMOVE_BAND)
+                            .clicked()
+                    {
+                        remove = Some(k);
+                    }
+                });
+            }
+            if let Some(k) = remove {
+                bands.remove(k);
+            }
+            field(ui, "", |ui| {
+                if ui
+                    .button(RichText::new(texts::ADD_BORDER_BAND).size(12.0))
+                    .on_hover_text(texts::ADD_BORDER_BAND_HINT)
+                    .clicked()
+                    && bands.len() < 16
+                {
+                    let last = bands
+                        .last()
+                        .copied()
+                        .unwrap_or(lmueditor_core::border::Band {
+                            width: 8.0,
+                            color: [245, 245, 245],
+                        });
+                    bands.push(last);
+                }
+            });
+            if area.is_some() {
+                field(ui, texts::FIELD_PART, |ui| {
+                    ui.label(RichText::new(texts::CUSTOM_PART).size(12.5));
+                    if widgets::icon_button(ui, theme::icon::CLOSE, texts::WHOLE_PIECE).clicked() {
+                        *area = None;
+                    }
+                });
+            }
+        }
+        Kind::Path {
+            points,
+            width,
+            colors,
+            smooth,
+            closed,
+            place,
+            fill,
+        } => {
+            if !material_only {
+                field(ui, texts::FIELD_PATH_FILL, |ui| {
+                    optional(ui, "", fill, [245, 245, 245]);
+                    if let Some(c) = fill {
+                        color(ui, c, palette);
+                    }
+                });
+            }
+            if !material_only {
+                // Its colours, in equal parts along it.
+                let mut remove = None;
+                let many = colors.len() > 1;
+                for (k, c) in colors.iter_mut().enumerate() {
+                    let label = if k == 0 { texts::FIELD_COLORS } else { "" };
+                    field(ui, label, |ui| {
+                        // Room kept for the remove button: the swatches never push it out.
+                        let w = ui.available_width() - if many { 34.0 } else { 0.0 };
+                        ui.allocate_ui(Vec2::new(w.max(40.0), 26.0), |ui| {
+                            ui.horizontal(|ui| color(ui, c, palette));
+                        });
+                        if many
+                            && widgets::icon_button(ui, theme::icon::CLOSE, texts::REMOVE_COLOR)
+                                .clicked()
+                        {
+                            remove = Some(k);
+                        }
+                    });
+                }
+                if let Some(k) = remove {
+                    colors.remove(k);
+                }
+                field(ui, "", |ui| {
+                    if ui
+                        .button(RichText::new(texts::ADD_COLOR).size(12.0))
+                        .on_hover_text(texts::ADD_COLOR_HINT)
+                        .clicked()
+                    {
+                        let last = colors.last().copied().unwrap_or([255, 255, 255]);
+                        colors.push(last);
+                    }
+                });
+            }
+            field(ui, texts::FIELD_THICKNESS, |ui| {
+                number(ui, width, 0.5, " px", (0.0, 2048.0));
+            });
+            field(ui, "", |ui| {
+                ui.checkbox(smooth, RichText::new(texts::PATH_SMOOTH).size(12.5));
+            });
+            field(ui, "", |ui| {
+                ui.checkbox(closed, RichText::new(texts::PATH_CLOSED).size(12.5));
+            });
+            field(ui, texts::FIELD_POINTS, |ui| {
+                ui.label(
+                    RichText::new(texts::points(points.len()))
+                        .size(12.5)
+                        .color(theme::TEXT_WEAK),
+                )
+                .on_hover_text(texts::POINTS_HINT);
+            });
+            placement(ui, place, id, cx, &mut action);
+        }
         Kind::Zone {
             color: c,
             width,
@@ -469,8 +988,17 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| file.clone());
-                ui.add(egui::Label::new(RichText::new(name).size(12.5)).truncate())
-                    .on_hover_text(file.as_str());
+                let w = ui.available_width() - 30.0;
+                ui.add_sized(
+                    Vec2::new(w.max(20.0), 20.0),
+                    egui::Label::new(RichText::new(name).size(12.5)).truncate(),
+                )
+                .on_hover_text(file.as_str());
+                if widgets::icon_button(ui, theme::icon::NEW_FOLDER, texts::SAVE_TO_LOGOS_HINT)
+                    .clicked()
+                {
+                    action = EditorAction::SaveToLogos;
+                }
             });
             field(ui, texts::FIELD_WIDTH, |ui| {
                 number(ui, width, 1.0, " px", (4.0, 8192.0));
@@ -484,7 +1012,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
                 .on_hover_text(texts::REMOVE_BACKGROUND_HINT);
             });
             field(ui, texts::FIELD_RECOLOR, |ui| {
-                optional(ui, "", recolor, [255, 255, 255]);
+                optional(ui, texts::RECOLOR_ON, recolor, [255, 255, 255]);
                 if let Some(c) = recolor {
                     color(ui, c, palette);
                 }
@@ -536,15 +1064,6 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
             placement(ui, place, id, cx, &mut action);
         }
     }
-    mirror_field(ui, layer, cx, &mut action);
-    material_field(ui, layer);
-    // A fill or a zone can set its material without drawing (a carbon eraser).
-    if matches!(layer.kind, Kind::Fill { .. } | Kind::Zone { .. }) {
-        field(ui, "", |ui| {
-            ui.checkbox(&mut layer.material_only, texts::MATERIAL_ONLY)
-                .on_hover_text(texts::MATERIAL_ONLY_HINT);
-        });
-    }
     field(ui, texts::FIELD_OPACITY, |ui| {
         let mut pct = (layer.opacity * 100.0).round();
         ui.add(
@@ -554,21 +1073,37 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
         );
         layer.opacity = pct / 100.0;
     });
+    style_fields(ui, layer, palette);
 
+    // Less used: the copy on the other side, the material. Open when one of them is set.
     ui.add_space(6.0);
+    let set = layer.mirror.is_some() || layer.material.is_some() || layer.material_only;
+    egui::CollapsingHeader::new(
+        RichText::new(texts::ADVANCED)
+            .size(12.5)
+            .color(theme::TEXT_WEAK),
+    )
+    .id_salt(("advanced", id))
+    .default_open(set)
+    .show(ui, |ui| {
+        mirror_field(ui, layer, cx, &mut action);
+        material_field(ui, layer);
+        // A fill or a zone can set its material without drawing (a carbon eraser).
+        if matches!(layer.kind, Kind::Fill { .. } | Kind::Zone { .. }) {
+            field(ui, "", |ui| {
+                ui.checkbox(&mut layer.material_only, texts::MATERIAL_ONLY)
+                    .on_hover_text(texts::MATERIAL_ONLY_HINT);
+            });
+        }
+    });
+
+    ui.add_space(10.0);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        ui.add_enabled_ui(cx.can_move.0, |ui| {
-            if widgets::icon_button(ui, theme::icon::UP, texts::LAYER_UP).clicked() {
-                action = EditorAction::Up;
-            }
-        });
-        ui.add_enabled_ui(cx.can_move.1, |ui| {
-            if widgets::icon_button(ui, theme::icon::CHEVRON_DOWN, texts::LAYER_DOWN).clicked() {
-                action = EditorAction::Down;
-            }
-        });
-        if widgets::icon_button(ui, theme::icon::COPY, texts::DUPLICATE_LAYER).clicked() {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        if widgets::button(ui, Some(theme::icon::COPY), texts::DUPLICATE, false)
+            .on_hover_text(texts::DUPLICATE_LAYER)
+            .clicked()
+        {
             action = EditorAction::Duplicate;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -596,6 +1131,8 @@ pub fn palette(layers: &[EditLayer]) -> Vec<[u8; 3]> {
                     add(e.color);
                 }
             }
+            Kind::Path { colors, .. } => colors.iter().for_each(|c| add(*c)),
+            Kind::Border { bands, .. } => bands.iter().for_each(|b| add(b.color)),
             Kind::Text { color, outline, .. } => {
                 add(*color);
                 if let Some(o) = outline {

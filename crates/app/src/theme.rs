@@ -30,6 +30,8 @@ pub const DANGER: Color32 = Color32::from_rgb(0xf0, 0x63, 0x5a);
 pub const OK: Color32 = Color32::from_rgb(0x3e, 0xcf, 0x8e);
 /// Pins on the texture.
 pub const PIN: Color32 = Color32::from_rgb(0xff, 0xb0, 0x20);
+/// The user's strokes for Claude.
+pub const NOTE: Color32 = Color32::from_rgb(0xff, 0x28, 0xc8);
 
 /// Selected piece, as RGB for its highlight texture.
 pub const SELECTION_RGB: [u8; 3] = [0x5b, 0x9b, 0xff];
@@ -75,13 +77,9 @@ pub mod icon {
     pub const PLUS: char = '\u{E710}';
     pub const MINUS: char = '\u{E738}';
     pub const FIT: char = '\u{E9A6}';
-    pub const HELP: char = '\u{E897}';
     pub const WARNING: char = '\u{E7BA}';
     pub const OPEN_FILE: char = '\u{E8E5}';
     pub const CAR: char = '\u{E804}';
-    pub const WIRE: char = '\u{F0E2}';
-    pub const MATERIALS: char = '\u{E790}';
-    pub const OUTLINES: char = '\u{E799}';
     pub const TARGET: char = '\u{E81D}';
     pub const BRUSH: char = '\u{E771}';
     pub const HOME: char = '\u{E80F}';
@@ -94,13 +92,18 @@ pub mod icon {
     pub const FONT: char = '\u{E8D2}';
     pub const UP: char = '\u{E70E}';
     pub const UNDO: char = '\u{E7A7}';
+    /// Segoe "History".
+    pub const HISTORY: char = '\u{E81C}';
     pub const REDO: char = '\u{E7A6}';
-    pub const EXPORT: char = '\u{EDE1}';
     pub const GAME: char = '\u{E7FC}';
     pub const CHAT: char = '\u{E8BD}';
     pub const ATTACH: char = '\u{E723}';
     pub const ERASER: char = '\u{E75C}';
+    /// Segoe Fluent "Pen".
+    pub const PATH: char = '\u{EDC6}';
     pub const ZONE: char = '\u{E739}';
+    /// Segoe "SelectAll": a dashed frame.
+    pub const BORDER: char = '\u{E8B3}';
     pub const ELLIPSE: char = '\u{EA3A}';
     pub const BAND: char = '\u{F16E}';
     pub const GROW: char = '\u{E740}';

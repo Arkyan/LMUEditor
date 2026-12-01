@@ -79,8 +79,14 @@ pub struct LiveryProject {
     /// Folders the layers are put in.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub folders: Vec<crate::folders::Folder>,
+    /// Folders shown closed in the layer list (how the list was left).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub closed_folders: Vec<u32>,
     #[serde(default)]
     pub pins: Vec<Pin>,
+    /// Strokes drawn for Claude over the texture (never exported).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub annotations: Vec<crate::annotations::Annotation>,
     /// RFC 3339 with the local offset.
     pub created: String,
     pub modified: String,
@@ -315,7 +321,9 @@ pub fn create(root: &Path, name: &str, template: &Path) -> Result<Entry, Library
         hidden_layers: Vec::new(),
         layers: Vec::new(),
         folders: Vec::new(),
+        closed_folders: Vec::new(),
         pins: Vec::new(),
+        annotations: Vec::new(),
         created: now.clone(),
         modified: now,
     };

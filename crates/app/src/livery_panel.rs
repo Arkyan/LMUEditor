@@ -28,6 +28,8 @@ pub enum LiveryAction {
     AddZone(ZoneKind),
     /// An invisible zone that turns the template's carbon under it into paint.
     AddEraser,
+    /// A border along the edges of the selected piece.
+    AddBorder,
     AddImage,
     AddText,
     /// Layer dragged to this place (index in the bottom-to-top list), into this folder (or out
@@ -55,6 +57,8 @@ pub fn kind_icon(kind: &Kind) -> char {
     match kind {
         Kind::Fill { .. } => theme::icon::FILL,
         Kind::Zone { .. } => theme::icon::ZONE,
+        Kind::Path { .. } => theme::icon::PATH,
+        Kind::Border { .. } => theme::icon::BORDER,
         Kind::Image { .. } => theme::icon::IMAGE,
         Kind::Text { .. } => theme::icon::FONT,
     }
@@ -118,75 +122,27 @@ pub fn ui(
         ui.add_space(8.0);
     }
 
-    widgets::section(ui, texts::BASE_IMAGE);
-    match base {
-        Some(name) => {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(widgets::icon(theme::icon::IMAGE, 14.0, theme::TEXT_WEAK));
-                ui.add(
-                    egui::Label::new(RichText::new(name).size(12.5))
-                        .truncate()
-                        .selectable(false),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if widgets::icon_button(ui, theme::icon::CLOSE, texts::REMOVE_BASE).clicked() {
-                        action = LiveryAction::RemoveBase;
-                    }
-                    if widgets::icon_button(ui, theme::icon::OPEN_FILE, texts::REPLACE_BASE)
-                        .clicked()
-                    {
-                        action = LiveryAction::ImportBase;
-                    }
-                });
-            });
-            ui.add_space(4.0);
-            ui.add_enabled_ui(!splitting, |ui| {
-                let label = if splitting {
-                    texts::SPLITTING
-                } else {
-                    texts::SPLIT_BASE
-                };
-                if widgets::button(ui, Some(theme::icon::ZONE), label, false)
-                    .on_hover_text(texts::SPLIT_BASE_HINT)
-                    .clicked()
-                {
-                    action = LiveryAction::SplitBase;
-                }
-            });
-        }
-        None => {
-            ui.label(
-                RichText::new(texts::NO_BASE)
-                    .size(12.0)
-                    .color(theme::TEXT_FAINT),
-            );
-            ui.add_space(4.0);
-            if widgets::button(ui, Some(theme::icon::OPEN_FILE), texts::IMPORT_BASE, false)
-                .on_hover_text(texts::IMPORT_LIVERY_HINT)
-                .clicked()
-            {
-                action = LiveryAction::ImportBase;
-            }
-        }
-    }
-
-    ui.add_space(14.0);
-    widgets::separator(ui);
-    ui.add_space(10.0);
-    widgets::section(ui, texts::LIVERY_LAYERS);
+    // The layers: a title, and how to add one (or a folder).
     let add = ui
         .horizontal(|ui| {
-            let add = widgets::button(ui, Some(theme::icon::PLUS), texts::ADD_LAYER, true);
-            if widgets::icon_button(ui, theme::icon::NEW_FOLDER, texts::NEW_FOLDER_HINT).clicked() {
-                action = LiveryAction::NewFolder(selected);
-            }
-            add
+            ui.label(RichText::new(texts::LIVERY_LAYERS).font(theme::semibold(13.5)));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let add = widgets::button(ui, Some(theme::icon::PLUS), texts::ADD, true)
+                    .on_hover_text(texts::ADD_LAYER);
+                if widgets::icon_button(ui, theme::icon::NEW_FOLDER, texts::NEW_FOLDER_HINT)
+                    .clicked()
+                {
+                    action = LiveryAction::NewFolder(selected);
+                }
+                add
+            })
+            .inner
         })
         .inner;
     egui::Popup::menu(&add).show(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
-        let items: [(char, &str, &str, LiveryAction); 7] = [
+        let items: [(char, &str, &str, LiveryAction); 8] = [
             (
                 theme::icon::FILL,
                 texts::ADD_FILL,
@@ -210,6 +166,12 @@ pub fn ui(
                 texts::ADD_BAND,
                 texts::ADD_BAND_HINT,
                 LiveryAction::AddZone(ZoneKind::Band),
+            ),
+            (
+                theme::icon::BORDER,
+                texts::ADD_BORDER,
+                texts::ADD_BORDER_HINT,
+                LiveryAction::AddBorder,
             ),
             (
                 theme::icon::ERASER,
@@ -236,16 +198,33 @@ pub fn ui(
                 ui.close();
             }
         }
+        // The image the layers go on (an existing livery).
+        ui.separator();
+        let (label, hint) = match base {
+            None => (texts::IMPORT_BASE, texts::IMPORT_LIVERY_HINT),
+            Some(_) => (texts::REPLACE_BASE, texts::IMPORT_LIVERY_HINT),
+        };
+        if menu_item(ui, theme::icon::OPEN_FILE, label, hint) {
+            action = LiveryAction::ImportBase;
+            ui.close();
+        }
     });
     ui.add_space(8.0);
 
-    if layers.is_empty() && folders.is_empty() {
-        ui.add_space(16.0);
+    if layers.is_empty() && folders.is_empty() && base.is_none() {
+        ui.add_space(24.0);
         ui.vertical_centered(|ui| {
-            ui.label(
-                RichText::new(texts::NO_LAYER)
-                    .size(12.5)
-                    .color(theme::TEXT_FAINT),
+            ui.label(widgets::icon(theme::icon::LAYERS, 26.0, theme::TEXT_FAINT));
+            ui.add_space(6.0);
+            ui.label(RichText::new(texts::NO_LAYER_TITLE).font(theme::semibold(13.5)));
+            ui.add_space(2.0);
+            ui.add(
+                egui::Label::new(
+                    RichText::new(texts::NO_LAYER)
+                        .size(12.5)
+                        .color(theme::TEXT_FAINT),
+                )
+                .wrap(),
             );
         });
         return action;
@@ -287,6 +266,61 @@ pub fn ui(
                     action = a;
                 }
             }
+            if let Some(name) = base
+                && let Some(a) = base_row(ui, name, splitting)
+            {
+                action = a;
+            }
+        });
+    action
+}
+
+/// The base image, at the bottom of the list (the layers are drawn on it): its name, and how
+/// to cut it into layers, replace it, take it off.
+fn base_row(ui: &mut egui::Ui, name: &str, splitting: bool) -> Option<LiveryAction> {
+    let mut action = None;
+    ui.add_space(4.0);
+    egui::Frame::new()
+        .fill(theme::SURFACE)
+        .corner_radius(theme::RADIUS)
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(widgets::icon(theme::icon::IMAGE, 14.0, theme::TEXT_WEAK));
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    ui.label(RichText::new(texts::BASE_IMAGE).size(12.5));
+                    ui.add(
+                        egui::Label::new(RichText::new(name).size(11.5).color(theme::TEXT_FAINT))
+                            .truncate(),
+                    );
+                });
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    if widgets::icon_button(ui, theme::icon::CLOSE, texts::REMOVE_BASE).clicked() {
+                        action = Some(LiveryAction::RemoveBase);
+                    }
+                    if widgets::icon_button(ui, theme::icon::OPEN_FILE, texts::REPLACE_BASE)
+                        .clicked()
+                    {
+                        action = Some(LiveryAction::ImportBase);
+                    }
+                    ui.add_enabled_ui(!splitting, |ui| {
+                        let label = if splitting {
+                            texts::SPLITTING
+                        } else {
+                            texts::SPLIT_SHORT
+                        };
+                        if widgets::button(ui, Some(theme::icon::ZONE), label, false)
+                            .on_hover_text(texts::SPLIT_BASE_HINT)
+                            .clicked()
+                        {
+                            action = Some(LiveryAction::SplitBase);
+                        }
+                    });
+                });
+            });
         });
     action
 }
@@ -657,6 +691,39 @@ fn row(
     };
     // Kind, with the fill's colour as a swatch.
     let icon_c = egui::pos2(rect.left() + 44.0, rect.center().y);
+    // Cut to the layer below: a hook pointing down to it.
+    if l.style.clip_below {
+        let x = icon_c.x - 13.0;
+        let stroke = egui::Stroke::new(1.4, theme::ACCENT);
+        painter.line_segment(
+            [
+                egui::pos2(x + 4.0, rect.center().y - 4.0),
+                egui::pos2(x, rect.center().y - 4.0),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(x, rect.center().y - 4.0),
+                egui::pos2(x, rect.center().y + 7.0),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(x - 3.0, rect.center().y + 4.0),
+                egui::pos2(x, rect.center().y + 7.0),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(x + 3.0, rect.center().y + 4.0),
+                egui::pos2(x, rect.center().y + 7.0),
+            ],
+            stroke,
+        );
+    }
     match &l.kind {
         // Its material only: no colour of its own.
         _ if l.material_only => {
@@ -757,6 +824,7 @@ mod tests {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         }
     }
 
