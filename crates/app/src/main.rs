@@ -61,6 +61,7 @@ fn main() -> eframe::Result {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(texts::WINDOW_TITLE)
+            .with_icon(theme::window_icon())
             .with_inner_size([1440.0, 900.0])
             .with_min_inner_size([1000.0, 600.0]),
         wgpu_options,
@@ -3627,6 +3628,10 @@ impl EditorApp {
         let mut history_open = false;
         ui.horizontal_centered(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            // The app's mark, then (a livery or a template open) the way home.
+            let (mark, _) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::hover());
+            theme::paint_logo(ui, mark);
+            ui.add_space(4.0);
             if self.project.is_some() {
                 go_home = widgets::icon_button(ui, theme::icon::HOME, texts::HOME).clicked();
                 ui.add_space(4.0);
@@ -3734,7 +3739,10 @@ impl EditorApp {
             self.help_button = Some(help.rect);
 
             divider(ui);
-            if title_button(ui, icon, &name, &subtitle, dirty, clickable).clicked() {
+            // On the home screen the mark and the banner say the app's name.
+            if (self.doc.is_some() || self.project.is_some())
+                && title_button(ui, icon, &name, &subtitle, dirty, clickable).clicked()
+            {
                 self.browser_open = true;
             }
             if hidden {

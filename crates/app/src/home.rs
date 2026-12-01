@@ -314,23 +314,19 @@ impl Home {
                 Stroke::NONE,
             ));
         }
-        p.rect_filled(
-            Rect::from_min_size(
-                band.min + Vec2::new(0.0, 16.0),
-                Vec2::new(4.0, band.height() - 32.0),
-            ),
-            2.0,
-            theme::ACCENT,
+        theme::paint_logo(
+            ui,
+            Rect::from_center_size(band.left_center() + Vec2::new(48.0, 0.0), Vec2::splat(52.0)),
         );
         p.text(
-            band.left_center() + Vec2::new(22.0, -11.0),
+            band.left_center() + Vec2::new(90.0, -11.0),
             egui::Align2::LEFT_CENTER,
             texts::APP_NAME,
             theme::semibold(24.0),
             theme::TEXT,
         );
         p.text(
-            band.left_center() + Vec2::new(23.0, 16.0),
+            band.left_center() + Vec2::new(91.0, 16.0),
             egui::Align2::LEFT_CENTER,
             texts::HOME_TAGLINE,
             theme::body(12.5),

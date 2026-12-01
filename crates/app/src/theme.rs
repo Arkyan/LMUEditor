@@ -132,6 +132,55 @@ pub mod icon {
     pub const ROTATE_RIGHT: char = '\u{E036}';
 }
 
+/// The app's logo, 256 px (drawn from `assets/logo.svg`).
+const LOGO_PNG: &[u8] = include_bytes!("../assets/logo.png");
+
+fn logo_rgba() -> Option<(Vec<u8>, u32, u32)> {
+    let img = image::load_from_memory(LOGO_PNG).ok()?.into_rgba8();
+    let (w, h) = img.dimensions();
+    Some((img.into_raw(), w, h))
+}
+
+/// The window's icon (title bar, task bar).
+pub fn window_icon() -> egui::IconData {
+    match logo_rgba() {
+        Some((rgba, width, height)) => egui::IconData {
+            rgba,
+            width,
+            height,
+        },
+        None => egui::IconData::default(),
+    }
+}
+
+/// Paints the logo in `rect` (its texture is made once).
+pub fn paint_logo(ui: &egui::Ui, rect: egui::Rect) {
+    let id = egui::Id::unique("app-logo");
+    let ctx = ui.ctx();
+    let tex: Option<egui::TextureHandle> = ctx.data(|d| d.get_temp(id));
+    let tex = match tex {
+        Some(t) => t,
+        None => {
+            let Some((rgba, w, h)) = logo_rgba() else {
+                return;
+            };
+            let t = ctx.load_texture(
+                "app-logo",
+                egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba),
+                egui::TextureOptions::LINEAR,
+            );
+            ctx.data_mut(|d| d.insert_temp(id, t.clone()));
+            t
+        }
+    };
+    ui.painter().image(
+        tex.id(),
+        rect,
+        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+        Color32::WHITE,
+    );
+}
+
 /// Installs fonts and style. Missing Windows fonts fall back to egui's own.
 pub fn apply(ctx: &egui::Context) {
     let mut fonts = FontDefinitions::default();

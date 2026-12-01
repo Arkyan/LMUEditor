@@ -1,3 +1,5 @@
+<img src="crates/app/assets/logo.png" width="96" align="right" alt="Logo LMUEditor">
+
 # LMUEditor
 
 Éditeur de livrées Le Mans Ultimate, relié à Claude par MCP : on ouvre le template PSD d'une
