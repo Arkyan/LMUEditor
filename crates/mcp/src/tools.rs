@@ -44,7 +44,9 @@ copies a layer on the other side of the car (left door -> right door) and keeps 
 template's stickers stay on top, as in the game; set_template_layers hides one the livery should \
 not have (find it with list_layers or probe). To remove the template's carbon somewhere, add a \
 zone (or a fill of the piece) with material \"paint\" and material_only true: a carbon eraser that \
-draws nothing; render_region with the materials overlay shows the result at once. Keep a long \
+draws nothing; render_region with the materials overlay shows the result at once. For a logo, look in the user's \
+logo library first (list_logos, view_logos; add_layer type image with logo: its name); save_logo \
+keeps an image there for all their liveries. Keep a long \
 layer list tidy with folders (the folder tool, or the folder field of add_layer). A stripe or a \
 liseré along a piece's edge or round its openings (windows, vents) is one border layer (add_layer \
 type border: bands of colour from the edge inwards, exact to the texel, no gap); a stripe across a \
@@ -144,6 +146,9 @@ pub struct LayerArgs {
     /// TGA or BMP on this computer; it is copied into the livery's sources folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
+    /// Image: a logo of the user's logo library, by its name (list_logos), instead of `file`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logo: Option<String>,
     /// Text: what it says (several lines with \n, centred).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -403,6 +408,39 @@ pub struct FolderArgs {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ListLogosArgs {
+    /// Words the name or category must hold ("total blanc"), case and accents aside.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+    /// Only this category (a folder of the library: "Sponsors").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct ViewLogosArgs {
+    /// Logo names (list_logos), or
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub names: Option<Vec<String>>,
+    /// words to find them by. At most 12 logos are shown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SaveLogoArgs {
+    /// An image file on this computer (an image the user attached: its path).
+    pub file: String,
+    /// Its name in the library (default: the file's).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Its category, a folder of the library ("Sponsors", "Constructeurs", "Drapeaux"; made
+    /// if there is none; default: none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct RemoveAnnotationsArgs {
     /// Annotation ids (list_annotations); none: all of them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -577,6 +615,27 @@ impl LmuTools {
         }
     }
 
+    /// Runs a tool on the logo library (no template needed).
+    async fn run_logos(
+        &self,
+        name: &str,
+        args: Value,
+        local: impl FnOnce(&std::path::Path) -> CallToolResult,
+    ) -> Result<CallToolResult, McpError> {
+        match &self.backend {
+            Backend::Remote(r) => Ok(r.call(name, args).await),
+            Backend::Local(shared) => {
+                let dir = shared
+                    .read()
+                    .map_err(|_| McpError::internal_error("state lock poisoned", None))?
+                    .logos_dir
+                    .clone()
+                    .unwrap_or_else(lmueditor_core::logos::default_dir);
+                Ok(local(&dir))
+            }
+        }
+    }
+
     /// Hands a change to the editor and waits for its answer.
     async fn command(&self, name: &str, args: Value) -> Result<CallToolResult, McpError> {
         let shared = match &self.backend {
@@ -742,6 +801,158 @@ impl LmuTools {
                 "profile_notes": entry.map(|e| e.notes.clone()).filter(|n| !n.is_empty()),
             }))
         })
+        .await
+    }
+
+    #[tool(
+        description = "The user's logo library (sponsors, makes, flags, numbers... kept once for all their liveries; a category is a folder): each logo's name, category, file, whether it is vector (SVG, sharp at any size) and its size in pixels. Filter with query (words of the name or category) or category. Look at them with view_logos; put one on the livery with add_layer type image and logo: its name."
+    )]
+    async fn list_logos(
+        &self,
+        Parameters(args): Parameters<ListLogosArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run_logos("list_logos", forward, |dir| {
+            use lmueditor_core::logos;
+            let all = logos::list(dir);
+            let found: Vec<&logos::Logo> = match &args.query {
+                Some(q) => logos::search(&all, q),
+                None => all.iter().collect(),
+            };
+            let found: Vec<Value> = found
+                .into_iter()
+                .filter(|l| {
+                    args.category
+                        .as_deref()
+                        .is_none_or(|c| l.category.eq_ignore_ascii_case(c.trim()))
+                })
+                .take(300)
+                .map(|l| {
+                    let size = if l.vector() {
+                        None
+                    } else {
+                        image::image_dimensions(&l.path).ok()
+                    };
+                    json!({
+                        "name": l.name,
+                        "category": l.category,
+                        "file": l.path,
+                        "vector": l.vector(),
+                        "size": size.map(|(w, h)| [w, h]),
+                    })
+                })
+                .collect();
+            ok_json(json!({
+                "library": dir,
+                "categories": logos::categories(dir),
+                "count": all.len(),
+                "logos": found,
+            }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Shows logos of the user's library as images (on a grey checkerboard, so white and black logos both show), to choose the right one (the white or the dark version, the long or the square one): by names, or by query. At most 12."
+    )]
+    async fn view_logos(
+        &self,
+        Parameters(args): Parameters<ViewLogosArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run_logos("view_logos", forward, |dir| {
+            use lmueditor_core::logos;
+            let all = logos::list(dir);
+            let mut chosen: Vec<&logos::Logo> = Vec::new();
+            for n in args.names.iter().flatten() {
+                match logos::find(&all, n) {
+                    Some(l) => chosen.push(l),
+                    None => {
+                        return tool_error("no_logo", &format!("no logo {n:?} (list_logos)"));
+                    }
+                }
+            }
+            if let Some(q) = &args.query {
+                chosen.extend(logos::search(&all, q));
+            }
+            if args.names.is_none() && args.query.is_none() {
+                chosen = all.iter().collect();
+            }
+            chosen.dedup_by(|a, b| a.path == b.path);
+            let mut blocks = Vec::new();
+            for l in chosen.into_iter().take(12) {
+                blocks.push(ContentBlock::text(format!(
+                    "{} ({}{})",
+                    l.name,
+                    if l.category.is_empty() {
+                        "no category"
+                    } else {
+                        &l.category
+                    },
+                    if l.vector() { ", SVG" } else { "" }
+                )));
+                match lmueditor_core::edit::image_file(&l.path, 256) {
+                    Ok(img) => {
+                        let (w, h) = img.dimensions();
+                        let mut out = image::RgbaImage::new(w, h);
+                        for (x, y, p) in out.enumerate_pixels_mut() {
+                            let check = ((x / 8 + y / 8) % 2 == 0) as u8;
+                            let bg = [128 + 30 * check, 128 + 30 * check, 128 + 30 * check];
+                            let src = img.get_pixel(x, y).0;
+                            let a = src[3] as u32;
+                            let mix = |k: usize| {
+                                ((src[k] as u32 * a + bg[k] as u32 * (255 - a)) / 255) as u8
+                            };
+                            *p = image::Rgba([mix(0), mix(1), mix(2), 255]);
+                        }
+                        let mut png = Vec::new();
+                        if image::DynamicImage::ImageRgba8(out)
+                            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                            .is_ok()
+                        {
+                            blocks.push(ContentBlock::image(
+                                base64::engine::general_purpose::STANDARD.encode(png),
+                                "image/png",
+                            ));
+                        }
+                    }
+                    Err(e) => blocks.push(ContentBlock::text(format!("  unreadable: {e}"))),
+                }
+            }
+            if blocks.is_empty() {
+                return tool_error("no_logo", "no logo found (list_logos)");
+            }
+            CallToolResult::success(blocks)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Adds an image file (an image the user attached, a logo of a livery's sources) to the user's logo library, under a name and a category, so it can be used on any livery. Returns the logo."
+    )]
+    async fn save_logo(
+        &self,
+        Parameters(args): Parameters<SaveLogoArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run_logos(
+            "save_logo",
+            forward,
+            |dir| match lmueditor_core::logos::add(
+                dir,
+                std::path::Path::new(&args.file),
+                args.category.as_deref().unwrap_or(""),
+                args.name.as_deref(),
+            ) {
+                Ok(l) => ok_json(json!({
+                    "name": l.name,
+                    "category": l.category,
+                    "file": l.path,
+                    "vector": l.vector(),
+                })),
+                Err(e) => tool_error("not_saved", &e.to_string()),
+            },
+        )
         .await
     }
 

@@ -693,6 +693,45 @@ fn render_svg(tree: &resvg::usvg::Tree, w: u32, h: u32) -> image::RgbaImage {
     img
 }
 
+/// An image file (SVG drawn, others decoded) fitted in `max` × `max` (never enlarged, except
+/// an SVG, drawn at that size): a thumbnail, a logo shown to Claude.
+pub fn image_file(path: &Path, max: u32) -> Result<image::RgbaImage, EditError> {
+    if is_svg(path) {
+        let data = std::fs::read(path).map_err(|e| EditError::Io(path.to_path_buf(), e))?;
+        let mut opt = resvg::usvg::Options {
+            resources_dir: path.parent().map(Path::to_path_buf),
+            ..Default::default()
+        };
+        opt.fontdb_mut().load_system_fonts();
+        let tree = resvg::usvg::Tree::from_data(&data, &opt)
+            .map_err(|e| EditError::Image(path.to_path_buf(), e.to_string()))?;
+        let size = tree.size();
+        let k = max as f32 / size.width().max(size.height()).max(1e-3);
+        let (w, h) = (
+            (size.width() * k).round().max(1.0) as u32,
+            (size.height() * k).round().max(1.0) as u32,
+        );
+        return Ok(render_svg(&tree, w, h));
+    }
+    let img = image::ImageReader::open(path)
+        .map_err(|e| EditError::Io(path.to_path_buf(), e))?
+        .with_guessed_format()
+        .map_err(|e| EditError::Io(path.to_path_buf(), e))?
+        .decode()
+        .map_err(|e| EditError::Image(path.to_path_buf(), e.to_string()))?
+        .into_rgba8();
+    let (w, h) = img.dimensions();
+    if w.max(h) <= max {
+        return Ok(img);
+    }
+    let k = max as f32 / w.max(h) as f32;
+    let (nw, nh) = (
+        ((w as f32 * k).round() as u32).max(1),
+        ((h as f32 * k).round() as u32).max(1),
+    );
+    Ok(resize_premultiplied(&img, nw, nh))
+}
+
 /// Decoded images and fonts of a livery, kept between frames.
 #[derive(Default)]
 pub struct Assets {

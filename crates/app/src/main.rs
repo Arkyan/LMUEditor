@@ -10,6 +10,7 @@ mod layer_editor;
 mod layer_names;
 mod layers_panel;
 mod livery_panel;
+mod logos_panel;
 mod paint;
 mod pins_panel;
 mod settings_window;
@@ -168,6 +169,8 @@ enum SideTab {
     #[default]
     Layers,
     Pins,
+    /// The logo library.
+    Logos,
     /// The conversation with Claude.
     Claude,
 }
@@ -249,6 +252,8 @@ struct EditorApp {
     frames: FrameStats,
     /// The drawing tools.
     paint: paint::Paint,
+    /// The "Logos" tab.
+    logos: logos_panel::LogosPanel,
     /// The mesh lines' opacity, read once per template (`Some(None)`: it has none).
     wire_alpha: Option<Option<Arc<Vec<u8>>>>,
 }
@@ -1019,6 +1024,12 @@ impl EditorApp {
                 .map(|f| f.path().to_path_buf())
                 .collect()
         });
+        // On the Logos tab, images go into the library.
+        if self.tab == SideTab::Logos && !dropped.is_empty() {
+            let category = self.logos.category.clone().unwrap_or_default();
+            self.add_logos(&dropped, &category);
+            return;
+        }
         // On the Claude tab, images go with the next message.
         if self.tab == SideTab::Claude && self.project.is_some() && !dropped.is_empty() {
             self.chat.attach(dropped);
@@ -1787,10 +1798,9 @@ impl EditorApp {
     }
 
     fn add_image(&mut self) {
-        let target = self.target_piece();
-        let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
+        if self.doc.is_none() {
             return;
-        };
+        }
         let Some(path) = rfd::FileDialog::new()
             .add_filter(
                 texts::DIALOG_FILTER_IMAGE,
@@ -1800,7 +1810,72 @@ impl EditorApp {
         else {
             return;
         };
-        let file = match library::import_source(&doc.dir, &path) {
+        self.add_image_file(&path);
+    }
+
+    /// What the Logos tab asked for.
+    fn handle_logo_action(&mut self, action: logos_panel::LogoAction) {
+        use logos_panel::LogoAction as A;
+        let dir = self.settings.logos_dir();
+        match action {
+            A::None => {}
+            A::Place(path) => self.add_image_file(&path),
+            A::Add(category) => {
+                let exts: Vec<&str> = lmueditor_core::logos::EXTENSIONS.to_vec();
+                if let Some(files) = rfd::FileDialog::new()
+                    .add_filter(texts::DIALOG_FILTER_IMAGE, &exts)
+                    .pick_files()
+                {
+                    self.add_logos(&files, &category);
+                }
+            }
+            A::NewCategory(name) => {
+                let folder = dir.join(library::safe_name(&name));
+                if let Err(e) = std::fs::create_dir_all(&folder) {
+                    self.error = Some(texts::library_error(&e.to_string()));
+                }
+                self.logos.refresh();
+            }
+            A::Delete(path) => {
+                if let Err(e) = trash::delete(&path) {
+                    self.error = Some(texts::library_error(&e.to_string()));
+                }
+                self.logos.selected = None;
+                self.logos.refresh();
+            }
+            A::OpenFolder => {
+                let _ = std::fs::create_dir_all(&dir);
+                home::reveal(&dir);
+            }
+        }
+    }
+
+    /// Copies image files into the logo library.
+    fn add_logos(&mut self, files: &[PathBuf], category: &str) {
+        let dir = self.settings.logos_dir();
+        let mut added = 0;
+        for f in files {
+            match lmueditor_core::logos::add(&dir, f, category, None) {
+                Ok(l) => {
+                    added += 1;
+                    self.logos.selected = Some(l.path);
+                }
+                Err(e) => self.error = Some(texts::library_error(&e.to_string())),
+            }
+        }
+        if added > 0 {
+            self.info = texts::logos_added(added);
+        }
+        self.logos.refresh();
+    }
+
+    /// An image layer of a file (copied into the livery), on the selected piece.
+    fn add_image_file(&mut self, path: &Path) {
+        let target = self.target_piece();
+        let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
+            return;
+        };
+        let file = match library::import_source(&doc.dir, path) {
             Ok(f) => f,
             Err(e) => {
                 self.error = Some(texts::library_error(&e.to_string()));
@@ -2005,6 +2080,32 @@ impl EditorApp {
             (A::Fit, Some(c), Some(project)) => c.read().ok().map(|c| c.covered(project.layers())),
             _ => None,
         };
+        if matches!(action, A::SaveToLogos) {
+            let found = self.doc.as_ref().and_then(|doc| {
+                let l = doc
+                    .project
+                    .layers
+                    .iter()
+                    .find(|l| Some(l.id) == doc.edit.selected)?;
+                match &l.kind {
+                    Kind::Image { file, .. } => Some((doc.dir.join(file), l.name.clone())),
+                    _ => None,
+                }
+            });
+            if let Some((path, name)) = found {
+                let dir = self.settings.logos_dir();
+                let category = self.logos.category.clone().unwrap_or_default();
+                match lmueditor_core::logos::add(&dir, &path, &category, Some(&name)) {
+                    Ok(l) => {
+                        self.info = texts::logos_added(1);
+                        self.logos.selected = Some(l.path);
+                        self.logos.refresh();
+                    }
+                    Err(e) => self.error = Some(texts::library_error(&e.to_string())),
+                }
+            }
+            return;
+        }
         if matches!(action, A::Deselect) {
             if let Some(doc) = &mut self.doc {
                 doc.edit.selected = None;
@@ -2019,7 +2120,7 @@ impl EditorApp {
             return;
         };
         match action {
-            A::None | A::Deselect => {}
+            A::None | A::Deselect | A::SaveToLogos => {}
             A::Delete => {
                 layers.remove(i);
                 doc.edit.selected = None;
@@ -2715,8 +2816,12 @@ impl EditorApp {
         let (Some(doc), Some(pieces)) = (&mut self.doc, &self.pieces) else {
             return Err("no livery open".into());
         };
+        let logos_dir = self.settings.logos_dir();
         let parse = |v: serde_json::Value| -> Result<lmueditor_mcp::LayerArgs, String> {
-            serde_json::from_value(v).map_err(|e| e.to_string())
+            let mut a: lmueditor_mcp::LayerArgs =
+                serde_json::from_value(v).map_err(|e| e.to_string())?;
+            commands::resolve_logo(&mut a, &logos_dir)?;
+            Ok(a)
         };
         let mut target = commands::Target {
             dir: &doc.dir,
@@ -2779,8 +2884,9 @@ impl EditorApp {
                 Ok(out)
             }
             "update_layer" => {
-                let u: lmueditor_mcp::UpdateLayerArgs =
+                let mut u: lmueditor_mcp::UpdateLayerArgs =
                     serde_json::from_value(args).map_err(|e| e.to_string())?;
+                commands::resolve_logo(&mut u.fields, &logos_dir)?;
                 let i = layers
                     .iter()
                     .position(|l| l.id == u.id)
@@ -2914,6 +3020,10 @@ impl EditorApp {
         let Ok(mut shared) = self.shared.try_write() else {
             return;
         };
+        let logos = Some(self.settings.logos_dir());
+        if shared.logos_dir != logos {
+            shared.logos_dir = logos;
+        }
         let Some(state) = shared.project.as_mut() else {
             return;
         };
@@ -3463,6 +3573,7 @@ impl EditorApp {
             texts::TAB_PINS,
             pin_count.filter(|n| *n > 0),
         ));
+        tabs.push((SideTab::Logos, theme::icon::IMAGE, texts::TAB_LOGOS, None));
         tabs.push((SideTab::Claude, theme::icon::CHAT, texts::TAB_CLAUDE, None));
         let bar: Vec<widgets::Tab> = tabs
             .iter()
@@ -3474,6 +3585,7 @@ impl EditorApp {
         }
         let mut livery_action = livery_panel::LiveryAction::None;
         let mut chat_action = chat_panel::ChatAction::None;
+        let mut logo_action = logos_panel::LogoAction::None;
         let chat_unavailable = match &self.mcp_status {
             Some(Err(e)) => Some(texts::chat_unavailable(e)),
             _ => None,
@@ -3514,6 +3626,10 @@ impl EditorApp {
                 (SideTab::Claude, _, _) => {
                     chat_action = chat_panel::ui(ui, &mut self.chat, chat_unavailable.as_deref());
                 }
+                (SideTab::Logos, _, _) => {
+                    let dir = self.settings.logos_dir();
+                    logo_action = self.logos.ui(ui, &dir, self.doc.is_some());
+                }
                 (SideTab::Pins, Some(_), _) if self.pins.is_some() => {
                     let prof = self.profile.as_ref().map(|lp| &lp.profile);
                     let pins = self.pins.as_mut().unwrap();
@@ -3551,6 +3667,7 @@ impl EditorApp {
             });
         let ctx = ui.ctx().clone();
         self.handle_livery_action(&ctx, livery_action);
+        self.handle_logo_action(logo_action);
         match chat_action {
             chat_panel::ChatAction::None => {}
             chat_panel::ChatAction::Send => self.chat.send(&ctx, lmueditor_mcp::port()),
@@ -4461,6 +4578,7 @@ mod tests {
             library: Some(lib.clone()),
             sent: None,
             claude_model: None,
+            logos: None,
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
@@ -4880,6 +4998,7 @@ mod tests {
             library: Some(lib.clone()),
             sent: None,
             claude_model: None,
+            logos: None,
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
@@ -5494,6 +5613,7 @@ mod tests {
             library: Some(lib.clone()),
             sent: None,
             claude_model: None,
+            logos: None,
         };
         let size = std::env::var("LMUEDITOR_TOUR_SIZE")
             .ok()
@@ -5994,6 +6114,55 @@ mod tests {
         // 300 x 150 from (2040, 1225): the square's edge at x 2190, sharp.
         assert_eq!(px(&h, 2189, 1300), Some([255, 210, 31, 255]));
         assert_ne!(px(&h, 2191, 1225 + 10), Some([255, 210, 31, 255]));
+        // The logo library: added from a file, shown in its tab, put on the livery from it
+        // and by Claude by its name.
+        h.state_mut().settings.logos = Some(root.join("Logos"));
+        h.state_mut()
+            .add_logos(std::slice::from_ref(&svg), "Sponsors");
+        std::fs::write(
+            root.join("drapeau.svg"),
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="20">
+                <rect width="10" height="20" fill="#0055a4"/><rect x="10" width="10" height="20" fill="#ffffff"/>
+                <rect x="20" width="10" height="20" fill="#ef4135"/></svg>"##,
+        )
+        .unwrap();
+        h.state_mut()
+            .add_logos(&[root.join("drapeau.svg")], "Drapeaux");
+        h.state_mut().tab = SideTab::Logos;
+        h.run_steps(3);
+        // Thumbnails are made in the background.
+        for _ in 0..50 {
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        shot(&mut h, "tour_15_logos");
+        let before = h.state().doc.as_ref().unwrap().project.layers.len();
+        let flag = root.join("Logos/Drapeaux/drapeau.svg");
+        assert!(flag.is_file());
+        h.state_mut()
+            .handle_logo_action(logos_panel::LogoAction::Place(flag.clone()));
+        h.run_steps(2);
+        let doc = h.state().doc.as_ref().unwrap();
+        assert_eq!(doc.project.layers.len(), before + 1);
+        assert_eq!(doc.project.layers.last().unwrap().name, "drapeau");
+        let by_claude = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "image", "logo": "drapeau", "piece": rear,
+                    "x": 2600, "y": 1300, "width": 120}),
+            )
+            .unwrap();
+        assert_eq!(by_claude["layer"]["name"], "drapeau");
+        assert!(
+            h.state_mut()
+                .run_command(
+                    "add_layer",
+                    serde_json::json!({"type": "image", "logo": "Shell"}),
+                )
+                .is_err()
+        );
+        h.state_mut().tab = SideTab::Livery;
         h.state_mut().doc.as_mut().unwrap().edit.selected = band["id"].as_u64().map(|v| v as u32);
         h.state_mut().viewer.frame([1980, 960, 2400, 1400]);
         h.run_steps(4);

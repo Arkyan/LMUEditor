@@ -836,3 +836,57 @@ pub const GRADIENT_ALPHA_HINT: &str =
     "Opacité de cette couleur : 0 % pour un fondu vers le transparent";
 pub const CLIP_BELOW: &str = "Limiter au calque du dessous";
 pub const CLIP_BELOW_HINT: &str = "Masque d'écrêtage : ce calque n'apparaît que là où le calque juste en dessous dessine (un motif ou un dégradé dans une bande, un logo coupé à une zone)";
+
+// ------------------------------------------------------------------ logo library
+
+pub const TAB_LOGOS: &str = "Logos";
+pub const LOGOS_TITLE: &str = "Mes logos";
+pub const LOGOS_NEW_CATEGORY: &str = "Nouvelle catégorie (un dossier de la bibliothèque)";
+pub const LOGOS_OPEN_FOLDER: &str = "Ouvrir le dossier de la bibliothèque";
+pub const LOGOS_CATEGORY_NAME: &str = "Nom de la catégorie (Sponsors, Constructeurs, Drapeaux…)";
+pub const LOGOS_SEARCH: &str = "Chercher un logo";
+pub const LOGOS_UNSORTED: &str = "Sans catégorie";
+pub const LOGOS_EMPTY: &str = "Ajoutez vos logos (SVG de préférence, nets à toutes les tailles ; sinon PNG transparent) avec « Ajouter » ou en les glissant ici. Ils servent à toutes vos livrées, et le Claude intégré peut les chercher, les voir et les poser. Les sous-dossiers deviennent des catégories.";
+pub const LOGOS_NONE_FOUND: &str = "Aucun logo ne correspond.";
+pub const LOGOS_HOW: &str = "Double-clic sur un logo : il est posé sur la pièce sélectionnée.";
+pub const LOGO_PLACE: &str = "Poser sur la livrée";
+pub const LOGO_PLACE_HINT: &str =
+    "Un calque image sur la pièce sélectionnée (le logo est copié dans la livrée)";
+pub const LOGO_DELETE: &str = "Supprimer de la bibliothèque (corbeille)";
+pub const LOGO_NEEDS_LIVERY: &str = "Ouvrez une livrée pour y poser ce logo.";
+pub const SAVE_TO_LOGOS_HINT: &str =
+    "Copie cette image dans la bibliothèque de logos, pour toutes vos livrées (et pour Claude)";
+pub fn logos_all(n: usize) -> String {
+    format!("Tous {n}")
+}
+pub fn logos_add_hint(category: &str) -> String {
+    if category.is_empty() {
+        "Ajouter des logos à la bibliothèque (vous pouvez aussi les glisser ici)".to_owned()
+    } else {
+        format!("Ajouter des logos dans « {category} » (vous pouvez aussi les glisser ici)")
+    }
+}
+pub fn logo_hint(name: &str, category: &str, vector: bool, can_place: bool) -> String {
+    let kind = if vector {
+        "SVG, net à toutes les tailles"
+    } else {
+        "image"
+    };
+    let cat = if category.is_empty() {
+        String::new()
+    } else {
+        format!(" · {category}")
+    };
+    let how = if can_place {
+        "\nDouble-clic : poser sur la pièce sélectionnée · clic droit : plus"
+    } else {
+        "\nClic droit : plus"
+    };
+    format!("{name}{cat}\n{kind}{how}")
+}
+pub fn logos_added(n: usize) -> String {
+    match n {
+        1 => "1 logo ajouté à la bibliothèque".to_owned(),
+        n => format!("{n} logos ajoutés à la bibliothèque"),
+    }
+}

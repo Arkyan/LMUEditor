@@ -82,6 +82,8 @@ impl ProjectState {
 #[derive(Default)]
 pub struct EditorState {
     pub project: Option<ProjectState>,
+    /// The user's logo library (a folder; a sub-folder is a category).
+    pub logos_dir: Option<PathBuf>,
     /// Changes waiting for the editor.
     pub commands: Vec<Command>,
     pub waker: Option<Waker>,

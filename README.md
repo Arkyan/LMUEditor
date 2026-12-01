@@ -140,6 +140,16 @@ ligne droite depuis le dernier point ; la molette zoome, `Espace` + glisser ou l
 déplacent la vue. Ce qui est peint va dans le calque de dessin sélectionné, sinon dans un
 nouveau calque « Dessin » ; chaque trait s'annule avec `Ctrl+Z`.
 
+**Bibliothèque de logos** (onglet « Logos ») : tes logos rangés une fois pour toutes tes
+livrées, dans `%USERPROFILE%\LMUEditor\Logos` (un sous-dossier = une catégorie : Sponsors,
+Constructeurs, Drapeaux…). « Ajouter » ou un glisser-déposer sur l'onglet les y copie, une
+catégorie se crée avec le bouton dossier ; vignettes sur damier (les logos blancs se voient),
+recherche sans accents, double-clic pour poser le logo sur la pièce sélectionnée (il est copié
+dans la livrée), clic droit pour le supprimer. Sur un calque image, le bouton à côté du fichier
+l'ajoute à la bibliothèque (un logo extrait d'une livrée importée, par exemple). Le Claude
+intégré s'en sert aussi : `list_logos`, `view_logos` (il voit les logos pour choisir la bonne
+version), `save_logo` (range une image que tu lui joins) et `add_layer` avec `logo` : son nom.
+
 **Dégradé** (inspecteur, sous l'opacité, pour tout calque) : les couleurs du calque deviennent
 un dégradé linéaire (avec un angle) ou radial, sur autant de couleurs que voulu, chacune avec son
 opacité : un fondu vers le transparent se fait en mettant la dernière à 0 %. La forme du calque

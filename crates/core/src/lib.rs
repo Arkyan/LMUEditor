@@ -15,6 +15,7 @@ pub mod game;
 pub mod guess;
 pub mod library;
 pub mod livery;
+pub mod logos;
 pub mod overlays;
 pub mod pieces;
 pub mod pins;

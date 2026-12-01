@@ -22,6 +22,8 @@ pub enum EditorAction {
     Fit,
     /// Choose a piece on the texture.
     Pick(Pick),
+    /// Copy the image layer's file into the logo library.
+    SaveToLogos,
 }
 
 /// What the editor needs besides the layer.
@@ -777,8 +779,17 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
                     .unwrap_or_else(|| file.clone());
-                ui.add(egui::Label::new(RichText::new(name).size(12.5)).truncate())
-                    .on_hover_text(file.as_str());
+                let w = ui.available_width() - 30.0;
+                ui.add_sized(
+                    Vec2::new(w.max(20.0), 20.0),
+                    egui::Label::new(RichText::new(name).size(12.5)).truncate(),
+                )
+                .on_hover_text(file.as_str());
+                if widgets::icon_button(ui, theme::icon::NEW_FOLDER, texts::SAVE_TO_LOGOS_HINT)
+                    .clicked()
+                {
+                    action = EditorAction::SaveToLogos;
+                }
             });
             field(ui, texts::FIELD_WIDTH, |ui| {
                 number(ui, width, 1.0, " px", (4.0, 8192.0));

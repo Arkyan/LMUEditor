@@ -445,6 +445,22 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
     Ok(())
 }
 
+/// A logo of the library given by name (`logo`): its file, and its name for a new layer.
+pub fn resolve_logo(a: &mut LayerArgs, logos_dir: &std::path::Path) -> Result<(), String> {
+    let Some(name) = &a.logo else {
+        return Ok(());
+    };
+    let all = lmueditor_core::logos::list(logos_dir);
+    let logo = lmueditor_core::logos::find(&all, name)
+        .ok_or_else(|| format!("no logo {name:?} in the library (list_logos)"))?;
+    a.file = Some(logo.path.to_string_lossy().into_owned());
+    // A new layer takes the logo's name; a layer changed keeps its own.
+    if a.name.is_none() && a.kind.is_some() {
+        a.name = Some(logo.name.clone());
+    }
+    Ok(())
+}
+
 /// A path's points given on the texture: its centre (the middle of their box) and the points
 /// from it.
 fn path_points(abs: &[[f32; 2]]) -> Result<([f32; 2], Vec<[f32; 2]>), String> {
