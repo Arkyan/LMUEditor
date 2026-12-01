@@ -205,6 +205,9 @@ pub fn apply(ctx: &egui::Context) {
         s.indent = 16.0;
         s.scroll = egui::style::ScrollStyle::thin();
 
+        // Names of icon buttons show quickly.
+        style.interaction.tooltip_delay = 0.25;
+
         let v = &mut style.visuals;
         v.dark_mode = true;
         v.override_text_color = None;

@@ -24,6 +24,9 @@ pub enum LiveryAction {
     None,
     Select(u32),
     ToggleVisible(u32),
+    /// From the right-click menu of a layer.
+    Duplicate(u32),
+    Delete(u32),
     AddFill,
     AddZone(ZoneKind),
     /// An invisible zone that turns the template's carbon under it into paint.
@@ -216,21 +219,43 @@ pub fn ui(
     ui.add_space(8.0);
 
     if layers.is_empty() && folders.is_empty() && base.is_none() {
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(widgets::icon(theme::icon::LAYERS, 26.0, theme::TEXT_FAINT));
-            ui.add_space(6.0);
-            ui.label(RichText::new(texts::NO_LAYER_TITLE).font(theme::semibold(13.5)));
-            ui.add_space(2.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(texts::NO_LAYER)
-                        .size(12.5)
-                        .color(theme::TEXT_FAINT),
-                )
-                .wrap(),
-            );
-        });
+        // An empty livery: where to begin, as buttons.
+        ui.add_space(10.0);
+        ui.label(RichText::new(texts::START_TITLE).font(theme::semibold(13.5)));
+        ui.add_space(4.0);
+        for (icon, label, hint, a) in [
+            (
+                theme::icon::FILL,
+                texts::START_BASE,
+                texts::START_BASE_HINT,
+                LiveryAction::AddFill,
+            ),
+            (
+                theme::icon::IMAGE,
+                texts::START_LOGO,
+                texts::START_LOGO_HINT,
+                LiveryAction::AddImage,
+            ),
+            (
+                theme::icon::OPEN_FILE,
+                texts::START_IMPORT,
+                texts::START_IMPORT_HINT,
+                LiveryAction::ImportBase,
+            ),
+        ] {
+            if menu_item(ui, icon, label, hint) {
+                action = a;
+            }
+        }
+        ui.add_space(8.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(texts::START_CLAUDE)
+                    .size(12.0)
+                    .color(theme::TEXT_FAINT),
+            )
+            .wrap(),
+        );
         return action;
     }
     egui::ScrollArea::vertical()
@@ -629,6 +654,15 @@ fn row(
     }
     // Right click: which folder it is in.
     resp.context_menu(|ui| {
+        if ui.button(texts::DUPLICATE).clicked() {
+            dropped = Some(LiveryAction::Duplicate(l.id));
+            ui.close();
+        }
+        if ui.button(texts::DELETE).clicked() {
+            dropped = Some(LiveryAction::Delete(l.id));
+            ui.close();
+        }
+        ui.separator();
         ui.label(
             RichText::new(texts::MOVE_TO_FOLDER)
                 .size(12.0)

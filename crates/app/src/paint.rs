@@ -2,7 +2,7 @@
 //! colour picker, in a strip along the view, with their settings in a bar above it. What they
 //! paint goes into a drawing layer (an image of the livery's `sources/dessins`, placed 1:1).
 
-use eframe::egui::{self, Color32, RichText, Sense, Stroke, Vec2};
+use eframe::egui::{self, Color32, Rect, RichText, Sense, Stroke, Vec2};
 use lmueditor_core::draw::{Cover, Tip};
 use lmueditor_core::edit::Clip;
 use lmueditor_core::fill::Bounds;
@@ -67,6 +67,22 @@ impl Tool {
             Tool::Pen => egui::Key::C,
             Tool::Lasso => egui::Key::Q,
             Tool::Wand => egui::Key::J,
+        }
+    }
+
+    /// Its name in a word, under its icon.
+    pub fn short(self) -> &'static str {
+        match self {
+            Tool::Select => "Sélection",
+            Tool::Pencil => "Crayon",
+            Tool::Brush => "Pinceau",
+            Tool::Eraser => "Gomme",
+            Tool::Bucket => "Pot",
+            Tool::Picker => "Pipette",
+            Tool::Lasso => "Lasso",
+            Tool::Wand => "Baguette",
+            Tool::Pen => "Plume",
+            Tool::Annotate => "Annoter",
         }
     }
 
@@ -320,7 +336,16 @@ impl Paint {
     pub fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
         for t in Tool::ALL {
-            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
+            // A line between the groups: selecting, painting, areas, shapes, notes.
+            if matches!(t, Tool::Pencil | Tool::Lasso | Tool::Pen | Tool::Annotate) {
+                let (line, _) = ui.allocate_exact_size(Vec2::new(46.0, 7.0), Sense::hover());
+                ui.painter().hline(
+                    line.shrink2(Vec2::new(8.0, 0.0)).x_range(),
+                    line.center().y,
+                    Stroke::new(1.0, theme::BORDER),
+                );
+            }
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, 40.0), Sense::click());
             let on = self.tool == t;
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t.name()));
             let bg = if on {
@@ -339,10 +364,18 @@ impl Paint {
                 theme::TEXT_WEAK
             };
             ui.painter().text(
-                rect.center(),
+                rect.center() - Vec2::new(0.0, 6.0),
                 egui::Align2::CENTER_CENTER,
                 glyph(t),
                 theme::icons(17.0),
+                fg,
+            );
+            // Its name, under the icon: no guessing.
+            ui.painter().text(
+                rect.center() + Vec2::new(0.0, 11.0),
+                egui::Align2::CENTER_CENTER,
+                t.short(),
+                theme::body(9.5),
                 fg,
             );
             if resp.clicked() {
@@ -352,8 +385,8 @@ impl Paint {
         }
         ui.add_space(6.0);
         // The colour painted with, as a big swatch.
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-        let sw = rect.shrink(5.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, 30.0), Sense::click());
+        let sw = Rect::from_center_size(rect.center(), Vec2::splat(22.0));
         ui.painter().rect_filled(
             sw,
             4.0,

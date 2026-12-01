@@ -299,8 +299,6 @@ pub fn folder_open(name: &str) -> String {
 
 pub const ADD: &str = "Ajouter";
 pub const SPLIT_SHORT: &str = "Découper";
-pub const NO_LAYER_TITLE: &str = "Pas encore de calque";
-pub const NO_LAYER: &str = "« Ajouter » pose un aplat sur une pièce, une zone, un logo ou un texte. Pour retoucher une livrée existante : Ajouter › Image de base.";
 pub const DESELECT: &str = "Fermer (Échap)";
 pub const LAYER_NAME: &str = "Nom du calque";
 pub const PICK_COLOR: &str = "Choisir la couleur";
@@ -1051,3 +1049,27 @@ pub fn livery_color_hint(hex: &str) -> String {
 }
 pub const QUICK_ZONE: &str = "Zone";
 pub const HOME_TAGLINE: &str = "Livrées Le Mans Ultimate";
+
+// ------------------------------------------------------------------ ease of use
+
+pub const MENU_LAYER: &str = "Calque";
+pub fn menu_add(what: &str) -> String {
+    format!("Ajouter : {what}")
+}
+pub const START_TITLE: &str = "Pour commencer";
+pub const START_BASE: &str = "Choisir la couleur de base";
+pub const START_BASE_HINT: &str = "Un aplat sur toute la voiture, à recolorer";
+pub const START_LOGO: &str = "Ajouter un logo";
+pub const START_LOGO_HINT: &str = "Une image (SVG, PNG…) posée sur la pièce cliquée";
+pub const START_IMPORT: &str = "Reprendre une livrée existante";
+pub const START_IMPORT_HINT: &str = "Un customskin.tga comme image de base, à découper";
+pub const START_CLAUDE: &str =
+    "Ou cliquez une pièce sur la texture pour la peindre, ou demandez à Claude dans son onglet.";
+pub const GETTING_STARTED_TITLE: &str = "Prise en main";
+pub const GETTING_STARTED: &[&str] = &[
+    "Cliquez une pièce sur la texture, puis « Peindre cette pièce » à droite.",
+    "« Ajouter » (à gauche) ou le menu Calque : logo, texte, zone, liseré.",
+    "Le calque sélectionné se déplace à la souris ; ses réglages sont à droite.",
+    "Les outils à gauche de la texture peignent à la main ; Échap revient à la sélection.",
+    "« Envoyer au jeu » en haut à droite : la livrée apparaît dans le Showroom.",
+];

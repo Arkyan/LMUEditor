@@ -2292,6 +2292,17 @@ impl EditorApp {
                     doc.edit.picking = None;
                 }
             }
+            A::Duplicate(id) | A::Delete(id) => {
+                let delete = matches!(action, A::Delete(_));
+                if let Some(doc) = &mut self.doc {
+                    doc.edit.selected = Some(id);
+                }
+                self.handle_editor_action(if delete {
+                    layer_editor::EditorAction::Delete
+                } else {
+                    layer_editor::EditorAction::Duplicate
+                });
+            }
             A::ToggleVisible(id) => {
                 if let Some(l) = self
                     .doc
@@ -3611,6 +3622,7 @@ impl EditorApp {
         let dirty = self.doc.as_ref().is_some_and(|d| d.dirty);
         let hidden = self.doc.as_ref().is_some_and(|d| !d.shown);
         let mut edit_action = layer_editor::EditorAction::None;
+        let mut layer_action = livery_panel::LiveryAction::None;
         let mut deselect = false;
         let mut history_open = false;
         ui.horizontal_centered(|ui| {
@@ -3671,15 +3683,38 @@ impl EditorApp {
                         history_open = true;
                     }
                     ui.separator();
+                    if menu_item(ui, texts::SEL_CLEAR, "Échap", layer || selection) {
+                        deselect = true;
+                    }
+                });
+            }
+            // ---- Calque: everything that can be added, and the selected layer.
+            if let Some(doc) = &self.doc {
+                let layer = doc.edit.selected.is_some();
+                let m = menu_title(ui, texts::MENU_LAYER);
+                egui::Popup::menu(&m).show(|ui| {
+                    ui.set_width(250.0);
+                    use livery_panel::{LiveryAction as A, ZoneKind as Z};
+                    for (label, a) in [
+                        (texts::ADD_FILL, A::AddFill),
+                        (texts::ADD_ZONE, A::AddZone(Z::Rectangle)),
+                        (texts::ADD_ELLIPSE, A::AddZone(Z::Ellipse)),
+                        (texts::ADD_BAND, A::AddZone(Z::Band)),
+                        (texts::ADD_BORDER, A::AddBorder),
+                        (texts::ADD_IMAGE, A::AddImage),
+                        (texts::ADD_TEXT, A::AddText),
+                        (texts::ADD_ERASER, A::AddEraser),
+                    ] {
+                        if menu_item(ui, &texts::menu_add(label), "", true) {
+                            layer_action = a;
+                        }
+                    }
+                    ui.separator();
                     if menu_item(ui, texts::MENU_DUPLICATE, "Ctrl+D", layer) {
                         edit_action = layer_editor::EditorAction::Duplicate;
                     }
                     if menu_item(ui, texts::MENU_DELETE, "Suppr", layer) {
                         edit_action = layer_editor::EditorAction::Delete;
-                    }
-                    ui.separator();
-                    if menu_item(ui, texts::SEL_CLEAR, "Échap", layer || selection) {
-                        deselect = true;
                     }
                 });
             }
@@ -3807,6 +3842,8 @@ impl EditorApp {
             }
         }
         self.handle_editor_action(edit_action);
+        let ctx = ui.ctx().clone();
+        self.handle_livery_action(&ctx, layer_action);
         if save {
             self.save_doc();
         }
@@ -4200,12 +4237,28 @@ impl EditorApp {
         let screen = ctx.content_rect();
         let resp = egui::Area::new(egui::Id::unique("help-popup"))
             .order(egui::Order::Foreground)
-            .fixed_pos(egui::pos2(screen.right() - 392.0, 56.0))
+            .fixed_pos(egui::pos2(screen.right() - 420.0, 46.0))
             .show(ctx, |ui| {
                 theme::popup_frame().show(ui, |ui| {
-                    ui.set_width(350.0);
-                    ui.label(RichText::new(texts::HELP).font(theme::semibold(13.5)));
-                    ui.add_space(6.0);
+                    ui.set_width(380.0);
+                    widgets::section(ui, texts::GETTING_STARTED_TITLE);
+                    for (n, step) in texts::GETTING_STARTED.iter().enumerate() {
+                        ui.horizontal_top(|ui| {
+                            ui.label(
+                                RichText::new(format!("{}", n + 1))
+                                    .font(theme::semibold(12.5))
+                                    .color(theme::ACCENT),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(*step).size(12.5).color(theme::TEXT),
+                                )
+                                .wrap(),
+                            );
+                        });
+                    }
+                    widgets::section(ui, texts::HELP);
+                    ui.add_space(2.0);
                     egui::Grid::new("shortcuts")
                         .num_columns(2)
                         .spacing([16.0, 7.0])
@@ -4854,7 +4907,7 @@ impl eframe::App for EditorApp {
                     let full = ui.max_rect();
                     let mut view = full;
                     if let Some(doc) = &self.doc {
-                        let strip = Rect::from_min_size(full.min, Vec2::new(40.0, full.height()));
+                        let strip = Rect::from_min_size(full.min, Vec2::new(54.0, full.height()));
                         ui.painter().rect_filled(strip, 0.0, theme::PANEL);
                         ui.painter().vline(
                             strip.right(),
@@ -4862,7 +4915,7 @@ impl eframe::App for EditorApp {
                             egui::Stroke::new(1.0, theme::BORDER),
                         );
                         ui.scope_builder(
-                            egui::UiBuilder::new().max_rect(strip.shrink2(Vec2::new(5.0, 6.0))),
+                            egui::UiBuilder::new().max_rect(strip.shrink2(Vec2::new(4.0, 6.0))),
                             |ui| self.paint.toolbar(ui),
                         );
                         view.min.x = strip.right() + 1.0;
@@ -4984,13 +5037,20 @@ impl eframe::App for EditorApp {
                 .set_selection(&ctx, self.paint.selection.as_ref());
             self.shown_selection = self.paint.selection_gen;
         }
-        // Escape: nothing selected any more.
-        if self.paint.selection.is_some()
+        // Escape: nothing selected any more; then, back to the selection tool.
+        if self.doc.is_some()
             && self.paint.pen.is_none()
+            && self.paint.stroke.is_none()
+            && !self.help_open
             && !ctx.egui_wants_keyboard_input()
+            && (self.paint.selection.is_some() || self.paint.tool != paint::Tool::Select)
             && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            self.set_selection(None);
+            if self.paint.selection.is_some() {
+                self.set_selection(None);
+            } else {
+                self.paint.tool = paint::Tool::Select;
+            }
         }
         self.handle_path_events(path_events);
         self.pen_keys(&ctx);
@@ -6234,6 +6294,22 @@ mod tests {
         click(&mut h, "Raccoon Racing");
         wait_until_open(&mut h);
         shot(&mut h, "tour_1_open");
+        // Easy to pick up: the Calque menu adds a layer, Escape brings the selection tool
+        // back, a right-click on a layer removes it.
+        click(&mut h, texts::MENU_LAYER);
+        click(&mut h, &texts::menu_add(texts::ADD_FILL));
+        h.run_steps(2);
+        assert_eq!(h.state().doc.as_ref().unwrap().project.layers.len(), 1);
+        h.state_mut().paint.tool = paint::Tool::Brush;
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        assert_eq!(h.state().paint.tool, paint::Tool::Select);
+        let first = h.state().doc.as_ref().unwrap().project.layers[0].id;
+        let egui_ctx = h.ctx.clone();
+        h.state_mut()
+            .handle_livery_action(&egui_ctx, livery_panel::LiveryAction::Delete(first));
+        h.run_steps(2);
+        assert!(h.state().doc.as_ref().unwrap().project.layers.is_empty());
         // A few layers, as a livery in progress has.
         let piece = {
             let app = h.state();

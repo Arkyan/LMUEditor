@@ -84,7 +84,8 @@ pièce » et « Retirer le carbone ». Ce qui est sous le curseur (pièce, mati�
 du template) s'affiche dans la barre du bas, comme le mode d'emploi de l'outil en main. En
 haut, la barre de menus : « Fichier » (mes livrées, ouvrir un template, enregistrer, exporter,
 envoyer au jeu, dossier de la livrée, dossiers du jeu), « Édition » (annuler, rétablir,
-historique, dupliquer ou supprimer le calque, désélectionner), « Affichage » (livrée, matières,
+historique, désélectionner), « Calque » (tout ce qui s'ajoute : aplat, zone, bande, liseré, image,
+texte, gomme à carbone ; dupliquer ou supprimer le calque sélectionné), « Affichage » (livrée, matières,
 contours des pièces, maillage, épingles ; touches L, M, P, W, E) et « Aide » ; puis le nom de la
 livrée (un point quand elle a des modifications non enregistrées), annuler / rétablir /
 historique, le zoom et « Envoyer au jeu ». Les icônes sont celles de Phosphor (licence MIT),
@@ -125,7 +126,11 @@ Dans l'onglet « Livrée », « Ajouter » propose :
   un contour et une ombre.
 
 **Outils de dessin** (la barre à gauche de la texture, livrée ouverte) : on peint soi-même sur
-la texture, le maillage (`W`) affiché ou non.
+la texture, le maillage (`W`) affiché ou non. Chaque outil porte son nom sous son icône, ils
+sont rangés par groupes (sélection, peinture, zones, formes, notes), et `Échap` ramène à l'outil
+de sélection. Une livrée vide propose par où commencer (couleur de base, logo, livrée existante) ;
+« Aide › Raccourcis » ouvre une prise en main en cinq étapes. Un clic droit sur un calque le
+duplique, le supprime ou le range dans un dossier.
 
 | Outil | Touche | Ce qu'il fait |
 | --- | --- | --- |
