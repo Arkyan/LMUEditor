@@ -715,6 +715,7 @@ impl Plan {
             material,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         };
         let mut layers = Vec::new();
         if let Some(color) = self.base {
@@ -1169,6 +1170,7 @@ mod tests {
             material: None,
             mirror: Some(MirrorCopy::default()),
             material_only: false,
+            style: Default::default(),
         };
         let mut img = blue(N as usize);
         let (own, copy) =

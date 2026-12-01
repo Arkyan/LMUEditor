@@ -227,6 +227,194 @@ pub struct EditLayer {
     /// paint over the template's carbon, the livery's colours left as they are).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub material_only: bool,
+    /// How it is drawn beyond its shape: a gradient, cut to the layer below.
+    #[serde(default, skip_serializing_if = "Style::is_plain")]
+    pub style: Style,
+}
+
+/// How a layer is drawn beyond its own shape and colour.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Style {
+    /// Its colours replaced by a gradient (its shape kept).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<Gradient>,
+    /// Drawn only where the layer just below it draws (a clipping mask): a pattern or a
+    /// gradient inside a stripe, a logo cut to a band.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub clip_below: bool,
+}
+
+impl Style {
+    pub fn is_plain(&self) -> bool {
+        *self == Style::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GradientKind {
+    /// Along a direction (`angle`).
+    #[default]
+    Linear,
+    /// From the centre of what the layer draws outwards.
+    Radial,
+}
+
+/// A colour of a gradient, at `at` (0 to 1) along it.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Stop {
+    pub at: f32,
+    pub color: [u8; 3],
+    /// 0 to 1: a gradient can fade out.
+    #[serde(default = "one")]
+    pub alpha: f32,
+}
+
+/// A gradient over what a layer draws, from one side of its box to the other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Gradient {
+    #[serde(default)]
+    pub kind: GradientKind,
+    /// Linear: its direction in degrees, clockwise, 0 = from left to right, 90 = top to bottom.
+    #[serde(default)]
+    pub angle: f32,
+    /// At least two, in order of `at`.
+    pub stops: Vec<Stop>,
+}
+
+impl Gradient {
+    /// Colour and opacity at `t` (0 to 1).
+    pub fn at(&self, t: f32) -> ([f32; 3], f32) {
+        let t = t.clamp(0.0, 1.0);
+        let stops = &self.stops;
+        let Some(first) = stops.first() else {
+            return ([0.0; 3], 1.0);
+        };
+        let c = |s: &Stop| s.color.map(|v| v as f32);
+        if t <= first.at {
+            return (c(first), first.alpha);
+        }
+        for w in stops.windows(2) {
+            let (a, b) = (&w[0], &w[1]);
+            if t <= b.at {
+                let k = if b.at > a.at {
+                    (t - a.at) / (b.at - a.at)
+                } else {
+                    1.0
+                };
+                let (ca, cb) = (c(a), c(b));
+                return (
+                    [0, 1, 2].map(|i| ca[i] + (cb[i] - ca[i]) * k),
+                    a.alpha + (b.alpha - a.alpha) * k,
+                );
+            }
+        }
+        let last = stops.last().unwrap_or(first);
+        (c(last), last.alpha)
+    }
+
+    /// Paints over `pixels` (a placed raster), their alpha kept as the shape.
+    fn paint(&self, (x0, y0, w, h): (i32, i32, u32, u32), pixels: &mut [u8]) {
+        // Where each texel is along the gradient: projected on its direction over the box,
+        // or its distance from the box's centre.
+        let (cx, cy) = (x0 as f32 + w as f32 / 2.0, y0 as f32 + h as f32 / 2.0);
+        let (sin, cos) = self.angle.to_radians().sin_cos();
+        let half = (w as f32 * cos.abs() + h as f32 * sin.abs()) / 2.0;
+        let radius = ((w * w + h * h) as f32).sqrt() / 2.0;
+        // Ordered dither (4 x 4), a quarter of a level: no bands in a long gradient.
+        const BAYER: [f32; 16] = [
+            0.0, 8.0, 2.0, 10.0, 12.0, 4.0, 14.0, 6.0, 3.0, 11.0, 1.0, 9.0, 15.0, 7.0, 13.0, 5.0,
+        ];
+        pixels
+            .par_chunks_mut(w as usize * 4)
+            .enumerate()
+            .for_each(|(row, line)| {
+                let y = y0 as f32 + row as f32 + 0.5;
+                for (col, p) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    if p[3] == 0 {
+                        continue;
+                    }
+                    let x = x0 as f32 + col as f32 + 0.5;
+                    let t = match self.kind {
+                        GradientKind::Linear => {
+                            ((x - cx) * cos + (y - cy) * sin) / (2.0 * half.max(0.5)) + 0.5
+                        }
+                        GradientKind::Radial => {
+                            ((x - cx).powi(2) + (y - cy).powi(2)).sqrt() / radius.max(0.5)
+                        }
+                    };
+                    let (c, a) = self.at(t);
+                    let d = BAYER[(row % 4) * 4 + col % 4] / 16.0 - 0.47;
+                    for k in 0..3 {
+                        p[k] = (c[k] + d).round().clamp(0.0, 255.0) as u8;
+                    }
+                    p[3] = (p[3] as f32 * a.clamp(0.0, 1.0)).round() as u8;
+                }
+            });
+    }
+}
+
+/// A raster as placed pixels, a fill turned into its pixels: x0, y0, width, height, RGBA.
+pub fn raster_pixels(r: &Raster, pieces: &Pieces) -> Option<(i32, i32, u32, u32, Vec<u8>)> {
+    match r {
+        Raster::Pixels {
+            x0,
+            y0,
+            w,
+            h,
+            pixels,
+        } => Some((*x0, *y0, *w, *h, pixels.clone())),
+        Raster::Fill { rgba, rect, .. } => {
+            let (w, h) = (
+                rect[2].saturating_sub(rect[0]),
+                rect[3].saturating_sub(rect[1]),
+            );
+            let mut px = vec![0u8; (w * h * 4) as usize];
+            px.par_chunks_mut(w as usize * 4)
+                .enumerate()
+                .for_each(|(row, line)| {
+                    let y = rect[1] + row as u32;
+                    for (col, p) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                        let a = r.alpha_at(rect[0] + col as u32, y, &pieces.labels, pieces.size);
+                        if a > 0 {
+                            *p = [rgba[0], rgba[1], rgba[2], a];
+                        }
+                    }
+                });
+            Some((rect[0] as i32, rect[1] as i32, w, h, px))
+        }
+        Raster::Material(_) => None,
+    }
+}
+
+/// `r` drawn only where `below` draws (its alpha times the one of `below`).
+pub fn clip_to(r: &Raster, below: &Raster, pieces: &Pieces) -> Option<Raster> {
+    let (x0, y0, w, h, mut px) = raster_pixels(r, pieces)?;
+    let n = pieces.size as i32;
+    px.par_chunks_mut(w as usize * 4)
+        .enumerate()
+        .for_each(|(row, line)| {
+            let y = y0 + row as i32;
+            for (col, p) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let x = x0 + col as i32;
+                if p[3] == 0 {
+                    continue;
+                }
+                let b = if x < 0 || y < 0 || x >= n || y >= n {
+                    0
+                } else {
+                    below.alpha_at(x as u32, y as u32, &pieces.labels, pieces.size)
+                };
+                p[3] = (p[3] as u32 * b as u32 / 255) as u8;
+            }
+        });
+    Some(Raster::Pixels {
+        x0,
+        y0,
+        w,
+        h,
+        pixels: px,
+    })
 }
 
 /// An angle in (-180, 180].
@@ -481,6 +669,30 @@ impl Raster {
     }
 }
 
+fn is_svg(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("svg"))
+}
+
+/// An SVG drawn `w` × `h` (stretched to it), straight alpha.
+fn render_svg(tree: &resvg::usvg::Tree, w: u32, h: u32) -> image::RgbaImage {
+    let size = tree.size();
+    let Some(mut pixmap) = resvg::tiny_skia::Pixmap::new(w.max(1), h.max(1)) else {
+        return image::RgbaImage::new(w.max(1), h.max(1));
+    };
+    let t = resvg::tiny_skia::Transform::from_scale(
+        w as f32 / size.width().max(1e-3),
+        h as f32 / size.height().max(1e-3),
+    );
+    resvg::render(tree, t, &mut pixmap.as_mut());
+    let mut img = image::RgbaImage::new(w.max(1), h.max(1));
+    for (d, p) in img.pixels_mut().zip(pixmap.pixels()) {
+        let c = p.demultiply();
+        d.0 = [c.red(), c.green(), c.blue(), c.alpha()];
+    }
+    img
+}
+
 /// Decoded images and fonts of a livery, kept between frames.
 #[derive(Default)]
 pub struct Assets {
@@ -490,6 +702,8 @@ pub struct Assets {
     /// Images prepared (background removed, recoloured) and scaled: (file, prep, w, h).
     scaled: HashMap<(PathBuf, Prep, u32, u32), Arc<image::RgbaImage>>,
     fonts: HashMap<PathBuf, Arc<FontVec>>,
+    /// Vector images (SVG), drawn at the size they are shown.
+    svgs: HashMap<PathBuf, Arc<resvg::usvg::Tree>>,
     /// Distances to the edges of a piece, for borders: (piece, edges).
     distances: HashMap<(u16, crate::border::Edges), Option<Arc<crate::border::Distances>>>,
 }
@@ -575,6 +789,9 @@ impl Assets {
 
     pub fn image(&mut self, file: &str) -> Result<Arc<image::RgbaImage>, EditError> {
         let path = self.path(file);
+        if is_svg(&path) {
+            return self.svg_image(&path);
+        }
         let stamp = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         if let Some((s, img)) = self.images.get(&path)
             && *s == stamp
@@ -607,6 +824,11 @@ impl Assets {
         if let Some(img) = self.scaled.get(&key) {
             return Ok(img.clone());
         }
+        // A vector image is drawn at that size: sharp at any size.
+        let src = match self.svgs.get(&key.0) {
+            Some(tree) if src.dimensions() != (w, h) => Arc::new(render_svg(tree, w, h)),
+            _ => src,
+        };
         let src = if prep == Prep::default() {
             src
         } else {
@@ -631,6 +853,36 @@ impl Assets {
             self.scaled.clear();
         }
         self.scaled.insert(key, img.clone());
+        Ok(img)
+    }
+
+    /// An SVG file drawn at its own size (its longest side at least 1024 pixels).
+    fn svg_image(&mut self, path: &Path) -> Result<Arc<image::RgbaImage>, EditError> {
+        let stamp = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+        if let Some((s, img)) = self.images.get(path)
+            && *s == stamp
+            && self.svgs.contains_key(path)
+        {
+            return Ok(img.clone());
+        }
+        let data = std::fs::read(path).map_err(|e| EditError::Io(path.to_path_buf(), e))?;
+        let mut opt = resvg::usvg::Options {
+            resources_dir: path.parent().map(Path::to_path_buf),
+            ..Default::default()
+        };
+        opt.fontdb_mut().load_system_fonts();
+        let tree = resvg::usvg::Tree::from_data(&data, &opt)
+            .map_err(|e| EditError::Image(path.to_path_buf(), e.to_string()))?;
+        let size = tree.size();
+        let k = (1024.0 / size.width().max(size.height()).max(1.0)).max(1.0);
+        let (w, h) = (
+            (size.width() * k).round().max(1.0) as u32,
+            (size.height() * k).round().max(1.0) as u32,
+        );
+        let img = Arc::new(render_svg(&tree, w, h));
+        self.scaled.retain(|k, _| k.0 != path);
+        self.svgs.insert(path.to_path_buf(), Arc::new(tree));
+        self.images.insert(path.to_path_buf(), (stamp, img.clone()));
         Ok(img)
     }
 
@@ -1442,6 +1694,25 @@ pub fn rasterize(
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
     };
+    // A gradient instead of its colours, its shape kept.
+    let raster = match &layer.style.gradient {
+        Some(g) if !layer.material_only && !g.stops.is_empty() => {
+            match raster_pixels(&raster, pieces) {
+                Some((x0, y0, w, h, mut px)) => {
+                    g.paint((x0, y0, w, h), &mut px);
+                    Raster::Pixels {
+                        x0,
+                        y0,
+                        w,
+                        h,
+                        pixels: px,
+                    }
+                }
+                None => raster,
+            }
+        }
+        _ => raster,
+    };
     // Its material only: the shape for the region map, nothing on the texture.
     Ok(Some(if layer.material_only {
         Raster::Material(Box::new(raster))
@@ -1602,7 +1873,126 @@ mod tests {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         }
+    }
+
+    #[test]
+    fn a_gradient_recolours_a_layer_and_can_fade_out() {
+        let p = pieces();
+        let mut assets = Assets::default();
+        let mut l = layer(Kind::Fill {
+            color: [0, 0, 0],
+            piece: Some(1),
+            area: None,
+        });
+        // Piece 1 spans x 2..8: red on the left, blue and transparent on the right.
+        l.style.gradient = Some(Gradient {
+            kind: GradientKind::Linear,
+            angle: 0.0,
+            stops: vec![
+                Stop {
+                    at: 0.0,
+                    color: [255, 0, 0],
+                    alpha: 1.0,
+                },
+                Stop {
+                    at: 1.0,
+                    color: [0, 0, 255],
+                    alpha: 0.0,
+                },
+            ],
+        });
+        let r = rasterize(&l, &p, &mut assets).unwrap().unwrap();
+        let (x0, y0, w, _, px) = raster_pixels(&r, &p).unwrap();
+        let at = |x: i32, y: i32| {
+            let i = (((y - y0) as u32 * w + (x - x0) as u32) * 4) as usize;
+            [px[i], px[i + 1], px[i + 2], px[i + 3]]
+        };
+        let (left, right) = (at(2, 5), at(7, 5));
+        assert!(left[0] > 200 && left[2] < 50 && left[3] > 200, "{left:?}");
+        assert!(
+            right[2] > 150 && right[0] < 100 && right[3] < 60,
+            "{right:?}"
+        );
+        // Off the piece: still nothing.
+        assert_eq!(r.alpha_at(9, 5, &p.labels, p.size), 0);
+        assert_eq!(r.alpha_at(1, 5, &p.labels, p.size), 0);
+        // Radial: the middle is the first stop.
+        let g = Gradient {
+            kind: GradientKind::Radial,
+            angle: 0.0,
+            stops: vec![
+                Stop {
+                    at: 0.0,
+                    color: [0, 255, 0],
+                    alpha: 1.0,
+                },
+                Stop {
+                    at: 1.0,
+                    color: [0, 0, 0],
+                    alpha: 1.0,
+                },
+            ],
+        };
+        assert_eq!(g.at(0.0).0, [0.0, 255.0, 0.0]);
+        assert_eq!(g.at(0.5).0, [0.0, 127.5, 0.0]);
+    }
+
+    #[test]
+    fn an_svg_logo_is_drawn_sharp_at_its_size() {
+        let dir = std::env::temp_dir().join(format!("lmueditor-svg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("logo.svg"),
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">
+                <rect x="0" y="0" width="10" height="10" fill="#ff0000"/>
+                <rect x="10" y="0" width="10" height="10" fill="#0000ff"/></svg>"##,
+        )
+        .unwrap();
+        let mut assets = Assets::new(&dir);
+        let natural = assets.image("logo.svg").unwrap();
+        assert_eq!(natural.dimensions(), (1024, 512));
+        // At 200 px wide: drawn at that size, a sharp edge in the middle.
+        let img = assets
+            .scaled("logo.svg", Prep::default(), 200, 100)
+            .unwrap();
+        assert_eq!(img.dimensions(), (200, 100));
+        assert_eq!(img.get_pixel(99, 50).0, [255, 0, 0, 255]);
+        assert_eq!(img.get_pixel(100, 50).0, [0, 0, 255, 255]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_clipped_layer_draws_only_on_the_one_below() {
+        let p = pieces();
+        let mut assets = Assets::default();
+        // Below: piece 2 only. Above: every piece, cut to it.
+        let below = rasterize(
+            &layer(Kind::Fill {
+                color: [0, 0, 0],
+                piece: Some(2),
+                area: None,
+            }),
+            &p,
+            &mut assets,
+        )
+        .unwrap()
+        .unwrap();
+        let above = rasterize(
+            &layer(Kind::Fill {
+                color: [9, 9, 9],
+                piece: None,
+                area: None,
+            }),
+            &p,
+            &mut assets,
+        )
+        .unwrap()
+        .unwrap();
+        let cut = clip_to(&above, &below, &p).unwrap();
+        assert_eq!(cut.alpha_at(10, 5, &p.labels, p.size), 255);
+        assert_eq!(cut.alpha_at(4, 5, &p.labels, p.size), 0);
     }
 
     #[test]

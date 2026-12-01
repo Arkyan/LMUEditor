@@ -820,3 +820,19 @@ pub const ERASER_NEEDS_DRAWING: &str =
 pub const BUCKET_OFF_PIECE: &str = "Cliquez sur une pièce de la voiture.";
 pub const PAINT_NEEDS_LIVERY: &str =
     "Les outils de dessin peignent dans une livrée : ouvrez ou créez-en une depuis l'accueil.";
+
+// ------------------------------------------------------------------ layer style
+
+pub const FIELD_GRADIENT: &str = "Dégradé";
+pub const GRADIENT_ON: &str = "Couleurs en dégradé";
+pub const GRADIENT_HINT: &str = "Remplace les couleurs du calque par un dégradé (sa forme reste) : d'une couleur à une autre, ou vers le transparent pour un fondu";
+pub const GRADIENT_LINEAR: &str = "Linéaire";
+pub const GRADIENT_RADIAL: &str = "Radial";
+pub const GRADIENT_ANGLE_HINT: &str = "Sens du dégradé : 0° de gauche à droite, 90° de haut en bas";
+pub const FIELD_GRADIENT_STOPS: &str = "Couleurs";
+pub const GRADIENT_AT_HINT: &str =
+    "Où est cette couleur le long du dégradé (0 % au début, 100 % à la fin)";
+pub const GRADIENT_ALPHA_HINT: &str =
+    "Opacité de cette couleur : 0 % pour un fondu vers le transparent";
+pub const CLIP_BELOW: &str = "Limiter au calque du dessous";
+pub const CLIP_BELOW_HINT: &str = "Masque d'écrêtage : ce calque n'apparaît que là où le calque juste en dessous dessine (un motif ou un dégradé dans une bande, un logo coupé à une zone)";

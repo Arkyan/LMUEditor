@@ -56,6 +56,15 @@ struct Cached {
     copy: Option<Arc<Raster>>,
     /// Size before rotation (images and text), for the handles.
     size: Option<(f32, f32)>,
+    /// Cut to the layer below (`style.clip_below`): for the rasters below (their addresses),
+    /// its raster and its copy's.
+    clipped: Option<Clipped>,
+}
+
+type Clipped = ((usize, usize), Option<Arc<Raster>>, Option<Arc<Raster>>);
+
+fn addr(r: &Option<Arc<Raster>>) -> usize {
+    r.as_ref().map_or(0, |a| Arc::as_ptr(a) as usize)
 }
 
 #[derive(Default)]
@@ -116,6 +125,8 @@ impl Editing {
             return Ok(None);
         }
         let mut rasters = Vec::new();
+        // The rasters of the layer just below (a clipping mask is cut to them).
+        let mut below: (Option<Arc<Raster>>, Option<Arc<Raster>>) = (None, None);
         for layer in layers {
             let cached = self.cache.get(&layer.id).filter(|c| c.layer == *layer);
             let (raster, copy) = match cached {
@@ -139,11 +150,32 @@ impl Editing {
                             raster: raster.clone(),
                             copy: copy.clone(),
                             size,
+                            clipped: None,
                         },
                     );
                     (raster, copy)
                 }
             };
+            let (raster, copy) = if layer.style.clip_below && !layer.material_only {
+                let key = (addr(&below.0), addr(&below.1));
+                let c = self.cache.get_mut(&layer.id).expect("cached above");
+                match &c.clipped {
+                    Some((k, r, cp)) if *k == key => (r.clone(), cp.clone()),
+                    _ => {
+                        let cut = |r: &Option<Arc<Raster>>, b: &Option<Arc<Raster>>| {
+                            let (r, b) = (r.as_ref()?, b.as_ref()?);
+                            edit::clip_to(r, b, pieces).map(Arc::new)
+                        };
+                        let r = cut(&raster, &below.0);
+                        let cp = cut(&copy, &below.1);
+                        c.clipped = Some((key, r.clone(), cp.clone()));
+                        (r, cp)
+                    }
+                }
+            } else {
+                (raster, copy)
+            };
+            below = (raster.clone(), copy.clone());
             match &self.preview {
                 Some(Preview::Replace { id, raster }) if *id == layer.id => {
                     rasters.push(raster.clone());
@@ -195,10 +227,15 @@ impl Editing {
             .iter()
             .flat_map(|l| {
                 let c = self.cache.get(&l.id);
-                [c.and_then(|c| c.raster.clone()), c.and_then(|c| c.copy.clone())]
-                    .into_iter()
-                    .flatten()
-                    .map(|r| (r, l.region_use()))
+                let (r, cp) = match c {
+                    Some(c) if l.style.clip_below && !l.material_only => match &c.clipped {
+                        Some((_, r, cp)) => (r.clone(), cp.clone()),
+                        None => (None, None),
+                    },
+                    Some(c) => (c.raster.clone(), c.copy.clone()),
+                    None => (None, None),
+                };
+                [r, cp].into_iter().flatten().map(|r| (r, l.region_use()))
             })
             .unzip()
     }
@@ -477,6 +514,7 @@ mod tests {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         }
     }
 

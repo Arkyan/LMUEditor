@@ -257,6 +257,7 @@ mod tests {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         }
     }
 

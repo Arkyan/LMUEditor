@@ -691,6 +691,39 @@ fn row(
     };
     // Kind, with the fill's colour as a swatch.
     let icon_c = egui::pos2(rect.left() + 44.0, rect.center().y);
+    // Cut to the layer below: a hook pointing down to it.
+    if l.style.clip_below {
+        let x = icon_c.x - 13.0;
+        let stroke = egui::Stroke::new(1.4, theme::ACCENT);
+        painter.line_segment(
+            [
+                egui::pos2(x + 4.0, rect.center().y - 4.0),
+                egui::pos2(x, rect.center().y - 4.0),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(x, rect.center().y - 4.0),
+                egui::pos2(x, rect.center().y + 7.0),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(x - 3.0, rect.center().y + 4.0),
+                egui::pos2(x, rect.center().y + 7.0),
+            ],
+            stroke,
+        );
+        painter.line_segment(
+            [
+                egui::pos2(x + 3.0, rect.center().y + 4.0),
+                egui::pos2(x, rect.center().y + 7.0),
+            ],
+            stroke,
+        );
+    }
     match &l.kind {
         // Its material only: no colour of its own.
         _ if l.material_only => {
@@ -791,6 +824,7 @@ mod tests {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         }
     }
 

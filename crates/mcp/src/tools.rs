@@ -140,8 +140,8 @@ pub struct LayerArgs {
     /// piece's edges). 0 = every piece. Default for a new image or text: none (any piece).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub piece: Option<u16>,
-    /// Image: path of a PNG, JPEG, TGA or BMP on this computer; it is copied into the
-    /// livery's sources folder.
+    /// Image: path of an SVG (vector: sharp at any size, the best for a logo), PNG, JPEG,
+    /// TGA or BMP on this computer; it is copied into the livery's sources folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file: Option<String>,
     /// Text: what it says (several lines with \n, centred).
@@ -265,6 +265,37 @@ pub struct LayerArgs {
     /// axis, like the nose, bumpers, bonnet, roof), "turned" (180 - rotation) or "same".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mirror_turn: Option<String>,
+    /// The layer's colours replaced by a gradient (its shape kept): {"type": "linear" or
+    /// "radial", "angle": degrees (0 = left to right, 90 = top to bottom), "stops": [{"at": 0 to
+    /// 1, "color": "#rrggbb", "alpha": 0 to 1}]} across the box of what it draws. A stop with
+    /// alpha 0 makes a fade to transparent. "stops": [] removes the gradient.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient: Option<GradientArgs>,
+    /// Drawn only where the layer just below it draws (a clipping mask): a gradient or a
+    /// pattern inside a stripe, a logo cut to a band. Put it just above that layer (`above`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_below: Option<bool>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct GradientArgs {
+    /// "linear" (default) or "radial".
+    #[serde(rename = "type", default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle: Option<f32>,
+    pub stops: Vec<StopArgs>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct StopArgs {
+    /// 0 to 1 along the gradient.
+    pub at: f32,
+    /// "#rrggbb"
+    pub color: String,
+    /// 0 to 1 (default 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alpha: Option<f32>,
 }
 
 /// One band of a border.

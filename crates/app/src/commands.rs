@@ -393,6 +393,37 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
     if let Some(only) = a.material_only {
         layer.material_only = only;
     }
+    if let Some(g) = &a.gradient {
+        layer.style.gradient = if g.stops.is_empty() {
+            None
+        } else {
+            let kind = match g.kind.as_deref().map(str::trim).unwrap_or("linear") {
+                "linear" | "" => edit::GradientKind::Linear,
+                "radial" => edit::GradientKind::Radial,
+                other => return Err(format!("gradient type {other:?}: linear or radial")),
+            };
+            let mut stops = g
+                .stops
+                .iter()
+                .map(|s| {
+                    Ok(edit::Stop {
+                        at: s.at.clamp(0.0, 1.0),
+                        color: parse_color(&s.color)?,
+                        alpha: s.alpha.unwrap_or(1.0).clamp(0.0, 1.0),
+                    })
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            stops.sort_by(|a, b| a.at.total_cmp(&b.at));
+            Some(edit::Gradient {
+                kind,
+                angle: g.angle.unwrap_or(0.0),
+                stops,
+            })
+        };
+    }
+    if let Some(c) = a.clip_below {
+        layer.style.clip_below = c;
+    }
     if let Some(m) = &a.material {
         layer.set_region_material(parse_material(m)?);
     }
@@ -573,6 +604,7 @@ pub fn new_layer(
         material: None,
         mirror: None,
         material_only: false,
+        style: Default::default(),
     };
     // The piece is already applied; the rest of the fields are details.
     let details = LayerArgs {
@@ -827,6 +859,7 @@ pub fn draw_on(
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         },
     };
     if let Kind::Image {

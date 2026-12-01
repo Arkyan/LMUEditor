@@ -112,7 +112,8 @@ Dans l'onglet « Livrée », « Ajouter » propose :
   (type `path`) et `piece_edge`, qui donne les points du bord d'une pièce entre deux endroits.
 - **Dessin** : ce que peignent les outils de dessin (voir ci-dessous), une image de
   `sources\dessins\` posée pixel pour pixel sur la texture.
-- **Image** : un logo (PNG, JPEG, TGA), copié dans `sources\`, posé au point le plus dégagé de
+- **Image** : un logo (SVG, PNG, JPEG, TGA ; un SVG est redessiné à la taille du calque, net à
+  toutes les tailles), copié dans `sources\`, posé au point le plus dégagé de
   la pièce sélectionnée et limité à cette pièce. Options : retirer son fond uni, le recolorer
   d'une seule couleur, un contour (le bord blanc d'un autocollant), une ombre.
 - **Texte** : une police Windows (Arial Black, Impact, Bahnschrift…), sa taille, sa couleur,
@@ -138,6 +139,16 @@ sur les pièces voisines de la texture, qui sont ailleurs sur la voiture. `Maj` 
 ligne droite depuis le dernier point ; la molette zoome, `Espace` + glisser ou le clic molette
 déplacent la vue. Ce qui est peint va dans le calque de dessin sélectionné, sinon dans un
 nouveau calque « Dessin » ; chaque trait s'annule avec `Ctrl+Z`.
+
+**Dégradé** (inspecteur, sous l'opacité, pour tout calque) : les couleurs du calque deviennent
+un dégradé linéaire (avec un angle) ou radial, sur autant de couleurs que voulu, chacune avec son
+opacité : un fondu vers le transparent se fait en mettant la dernière à 0 %. La forme du calque
+reste (un texte, un tracé, un liseré en dégradé), et un léger tramage évite les bandes en jeu.
+
+**Limiter au calque du dessous** (masque d'écrêtage) : le calque n'apparaît que là où le calque
+juste en dessous dessine, comme dans Photoshop : une rayure, un motif ou un dégradé dans une bande,
+un logo coupé à une zone. Une petite flèche le signale dans la liste. Claude a les mêmes réglages
+(`gradient`, `clip_below` de `add_layer` et `update_layer`).
 
 **Taille maximale** (bouton à côté de la largeur, de la taille ou des dimensions) : le calque
 prend la plus grande taille que sa pièce permet autour de sa position, avec 12 px de marge

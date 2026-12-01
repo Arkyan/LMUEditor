@@ -330,6 +330,140 @@ fn mirror_field(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext, ac
     });
 }
 
+/// The main colour of a layer (a gradient starts from it).
+fn main_color(kind: &Kind) -> [u8; 3] {
+    match kind {
+        Kind::Fill { color, .. } | Kind::Zone { color, .. } | Kind::Text { color, .. } => *color,
+        Kind::Path { colors, .. } => colors.first().copied().unwrap_or([255, 255, 255]),
+        Kind::Border { bands, .. } => bands.first().map_or([255, 255, 255], |b| b.color),
+        Kind::Image { recolor, .. } => recolor.unwrap_or([255, 255, 255]),
+    }
+}
+
+/// A gradient instead of the layer's colours, and its clipping to the layer below.
+fn style_fields(ui: &mut egui::Ui, layer: &mut EditLayer, palette: &[[u8; 3]]) {
+    use lmueditor_core::edit::{Gradient, GradientKind, Stop};
+    if !layer.material_only {
+        let base = main_color(&layer.kind);
+        let mut on = layer.style.gradient.is_some();
+        field(ui, texts::FIELD_GRADIENT, |ui| {
+            if ui
+                .checkbox(&mut on, texts::GRADIENT_ON)
+                .on_hover_text(texts::GRADIENT_HINT)
+                .changed()
+            {
+                layer.style.gradient = on.then(|| Gradient {
+                    kind: GradientKind::Linear,
+                    angle: 0.0,
+                    stops: vec![
+                        Stop {
+                            at: 0.0,
+                            color: base,
+                            alpha: 1.0,
+                        },
+                        Stop {
+                            at: 1.0,
+                            color: base,
+                            alpha: 0.0,
+                        },
+                    ],
+                });
+            }
+        });
+        if let Some(g) = &mut layer.style.gradient {
+            field(ui, "", |ui| {
+                ui.selectable_value(&mut g.kind, GradientKind::Linear, texts::GRADIENT_LINEAR);
+                ui.selectable_value(&mut g.kind, GradientKind::Radial, texts::GRADIENT_RADIAL);
+                if g.kind == GradientKind::Linear {
+                    ui.add(
+                        egui::DragValue::new(&mut g.angle)
+                            .speed(1.0)
+                            .range(-180.0..=180.0)
+                            .suffix("°"),
+                    )
+                    .on_hover_text(texts::GRADIENT_ANGLE_HINT);
+                }
+            });
+            let many = g.stops.len() > 2;
+            let mut remove = None;
+            for (k, st) in g.stops.iter_mut().enumerate() {
+                field(
+                    ui,
+                    if k == 0 {
+                        texts::FIELD_GRADIENT_STOPS
+                    } else {
+                        ""
+                    },
+                    |ui| {
+                        let mut at = (st.at * 100.0).round();
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut at)
+                                    .range(0.0..=100.0)
+                                    .suffix(" %"),
+                            )
+                            .on_hover_text(texts::GRADIENT_AT_HINT)
+                            .changed()
+                        {
+                            st.at = at / 100.0;
+                        }
+                        let mut a = (st.alpha * 100.0).round();
+                        if ui
+                            .add(
+                                egui::DragValue::new(&mut a)
+                                    .range(0.0..=100.0)
+                                    .prefix("α ")
+                                    .suffix(" %"),
+                            )
+                            .on_hover_text(texts::GRADIENT_ALPHA_HINT)
+                            .changed()
+                        {
+                            st.alpha = a / 100.0;
+                        }
+                        let w = ui.available_width() - if many { 30.0 } else { 0.0 };
+                        ui.allocate_ui(Vec2::new(w.max(30.0), 26.0), |ui| {
+                            ui.horizontal(|ui| color(ui, &mut st.color, palette));
+                        });
+                        if many
+                            && widgets::icon_button(ui, theme::icon::CLOSE, texts::REMOVE_COLOR)
+                                .clicked()
+                        {
+                            remove = Some(k);
+                        }
+                    },
+                );
+            }
+            if let Some(k) = remove {
+                g.stops.remove(k);
+            }
+            g.stops.sort_by(|a, b| a.at.total_cmp(&b.at));
+            field(ui, "", |ui| {
+                if ui
+                    .button(RichText::new(texts::ADD_COLOR).size(12.0))
+                    .clicked()
+                {
+                    let last = g.stops.last().copied().unwrap_or(Stop {
+                        at: 1.0,
+                        color: base,
+                        alpha: 1.0,
+                    });
+                    // Halfway between the last two, the same colour: to change.
+                    let before = g.stops.iter().rev().nth(1).map_or(0.0, |s| s.at);
+                    g.stops.push(Stop {
+                        at: (before + last.at) / 2.0,
+                        ..last
+                    });
+                    g.stops.sort_by(|a, b| a.at.total_cmp(&b.at));
+                }
+            });
+        }
+    }
+    field(ui, "", |ui| {
+        ui.checkbox(&mut layer.style.clip_below, texts::CLIP_BELOW)
+            .on_hover_text(texts::CLIP_BELOW_HINT);
+    });
+}
+
 /// Material written into the region map.
 fn material_field(ui: &mut egui::Ui, layer: &mut EditLayer) {
     let current = layer.region_material();
@@ -719,6 +853,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
         );
         layer.opacity = pct / 100.0;
     });
+    style_fields(ui, layer, palette);
 
     // Less used: the copy on the other side, the material. Open when one of them is set.
     ui.add_space(6.0);

@@ -19,8 +19,9 @@ pub use state::{
 };
 pub use tools::{Backend, LmuTools};
 pub use tools::{
-    BandArgs, DrawArgs, DrawOpArgs, FillPieceArgs, FitLayerArgs, FolderArgs, LayerArgs,
-    LayerIdArgs, RemoveAnnotationsArgs, SetTemplateLayersArgs, UpdateLayerArgs,
+    BandArgs, DrawArgs, DrawOpArgs, FillPieceArgs, FitLayerArgs, FolderArgs, GradientArgs,
+    LayerArgs, LayerIdArgs, RemoveAnnotationsArgs, SetTemplateLayersArgs, StopArgs,
+    UpdateLayerArgs,
 };
 
 /// Port of the editor's MCP endpoint, overridable with `LMUEDITOR_MCP_PORT`.

@@ -1583,6 +1583,7 @@ impl EditorApp {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         };
         // The base colour goes under everything else.
         self.add_layer(layer, piece.is_none());
@@ -1608,6 +1609,7 @@ impl EditorApp {
                 material: Some(lmueditor_core::pieces::Material::Paint),
                 mirror: None,
                 material_only: true,
+                style: Default::default(),
             },
             false,
         );
@@ -1649,6 +1651,7 @@ impl EditorApp {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -1677,6 +1680,7 @@ impl EditorApp {
                 material: Some(lmueditor_core::pieces::Material::Paint),
                 mirror: None,
                 material_only: true,
+                style: Default::default(),
             },
             false,
         );
@@ -1709,6 +1713,7 @@ impl EditorApp {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -1775,6 +1780,7 @@ impl EditorApp {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -1788,7 +1794,7 @@ impl EditorApp {
         let Some(path) = rfd::FileDialog::new()
             .add_filter(
                 texts::DIALOG_FILTER_IMAGE,
-                &["png", "jpg", "jpeg", "tga", "bmp"],
+                &["png", "svg", "jpg", "jpeg", "tga", "bmp"],
             )
             .pick_file()
         else {
@@ -1832,6 +1838,7 @@ impl EditorApp {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -1860,6 +1867,7 @@ impl EditorApp {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -5030,6 +5038,7 @@ mod tests {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -5161,6 +5170,7 @@ mod tests {
                 material: None,
                 mirror: None,
                 material_only: false,
+                style: Default::default(),
             },
             false,
         );
@@ -5264,6 +5274,7 @@ mod tests {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         };
         h.state_mut().add_layer(layer.clone(), false);
         h.run_steps(3);
@@ -5373,6 +5384,7 @@ mod tests {
             material: None,
             mirror: None,
             material_only: false,
+            style: Default::default(),
         };
         let mut layers: Vec<EditLayer> = (1..=5).map(layer).collect();
         let mut all = Vec::new();
@@ -5931,6 +5943,62 @@ mod tests {
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
         h.run_steps(2);
         assert_eq!(library::load(&livery).unwrap().project.annotations.len(), 2);
+        // Batch 1: a band in a gradient, a stripe cut to it, a vector logo.
+        h.state_mut().paint.tool = paint::Tool::Select;
+        let band = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": rear, "x": 2190, "y": 1050,
+                    "width": 360, "height": 80, "color": "#ff0000", "name": "Bande dégradée",
+                    "gradient": {"type": "linear", "angle": 0, "stops": [
+                        {"at": 0, "color": "#ff0000"}, {"at": 1, "color": "#0000ff"}]}}),
+            )
+            .unwrap();
+        let stripe = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": rear, "x": 2190, "y": 1050,
+                    "width": 40, "height": 400, "color": "#ffffff", "rotation": 30,
+                    "name": "Rayure", "clip_below": true, "above": band["id"]}),
+            )
+            .unwrap();
+        assert_eq!(stripe["layer"]["style"]["clip_below"], true);
+        h.run_steps(3);
+        let left = px(&h, 2020, 1050).unwrap();
+        let right = px(&h, 2360, 1050).unwrap();
+        assert!(left[0] > 200 && left[2] < 60, "{left:?}");
+        assert!(right[2] > 200 && right[0] < 60, "{right:?}");
+        assert_eq!(px(&h, 2190, 1050), Some([255, 255, 255, 255]));
+        // Off the band, the stripe is cut.
+        assert_ne!(px(&h, 2190, 1150), Some([255, 255, 255, 255]));
+        let svg = root.join("logo.svg");
+        std::fs::write(
+            &svg,
+            r##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20">
+                <rect width="20" height="20" fill="#ffd21f"/>
+                <circle cx="30" cy="10" r="9" fill="#00b050"/></svg>"##,
+        )
+        .unwrap();
+        let logo = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "image", "file": svg, "piece": rear,
+                    "x": 2190, "y": 1300, "width": 300}),
+            )
+            .unwrap();
+        assert_eq!(logo["layer"]["file"], "sources/logo.svg");
+        h.run_steps(3);
+        // 300 x 150 from (2040, 1225): the square's edge at x 2190, sharp.
+        assert_eq!(px(&h, 2189, 1300), Some([255, 210, 31, 255]));
+        assert_ne!(px(&h, 2191, 1225 + 10), Some([255, 210, 31, 255]));
+        h.state_mut().doc.as_mut().unwrap().edit.selected = band["id"].as_u64().map(|v| v as u32);
+        h.state_mut().viewer.frame([1980, 960, 2400, 1400]);
+        h.run_steps(4);
+        shot(&mut h, "tour_14_style");
+        h.state_mut().doc.as_mut().unwrap().edit.selected = None;
         h.state_mut().paint.tool = paint::Tool::Bucket;
         h.state_mut().paint.bucket = paint::BucketMode::Inside;
         h.state_mut().viewer.frame([3060, 1080, 3540, 1480]);
