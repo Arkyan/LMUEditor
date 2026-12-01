@@ -129,9 +129,11 @@ la texture, le maillage (`W`) affiché ou non.
 | Gomme | `X` | efface sur le calque de dessin sélectionné |
 | Pot de peinture | `G` | remplit d'un clic : **dans les lignes** du maillage (sans les peindre), **lignes comprises** (la zone et les lignes qui l'entourent), **même couleur** (avec une tolérance) ou **pièce entière** |
 | Pipette | `I` | prend la couleur d'un pixel (`Alt` + clic avec les autres outils) |
+| Annoter pour Claude | `A` | des traits droits, comme à la règle (main levée en option), pour montrer quelque chose au Claude intégré : « un liseré le long de mon trait », « le logo ici ». Ils sont gardés avec la livrée, jamais exportés ; Claude les lit (`list_annotations`, leurs points servent tels quels à un tracé), les voit (`render_region`, overlay `annotations`) et peut les retirer (`remove_annotations`) |
 
 La barre du haut règle la couleur (avec celles de la livrée en un clic), la taille (`[` et `]`),
-l'opacité, la limite du pot de peinture, et « Rester dans la pièce » : le trait ne déborde pas
+l'opacité, la limite du pot de peinture, « Règle » (le crayon et le pinceau tracent des traits
+droits, `Maj` par pas de 15°) et « Rester dans la pièce » : le trait ne déborde pas
 sur les pièces voisines de la texture, qui sont ailleurs sur la voiture. `Maj` + clic trace une
 ligne droite depuis le dernier point ; la molette zoome, `Espace` + glisser ou le clic molette
 déplacent la vue. Ce qui est peint va dans le calque de dessin sélectionné, sinon dans un

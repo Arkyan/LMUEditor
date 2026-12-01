@@ -87,11 +87,13 @@ async fn tools_over_http_on_the_bmw() {
             "get_project",
             "get_selection",
             "get_view",
+            "list_annotations",
             "list_layers",
             "list_livery_layers",
             "list_pins",
             "piece_edge",
             "probe",
+            "remove_annotations",
             "remove_layer",
             "render_region",
             "set_template_layers",
@@ -206,6 +208,7 @@ async fn tools_over_http_on_the_bmw() {
             dir: PathBuf::from("C:/liveries/raccoon"),
             layers: Vec::new(),
             folders: Vec::new(),
+            annotations: Vec::new(),
         });
     }
     let p = json_of(&call("get_project", json!({})).await.unwrap());
@@ -286,6 +289,7 @@ async fn changes_are_handed_to_the_editor() {
             dir: PathBuf::from("C:/liveries/raccoon"),
             layers: Vec::new(),
             folders: Vec::new(),
+            annotations: Vec::new(),
         });
         let w = woken.clone();
         s.waker = Some(Arc::new(move || {

@@ -33,7 +33,9 @@ pub const INSTRUCTIONS: &str = "LMUEditor: the Le Mans Ultimate livery template 
 user's editor, and the livery of their library being made on it. Coordinates are texture pixels \
 (0-4095), origin top-left; boxes are (x0, y0, x1, y1) with x1, y1 excluded. Pieces are UV islands \
 numbered like the livery skill; the mirror of (x, y) is (x, axis2 - y). When the user says 'look \
-at my pin' or points at something, call list_pins / get_selection / get_view first, then probe or \
+at my pin', 'my line', 'what I drew' or points at something, call list_pins / list_annotations / \
+get_selection / get_view first (annotations are strokes the user drew for you, see them with \
+render_region overlay annotations), then probe or \
 render_region for details. A livery is built from layers (list_livery_layers): fill_piece paints \
 a piece, add_layer adds an image (logo) or a text, update_layer / remove_layer change them; fit_layer gives a \
 logo the largest size its piece allows; split_base turns an existing livery image (the base \
@@ -100,7 +102,8 @@ pub struct RenderRegionArgs {
     pub x1: u32,
     /// Excluded.
     pub y1: u32,
-    /// Any of "wire", "materials", "pieces", "pins", "axis".
+    /// Any of "wire", "materials", "pieces", "pins", "axis", "annotations" (the strokes the
+    /// user drew to show you something).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub overlays: Option<Vec<String>>,
     /// Longest side of the PNG in pixels (default 1024). A region of 256 texels or less is
@@ -366,6 +369,13 @@ pub struct FolderArgs {
     /// move: the layer the folder goes just above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub above: Option<u32>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RemoveAnnotationsArgs {
+    /// Annotation ids (list_annotations); none: all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
@@ -705,6 +715,58 @@ impl LmuTools {
     }
 
     #[tool(
+        description = "Strokes the user drew over the texture to show you something (\"a stripe along my line\", \"the logo here\", \"this part\"): for each, its id, its points [x, y] in texture pixels in the order drawn (simplified, ready for a path layer's points), its box, its length and the pieces it crosses. See them in place with render_region and the overlay \"annotations\". They are not part of the livery and never exported."
+    )]
+    async fn list_annotations(&self) -> Result<CallToolResult, McpError> {
+        self.run("list_annotations", json!({}), |p| {
+            let prof = p.profile.as_ref().map(|lp| &lp.profile);
+            let list = p.document.as_ref().map(|d| d.annotations.as_slice()).unwrap_or_default();
+            let out: Vec<Value> = list
+                .iter()
+                .map(|a| {
+                    let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
+                    for q in &a.points {
+                        (x0, y0, x1, y1) = (x0.min(q[0]), y0.min(q[1]), x1.max(q[0]), y1.max(q[1]));
+                    }
+                    let mut pieces: Vec<u16> = Vec::new();
+                    if let Some(pc) = &p.pieces {
+                        for q in &a.points {
+                            if let Some(id) = pc.piece_at(q[0].max(0.0) as u32, q[1].max(0.0) as u32)
+                                && !pieces.contains(&id)
+                            {
+                                pieces.push(id);
+                            }
+                        }
+                    }
+                    json!({
+                        "id": a.id,
+                        "points": a.points.iter().map(|q| [q[0].round(), q[1].round()]).collect::<Vec<_>>(),
+                        "box": [x0.floor(), y0.floor(), x1.ceil() + 1.0, y1.ceil() + 1.0],
+                        "length": lmueditor_core::annotations::length(&a.points).round(),
+                        "pieces": pieces.iter().map(|id| json!({
+                            "piece": id,
+                            "name": prof.and_then(|pr| pr.piece(*id)?.name.clone()),
+                        })).collect::<Vec<_>>(),
+                    })
+                })
+                .collect();
+            ok_json(Value::Array(out))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Removes the user's annotation strokes once you have used them: the ids given, or all of them without ids. The user can undo it (Ctrl+Z)."
+    )]
+    async fn remove_annotations(
+        &self,
+        Parameters(args): Parameters<RemoveAnnotationsArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("remove_annotations", forward).await
+    }
+
+    #[tool(
         description = "Pins placed by the user on the texture: id, x, y, piece under the pin, comment, creation time."
     )]
     async fn list_pins(&self) -> Result<CallToolResult, McpError> {
@@ -834,6 +896,10 @@ impl LmuTools {
                 pieces: p.pieces.as_deref(),
                 materials: p.livery_materials.as_ref().map(|m| m.as_slice()),
                 pins: &p.pins,
+                annotations: p
+                    .document
+                    .as_ref()
+                    .map_or(&[][..], |d| d.annotations.as_slice()),
                 rect: [args.x0, args.y0, args.x1, args.y1],
                 overlays,
                 max_size: args.max_size.unwrap_or(1024).clamp(16, 4096),

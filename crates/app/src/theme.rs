@@ -30,6 +30,8 @@ pub const DANGER: Color32 = Color32::from_rgb(0xf0, 0x63, 0x5a);
 pub const OK: Color32 = Color32::from_rgb(0x3e, 0xcf, 0x8e);
 /// Pins on the texture.
 pub const PIN: Color32 = Color32::from_rgb(0xff, 0xb0, 0x20);
+/// The user's strokes for Claude.
+pub const NOTE: Color32 = Color32::from_rgb(0xff, 0x28, 0xc8);
 
 /// Selected piece, as RGB for its highlight texture.
 pub const SELECTION_RGB: [u8; 3] = [0x5b, 0x9b, 0xff];

@@ -191,6 +191,10 @@ pub struct Viewer {
     gizmo_drag: Option<(Grip, Pos2, Gizmo)>,
     /// A drawing tool's cursor (set each frame by the app).
     pub brush: Option<Brush>,
+    /// The user's strokes for Claude (id, texture points), shown with the pins.
+    pub notes: Vec<(u32, Vec<[f32; 2]>)>,
+    /// The one being drawn.
+    pub note_live: Option<Vec<[f32; 2]>>,
     /// The left button is down painting; where it was last.
     painting: Option<Vec2>,
 }
@@ -491,6 +495,43 @@ impl Viewer {
         }
     }
 
+    /// The user's strokes for Claude: thick, with a dark edge and their number.
+    fn draw_notes(&self, painter: &egui::Painter, rect: Rect) {
+        let notes = self
+            .notes
+            .iter()
+            .map(|(id, p)| (Some(*id), p))
+            .chain(self.note_live.iter().map(|p| (None, p)));
+        for (id, pts) in notes {
+            let screen: Vec<Pos2> = pts
+                .iter()
+                .map(|p| self.to_screen(rect, Vec2::new(p[0], p[1])))
+                .collect();
+            let Some(&first) = screen.first() else {
+                continue;
+            };
+            if screen.len() == 1 {
+                painter.circle(first, 4.0, theme::NOTE, Stroke::new(2.0, theme::BG));
+            } else {
+                painter.add(egui::Shape::line(
+                    screen.clone(),
+                    Stroke::new(5.0, theme::BG),
+                ));
+                painter.add(egui::Shape::line(screen, Stroke::new(3.0, theme::NOTE)));
+            }
+            if let Some(id) = id {
+                let galley =
+                    painter.layout_no_wrap(format!("T{id}"), theme::semibold(11.0), theme::BG);
+                let pill = Rect::from_center_size(
+                    first - Vec2::new(0.0, 14.0),
+                    galley.size() + Vec2::new(8.0, 3.0),
+                );
+                painter.rect_filled(pill, 4.0, theme::NOTE);
+                painter.galley(pill.min + Vec2::new(4.0, 1.5), galley, theme::BG);
+            }
+        }
+    }
+
     fn draw_pins(
         &self,
         painter: &egui::Painter,
@@ -499,6 +540,7 @@ impl Viewer {
         pin_under: Option<&str>,
     ) {
         if self.shown.pins {
+            self.draw_notes(painter, rect);
             for p in pins {
                 let tip = self.to_screen(rect, Vec2::new(p.x as f32 + 0.5, p.y as f32 + 0.5));
                 if !rect.expand(40.0).contains(tip) {

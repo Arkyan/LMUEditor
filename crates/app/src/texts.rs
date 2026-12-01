@@ -776,6 +776,22 @@ pub const TOOL_BUCKET_HINT: &str = "Remplit d'un clic la zone cliquée, délimit
 pub const TOOL_PICKER: &str = "Pipette";
 pub const TOOL_PICKER_HINT: &str =
     "Prend la couleur d'un pixel de la texture (Alt + clic avec les autres outils)";
+pub const TOOL_ANNOTATE: &str = "Annoter pour Claude";
+pub const TOOL_ANNOTATE_HINT: &str = "Tracez des traits droits (ou à main levée) pour montrer quelque chose à Claude (« un liseré le long de mon trait », « le logo ici ») : il voit et lit vos traits. Ils ne font pas partie de la livrée et ne sont jamais exportés.";
+pub const ANNOTATION_UNDO: &str = "Retirer le dernier";
+pub const ANNOTATE_FREEHAND: &str = "Main levée";
+pub const ANNOTATE_FREEHAND_HINT: &str = "Tracer librement. Sans : un trait droit, comme à la règle, du point où vous appuyez à celui où vous relâchez (Maj : par pas de 15°).";
+pub const PAINT_RULER: &str = "Règle";
+pub const PAINT_RULER_HINT: &str =
+    "Des traits droits : du point où vous appuyez à celui où vous relâchez (Maj : par pas de 15°).";
+pub const ANNOTATIONS_CLEAR: &str = "Tout effacer";
+pub fn annotations(n: usize) -> String {
+    match n {
+        0 => "Aucun trait : tracez sur la texture, Claude les verra".to_owned(),
+        1 => "1 trait visible par Claude".to_owned(),
+        n => format!("{n} traits visibles par Claude"),
+    }
+}
 pub const PAINT_COLOR: &str = "Couleur de peinture";
 pub const PAINT_SIZE: &str = "Taille";
 pub const PAINT_SIZE_HINT: &str = "En pixels de texture ; [ et ] pour la changer";

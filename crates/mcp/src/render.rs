@@ -15,6 +15,7 @@ pub struct Overlays {
     pub pieces: bool,
     pub pins: bool,
     pub axis: bool,
+    pub annotations: bool,
 }
 
 impl Overlays {
@@ -27,9 +28,10 @@ impl Overlays {
                 "pieces" => o.pieces = true,
                 "pins" => o.pins = true,
                 "axis" => o.axis = true,
+                "annotations" => o.annotations = true,
                 other => {
                     return Err(format!(
-                        "unknown overlay {other:?} (wire, materials, pieces, pins, axis)"
+                        "unknown overlay {other:?} (wire, materials, pieces, pins, axis, annotations)"
                     ));
                 }
             }
@@ -53,6 +55,8 @@ pub struct RenderInput<'a> {
     /// Material map to show instead of the template's (a livery's region map).
     pub materials: Option<&'a [u8]>,
     pub pins: &'a [Pin],
+    /// The user's strokes.
+    pub annotations: &'a [lmueditor_core::annotations::Annotation],
     pub rect: [u32; 4],
     pub overlays: Overlays,
     pub max_size: u32,
@@ -184,6 +188,55 @@ pub fn render_region(inp: &RenderInput) -> Result<(Vec<u8>, f32), String> {
         for x in 0..ow as i32 {
             if (x / 6) % 2 == 0 {
                 put(&mut img, x, oy, [242, 169, 59, 255]);
+            }
+        }
+    }
+    if inp.overlays.annotations {
+        // Thick magenta strokes with a dark edge, a disc where each one starts.
+        let w = 2.5f32;
+        for a in inp.annotations {
+            let pts: Vec<(f32, f32)> = a.points.iter().map(|p| to_out(p[0], p[1])).collect();
+            for (rad, color) in [(w + 1.5, [20u8, 20, 24, 255]), (w, [255, 40, 200, 255])] {
+                let segs: Vec<((f32, f32), (f32, f32))> = if pts.len() == 1 {
+                    vec![(pts[0], pts[0])]
+                } else {
+                    pts.windows(2).map(|s| (s[0], s[1])).collect()
+                };
+                for (p, q) in segs {
+                    let (x0, x1) = (p.0.min(q.0) - rad - 1.0, p.0.max(q.0) + rad + 1.0);
+                    let (y0, y1) = (p.1.min(q.1) - rad - 1.0, p.1.max(q.1) + rad + 1.0);
+                    for y in (y0.floor() as i32).max(0)..(y1.ceil() as i32).min(oh as i32) {
+                        for x in (x0.floor() as i32).max(0)..(x1.ceil() as i32).min(ow as i32) {
+                            let c = (x as f32 + 0.5, y as f32 + 0.5);
+                            let (vx, vy) = (q.0 - p.0, q.1 - p.1);
+                            let l2 = vx * vx + vy * vy;
+                            let t = if l2 > 0.0 {
+                                (((c.0 - p.0) * vx + (c.1 - p.1) * vy) / l2).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let (dx, dy) = (c.0 - p.0 - t * vx, c.1 - p.1 - t * vy);
+                            if (dx * dx + dy * dy).sqrt() <= rad {
+                                put(&mut img, x, y, color);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(&(sx, sy)) = pts.first() {
+                for dy in -6i32..=6 {
+                    for dx in -6i32..=6 {
+                        let d = ((dx * dx + dy * dy) as f32).sqrt();
+                        if d <= 6.0 {
+                            let c = if d > 4.5 {
+                                [20, 20, 24, 255]
+                            } else {
+                                [255, 40, 200, 255]
+                            };
+                            put(&mut img, sx as i32 + dx, sy as i32 + dy, c);
+                        }
+                    }
+                }
             }
         }
     }

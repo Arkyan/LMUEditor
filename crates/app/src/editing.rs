@@ -33,6 +33,8 @@ pub struct Snapshot {
     pub folders: Vec<lmueditor_core::folders::Folder>,
     pub base: Option<String>,
     pub template: Vec<bool>,
+    /// The user's strokes for Claude.
+    pub annotations: Vec<lmueditor_core::annotations::Annotation>,
 }
 
 /// A stroke being painted, shown before it goes into its layer.
@@ -538,6 +540,7 @@ mod tests {
             folders: Vec::new(),
             base: Some("sources/base.tga".into()),
             template: vec![true, true],
+            annotations: Vec::new(),
         };
         e.record(&before, true);
         // The base image split into layers: layers added, image removed, in one step.
@@ -546,6 +549,7 @@ mod tests {
             folders: Vec::new(),
             base: None,
             template: vec![true, true],
+            annotations: Vec::new(),
         };
         e.record(&split, true);
         // A template sticker hidden by Claude while the user types: its own step.

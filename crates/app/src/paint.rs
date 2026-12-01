@@ -19,16 +19,19 @@ pub enum Tool {
     Eraser,
     Bucket,
     Picker,
+    /// Strokes for Claude, over the texture, never in the livery.
+    Annotate,
 }
 
 impl Tool {
-    pub const ALL: [Tool; 6] = [
+    pub const ALL: [Tool; 7] = [
         Tool::Select,
         Tool::Pencil,
         Tool::Brush,
         Tool::Eraser,
         Tool::Bucket,
         Tool::Picker,
+        Tool::Annotate,
     ];
 
     fn key(self) -> egui::Key {
@@ -39,6 +42,7 @@ impl Tool {
             Tool::Eraser => egui::Key::X,
             Tool::Bucket => egui::Key::G,
             Tool::Picker => egui::Key::I,
+            Tool::Annotate => egui::Key::A,
         }
     }
 
@@ -50,6 +54,7 @@ impl Tool {
             Tool::Eraser => texts::TOOL_ERASER,
             Tool::Bucket => texts::TOOL_BUCKET,
             Tool::Picker => texts::TOOL_PICKER,
+            Tool::Annotate => texts::TOOL_ANNOTATE,
         }
     }
 
@@ -61,6 +66,7 @@ impl Tool {
             Tool::Eraser => texts::TOOL_ERASER_HINT,
             Tool::Bucket => texts::TOOL_BUCKET_HINT,
             Tool::Picker => texts::TOOL_PICKER_HINT,
+            Tool::Annotate => texts::TOOL_ANNOTATE_HINT,
         }
     }
 }
@@ -96,6 +102,10 @@ pub struct PaintStroke {
     /// A new drawing layer goes above this one (the selected layer).
     pub above: Option<u32>,
     pub cover: Cover,
+    /// Where it began (a straight line goes from there).
+    pub start: [f32; 2],
+    /// A straight line from `start`, as with a ruler.
+    pub ruler: bool,
     pub last: [f32; 2],
     /// The piece it stays in.
     pub piece: Option<u16>,
@@ -124,6 +134,14 @@ pub struct Paint {
     /// Strokes stay in the piece where they start.
     pub in_piece: bool,
     pub stroke: Option<PaintStroke>,
+    /// The annotation being drawn.
+    pub note: Option<Vec<[f32; 2]>>,
+    /// Annotations drawn by hand; else straight lines, as with a ruler.
+    pub note_freehand: bool,
+    /// Pencil and brush draw straight lines, as with a ruler.
+    pub ruler: bool,
+    /// Asked from the settings bar: remove the annotations (all, or the last).
+    pub clear_notes: Option<bool>,
     /// Where the last stroke ended (Shift + click: a straight line from there).
     pub last: Option<[f32; 2]>,
 }
@@ -143,6 +161,10 @@ impl Default for Paint {
             eraser_soft: false,
             in_piece: true,
             stroke: None,
+            note: None,
+            note_freehand: false,
+            ruler: false,
+            clear_notes: None,
             last: None,
         }
     }
@@ -165,7 +187,7 @@ impl Paint {
                 size: self.eraser,
                 round: true,
             }),
-            Tool::Bucket | Tool::Picker => Some(Brush {
+            Tool::Bucket | Tool::Picker | Tool::Annotate => Some(Brush {
                 size: 0.0,
                 round: true,
             }),
@@ -202,7 +224,7 @@ impl Paint {
 
     /// Shortcuts: a letter per tool, [ and ] for the size.
     pub fn keys(&mut self, ctx: &egui::Context) {
-        if ctx.egui_wants_keyboard_input() || self.stroke.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.stroke.is_some() || self.note.is_some() {
             return;
         }
         ctx.input(|i| {
@@ -288,7 +310,13 @@ impl Paint {
     }
 
     /// The settings of the tool, in a bar above the view. `palette`: the livery's colours.
-    pub fn options(&mut self, ui: &mut egui::Ui, palette: &[[u8; 3]], has_wire: bool) {
+    pub fn options(
+        &mut self,
+        ui: &mut egui::Ui,
+        palette: &[[u8; 3]],
+        has_wire: bool,
+        notes: usize,
+    ) {
         ui.spacing_mut().item_spacing.x = 6.0;
         ui.label(RichText::new(self.tool.name()).font(theme::semibold(13.0)));
         ui.add_space(6.0);
@@ -347,6 +375,23 @@ impl Paint {
         if matches!(self.tool, Tool::Pencil | Tool::Brush | Tool::Eraser) {
             ui.checkbox(&mut self.in_piece, texts::PAINT_IN_PIECE)
                 .on_hover_text(texts::PAINT_IN_PIECE_HINT);
+        }
+        if matches!(self.tool, Tool::Pencil | Tool::Brush) {
+            ui.checkbox(&mut self.ruler, texts::PAINT_RULER)
+                .on_hover_text(texts::PAINT_RULER_HINT);
+        }
+        if self.tool == Tool::Annotate {
+            ui.checkbox(&mut self.note_freehand, texts::ANNOTATE_FREEHAND)
+                .on_hover_text(texts::ANNOTATE_FREEHAND_HINT);
+            ui.label(RichText::new(texts::annotations(notes)).color(theme::TEXT_WEAK));
+            if notes > 0 {
+                if ui.button(texts::ANNOTATION_UNDO).clicked() {
+                    self.clear_notes = Some(false);
+                }
+                if ui.button(texts::ANNOTATIONS_CLEAR).clicked() {
+                    self.clear_notes = Some(true);
+                }
+            }
         }
         if self.tool == Tool::Eraser {
             ui.checkbox(&mut self.eraser_soft, texts::ERASER_SOFT)
@@ -495,6 +540,44 @@ fn icon(painter: &egui::Painter, r: Rect, tool: Tool, c: Color32) {
                 Stroke::NONE,
             ));
         }
+        Tool::Annotate => {
+            // A squiggle and a speech mark: a note for Claude.
+            let pts: Vec<Pos2> = (0..=12)
+                .map(|i| {
+                    let t = i as f32 / 12.0;
+                    at(
+                        0.05 + 0.9 * t,
+                        0.70 - 0.16 * (t * std::f32::consts::TAU).sin(),
+                    )
+                })
+                .collect();
+            painter.add(Shape::line(pts, Stroke::new(2.0, c)));
+            painter.add(Shape::convex_polygon(
+                vec![
+                    at(0.55, 0.05),
+                    at(0.95, 0.05),
+                    at(0.95, 0.32),
+                    at(0.72, 0.32),
+                    at(0.62, 0.42),
+                    at(0.62, 0.32),
+                    at(0.55, 0.32),
+                ],
+                Color32::TRANSPARENT,
+                line,
+            ));
+            painter.add(Shape::closed_line(
+                vec![
+                    at(0.55, 0.05),
+                    at(0.95, 0.05),
+                    at(0.95, 0.32),
+                    at(0.72, 0.32),
+                    at(0.62, 0.42),
+                    at(0.62, 0.32),
+                    at(0.55, 0.32),
+                ],
+                Stroke::new(1.4, c),
+            ));
+        }
         Tool::Picker => {
             painter.line_segment([at(0.08, 0.92), at(0.62, 0.38)], Stroke::new(2.0, c));
             painter.circle_filled(at(0.08, 0.92), s * 0.06, c);
@@ -511,4 +594,16 @@ fn icon(painter: &egui::Painter, r: Rect, tool: Tool, c: Color32) {
             painter.circle_filled(at(0.78, 0.22), s * 0.17, c);
         }
     }
+}
+
+/// `p` with the line from `from` turned to the nearest 15° (Shift held).
+pub fn snap(from: [f32; 2], p: [f32; 2]) -> [f32; 2] {
+    let (dx, dy) = (p[0] - from[0], p[1] - from[1]);
+    let len = (dx * dx + dy * dy).sqrt();
+    if len == 0.0 {
+        return p;
+    }
+    let step = 15f32.to_radians();
+    let a = (dy.atan2(dx) / step).round() * step;
+    [from[0] + len * a.cos(), from[1] + len * a.sin()]
 }

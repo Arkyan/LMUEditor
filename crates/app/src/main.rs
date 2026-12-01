@@ -1120,11 +1120,16 @@ impl EditorApp {
             return;
         }
         let mods = ctx.input(|i| i.modifiers);
+        ctx.request_repaint();
         for e in events {
             match e {
                 E::Down(t) => {
                     let p = [t.x, t.y];
-                    if self.paint.tool == paint::Tool::Picker || mods.alt {
+                    if self.paint.tool == paint::Tool::Annotate {
+                        if self.doc.is_some() {
+                            self.paint.note = Some(vec![p, p]);
+                        }
+                    } else if self.paint.tool == paint::Tool::Picker || mods.alt {
                         self.pick_color(p);
                     } else if self.doc.is_none() {
                         self.error = Some(texts::PAINT_NEEDS_LIVERY.to_owned());
@@ -1134,9 +1139,14 @@ impl EditorApp {
                         self.begin_stroke(p, mods.shift);
                     }
                 }
-                E::Drag(t) => self.extend_stroke([t.x, t.y]),
+                E::Drag(t) => {
+                    self.extend_note([t.x, t.y], mods.shift);
+                    self.extend_stroke([t.x, t.y], mods.shift);
+                }
                 E::Up(t) => {
-                    self.extend_stroke([t.x, t.y]);
+                    self.extend_note([t.x, t.y], mods.shift);
+                    self.end_note();
+                    self.extend_stroke([t.x, t.y], mods.shift);
                     self.end_stroke();
                 }
             }
@@ -1201,10 +1211,13 @@ impl EditorApp {
             p
         };
         cover.segment(from, p, size, tip, pieces.size);
+        let ruler = self.paint.ruler;
         self.paint.stroke = Some(paint::PaintStroke {
             target: target.map(|l| l.id),
             above: selected.map(|l| l.id),
             cover,
+            start: if ruler { from } else { p },
+            ruler,
             last: p,
             piece,
             erase,
@@ -1215,14 +1228,60 @@ impl EditorApp {
         });
     }
 
-    fn extend_stroke(&mut self, p: [f32; 2]) {
+    fn extend_stroke(&mut self, p: [f32; 2], shift: bool) {
         let (Some(st), Some(pieces)) = (&mut self.paint.stroke, &self.pieces) else {
             return;
         };
-        if st.last != p {
+        if st.ruler {
+            // A straight line from where it began: drawn again as the pointer moves.
+            let p = if shift { paint::snap(st.start, p) } else { p };
+            if st.last != p {
+                st.cover = lmueditor_core::draw::Cover::default();
+                st.cover.segment(st.start, p, st.size, st.tip, pieces.size);
+                st.last = p;
+            }
+        } else if st.last != p {
             st.cover.segment(st.last, p, st.size, st.tip, pieces.size);
             st.last = p;
         }
+    }
+
+    /// The annotation being drawn follows the pointer: a straight line from where it began,
+    /// or (by hand) a point every texel or so.
+    fn extend_note(&mut self, p: [f32; 2], shift: bool) {
+        let freehand = self.paint.note_freehand;
+        let Some(note) = &mut self.paint.note else {
+            return;
+        };
+        if freehand {
+            let last = note[note.len() - 1];
+            if (p[0] - last[0]).hypot(p[1] - last[1]) >= 1.0 {
+                note.push(p);
+            }
+        } else {
+            let start = note[0];
+            note.truncate(1);
+            note.push(if shift { paint::snap(start, p) } else { p });
+        }
+    }
+
+    /// The annotation drawn goes with the livery's (Claude sees it).
+    fn end_note(&mut self) {
+        let Some(note) = self.paint.note.take() else {
+            return;
+        };
+        let Some(doc) = &mut self.doc else { return };
+        let points = lmueditor_core::annotations::simplify(&note, 0.75);
+        let points = if points.len() == 2 && points[0] == points[1] {
+            vec![points[0]]
+        } else {
+            points
+        };
+        let id = lmueditor_core::annotations::next_id(&doc.project.annotations);
+        doc.project
+            .annotations
+            .push(lmueditor_core::annotations::Annotation { id, points });
+        doc.dirty = true;
     }
 
     /// The stroke goes into its drawing layer.
@@ -2192,6 +2251,7 @@ impl EditorApp {
             folders: doc.project.folders.clone(),
             base: doc.project.livery.clone(),
             template,
+            annotations: doc.project.annotations.clone(),
         })
     }
 
@@ -2217,6 +2277,7 @@ impl EditorApp {
         let Some(s) = target else { return };
         doc.project.layers = s.layers;
         doc.project.folders = s.folders;
+        doc.project.annotations = s.annotations;
         doc.dirty = true;
         if doc.project.livery != s.base {
             doc.project.livery = s.base.clone();
@@ -2782,6 +2843,20 @@ impl EditorApp {
                     "box": [x0, y0, x0 + w as i32, y0 + h as i32],
                 }))
             }
+            "remove_annotations" => {
+                let r: lmueditor_mcp::RemoveAnnotationsArgs =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                let before = doc.project.annotations.len();
+                match &r.ids {
+                    Some(ids) => doc.project.annotations.retain(|a| !ids.contains(&a.id)),
+                    None => doc.project.annotations.clear(),
+                }
+                doc.dirty = true;
+                Ok(serde_json::json!({
+                    "removed": before - doc.project.annotations.len(),
+                    "left": doc.project.annotations.iter().map(|a| a.id).collect::<Vec<_>>(),
+                }))
+            }
             "folder" => {
                 let f: lmueditor_mcp::FolderArgs =
                     serde_json::from_value(args).map_err(|e| e.to_string())?;
@@ -2866,6 +2941,7 @@ impl EditorApp {
             dir: d.dir.clone(),
             layers: d.project.layers.clone(),
             folders: d.project.folders.clone(),
+            annotations: d.project.annotations.clone(),
         });
         if state.document != document {
             state.document = document;
@@ -4144,7 +4220,12 @@ impl eframe::App for EditorApp {
                                     .max_rect(bar.shrink2(Vec2::new(12.0, 6.0)))
                                     .layout(Layout::left_to_right(Align::Center)),
                                 |ui| {
-                                    self.paint.options(ui, &palette, has_wire);
+                                    self.paint.options(
+                                        ui,
+                                        &palette,
+                                        has_wire,
+                                        doc.project.annotations.len(),
+                                    );
                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                                         ui.add(
                                             egui::Label::new(
@@ -4165,6 +4246,18 @@ impl eframe::App for EditorApp {
                     } else {
                         None
                     };
+                    self.viewer.notes = self
+                        .doc
+                        .as_ref()
+                        .map(|d| {
+                            d.project
+                                .annotations
+                                .iter()
+                                .map(|a| (a.id, a.points.clone()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.viewer.note_live = self.paint.note.clone();
                     let info = ui
                         .scope_builder(egui::UiBuilder::new().max_rect(view), |ui| {
                             self.viewer.ui(ui, &marks)
@@ -4187,6 +4280,16 @@ impl eframe::App for EditorApp {
             }
         }
         self.handle_paint(&ctx, paint_events);
+        if let Some(all) = self.paint.clear_notes.take()
+            && let Some(doc) = &mut self.doc
+        {
+            if all {
+                doc.project.annotations.clear();
+            } else {
+                doc.project.annotations.pop();
+            }
+            doc.dirty = true;
+        }
         if let Some((x, y)) = clicked
             && self.click_livery(x, y)
         {
@@ -5734,6 +5837,100 @@ mod tests {
         h.run_steps(3);
         assert_eq!(px(&h, 3400, 1450), magenta);
         assert_ne!(px(&h, 3405, 1452), magenta);
+        // A straight line with the brush's ruler: from where it is pressed to where it is
+        // released, whatever the way in between.
+        h.state_mut().paint.tool = paint::Tool::Brush;
+        h.state_mut().paint.ruler = true;
+        h.state_mut().paint.brush = 4.0;
+        h.state_mut().paint.color = [255, 128, 0];
+        h.state_mut().viewer.frame([3060, 1080, 3540, 1480]);
+        h.run_steps(3);
+        let drag = |h: &mut Harness<'static, EditorApp>, path: &[(u32, u32)]| {
+            let pos: Vec<egui::Pos2> = path
+                .iter()
+                .map(|&(x, y)| h.state().viewer.screen_pos(x, y))
+                .collect();
+            h.event(egui::Event::PointerMoved(pos[0]));
+            h.step();
+            h.event(egui::Event::PointerButton {
+                pos: pos[0],
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+            for p in &pos[1..] {
+                h.event(egui::Event::PointerMoved(*p));
+                h.step();
+            }
+            let end = *pos.last().unwrap();
+            h.event(egui::Event::PointerButton {
+                pos: end,
+                button: egui::PointerButton::Primary,
+                pressed: false,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.run_steps(3);
+        };
+        drag(&mut h, &[(3100, 1460), (3200, 1400), (3300, 1460)]);
+        let orange = Some([255, 128, 0, 255]);
+        assert_eq!(px(&h, 3200, 1460), orange);
+        assert_ne!(px(&h, 3200, 1400), orange);
+        h.state_mut().paint.ruler = false;
+        // Annotations for Claude: a straight line, then one by hand.
+        h.state_mut().paint.tool = paint::Tool::Annotate;
+        drag(&mut h, &[(3100, 1120), (3180, 1200), (3400, 1150)]);
+        drag(
+            &mut h,
+            &[(3350, 1300), (3380, 1340), (3420, 1330), (3460, 1360)],
+        );
+        let notes = h.state().doc.as_ref().unwrap().project.annotations.clone();
+        assert_eq!(notes.len(), 2);
+        let near = |a: [f32; 2], x: f32, y: f32| (a[0] - x).abs() < 1.5 && (a[1] - y).abs() < 1.5;
+        assert_eq!(notes[0].points.len(), 2, "straight: {:?}", notes[0].points);
+        assert!(
+            near(notes[0].points[0], 3100.5, 1120.5) && near(notes[0].points[1], 3400.5, 1150.5)
+        );
+        h.state_mut().paint.note_freehand = true;
+        drag(
+            &mut h,
+            &[(3350, 1300), (3380, 1340), (3420, 1330), (3460, 1360)],
+        );
+        let notes = h.state().doc.as_ref().unwrap().project.annotations.clone();
+        assert_eq!(notes.len(), 3);
+        assert!(notes[2].points.len() >= 3, "by hand: {:?}", notes[2].points);
+        // Nothing drawn in the livery; Claude reads them, and can remove one.
+        assert_ne!(px(&h, 3250, 1135), Some([255, 40, 200, 255]));
+        h.state_mut().sync_shared();
+        let shared = h.state().shared.clone();
+        let seen = shared
+            .read()
+            .unwrap()
+            .project
+            .as_ref()
+            .and_then(|p| p.document.as_ref())
+            .map(|d| d.annotations.len());
+        assert_eq!(seen, Some(3));
+        shot(&mut h, "tour_13_annotations");
+        h.state_mut()
+            .run_command("remove_annotations", serde_json::json!({"ids": [2]}))
+            .unwrap();
+        assert_eq!(
+            h.state()
+                .doc
+                .as_ref()
+                .unwrap()
+                .project
+                .annotations
+                .iter()
+                .map(|a| a.id)
+                .collect::<Vec<_>>(),
+            vec![1, 3]
+        );
+        // Kept with the livery.
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+        h.run_steps(2);
+        assert_eq!(library::load(&livery).unwrap().project.annotations.len(), 2);
         h.state_mut().paint.tool = paint::Tool::Bucket;
         h.state_mut().paint.bucket = paint::BucketMode::Inside;
         h.state_mut().viewer.frame([3060, 1080, 3540, 1480]);

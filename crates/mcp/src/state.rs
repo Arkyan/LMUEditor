@@ -50,6 +50,8 @@ pub struct Document {
     pub layers: Vec<EditLayer>,
     /// Folders the layers are put in.
     pub folders: Vec<lmueditor_core::folders::Folder>,
+    /// Strokes the user drew over the texture to show Claude something.
+    pub annotations: Vec<lmueditor_core::annotations::Annotation>,
 }
 
 /// A change Claude asks for: the editor does it on its next frame and answers.
