@@ -277,7 +277,7 @@ impl Home {
                     ui.add_space(((full - width) / 2.0).max(0.0));
                     ui.vertical(|ui| {
                         ui.set_width(width);
-                        ui.add_space(34.0);
+                        ui.add_space(22.0);
                         self.header(ui, &mut action);
                         ui.add_space(20.0);
                         if self.cards.is_empty() {
@@ -295,8 +295,50 @@ impl Home {
     }
 
     fn header(&mut self, ui: &mut egui::Ui, action: &mut HomeAction) {
+        // A banner: the app's name on racing stripes of the accent.
+        let (band, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 84.0), Sense::hover());
+        let p = ui.painter_at(band);
+        p.rect_filled(band, 8.0, theme::PANEL);
+        for (k, alpha) in [(0.0, 235u8), (1.0, 150), (2.0, 80)] {
+            let x = band.right() - 250.0 + k * 62.0;
+            let stripe = vec![
+                egui::pos2(x + 60.0, band.top()),
+                egui::pos2(x + 100.0, band.top()),
+                egui::pos2(x + 40.0, band.bottom()),
+                egui::pos2(x, band.bottom()),
+            ];
+            p.add(egui::Shape::convex_polygon(
+                stripe,
+                theme::ACCENT.gamma_multiply(alpha as f32 / 255.0),
+                Stroke::NONE,
+            ));
+        }
+        p.rect_filled(
+            Rect::from_min_size(
+                band.min + Vec2::new(0.0, 16.0),
+                Vec2::new(4.0, band.height() - 32.0),
+            ),
+            2.0,
+            theme::ACCENT,
+        );
+        p.text(
+            band.left_center() + Vec2::new(22.0, -11.0),
+            egui::Align2::LEFT_CENTER,
+            texts::APP_NAME,
+            theme::semibold(24.0),
+            theme::TEXT,
+        );
+        p.text(
+            band.left_center() + Vec2::new(23.0, 16.0),
+            egui::Align2::LEFT_CENTER,
+            texts::HOME_TAGLINE,
+            theme::body(12.5),
+            theme::TEXT_WEAK,
+        );
+        ui.add_space(18.0);
         ui.horizontal(|ui| {
-            ui.label(RichText::new(texts::MY_LIVERIES).font(theme::semibold(22.0)));
+            ui.label(RichText::new(texts::MY_LIVERIES).font(theme::semibold(17.0)));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if widgets::button(ui, Some(theme::icon::PLUS), texts::NEW_LIVERY, true).clicked() {
                     self.new_livery();
@@ -587,7 +629,7 @@ fn delete(root: &Path, dir: &Path) -> Result<(), library::LibraryError> {
 fn card_frame(painter: &egui::Painter, rect: Rect, hovered: bool) {
     painter.rect(
         rect,
-        CornerRadius::same(4),
+        CornerRadius::same(8),
         theme::PANEL,
         Stroke::new(
             1.0,
@@ -611,7 +653,7 @@ fn new_card(ui: &mut egui::Ui, rect: Rect) -> bool {
     let hovered = resp.hovered();
     p.rect(
         rect,
-        CornerRadius::same(4),
+        CornerRadius::same(8),
         if hovered {
             theme::PANEL
         } else {

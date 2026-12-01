@@ -173,17 +173,17 @@ pub fn button(ui: &mut egui::Ui, c: Option<char>, label: &str, primary: bool) ->
     let hovered = resp.hovered() && enabled;
     let (fill, fg, line) = match (primary, hovered, enabled) {
         (_, _, false) => (theme::PANEL, theme::TEXT_FAINT, theme::BORDER),
-        (true, false, _) => (theme::ACCENT_FILL, Color32::WHITE, theme::ACCENT_FILL),
-        (true, true, _) => (theme::ACCENT, Color32::WHITE, theme::ACCENT),
+        (true, false, _) => (theme::ACCENT_FILL, theme::ON_ACCENT, theme::ACCENT_FILL),
+        (true, true, _) => (theme::ACCENT, theme::ON_ACCENT, theme::ACCENT),
         (false, false, _) => (
             theme::SURFACE,
             theme::TEXT,
-            Color32::from_rgb(0x48, 0x48, 0x4b),
+            Color32::from_rgb(0x4a, 0x46, 0x41),
         ),
         (false, true, _) => (
             theme::SURFACE_HI,
             theme::TEXT,
-            Color32::from_rgb(0x5a, 0x5a, 0x5e),
+            Color32::from_rgb(0x66, 0x60, 0x58),
         ),
     };
     let p = ui.painter();
@@ -209,7 +209,7 @@ pub fn danger_button(ui: &mut egui::Ui, c: Option<char>, label: &str) -> Respons
         (
             theme::SURFACE,
             theme::DANGER,
-            Color32::from_rgb(0x48, 0x48, 0x4b),
+            Color32::from_rgb(0x4a, 0x46, 0x41),
         )
     };
     let p = ui.painter();
@@ -318,12 +318,21 @@ pub fn tab_bar(ui: &mut egui::Ui, tabs: &[Tab], selected: usize) -> Option<usize
 pub fn section(ui: &mut egui::Ui, title: &str) {
     ui.add_space(6.0);
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 18.0), Sense::hover());
+    // A tick of the accent, then the title.
+    ui.painter().rect_filled(
+        Rect::from_min_size(
+            egui::pos2(rect.left(), rect.center().y - 5.0),
+            Vec2::new(3.0, 10.0),
+        ),
+        1.5,
+        theme::ACCENT,
+    );
     ui.painter().text(
-        rect.left_center(),
+        rect.left_center() + Vec2::new(9.0, 0.0),
         Align2::LEFT_CENTER,
         title.to_uppercase(),
         theme::semibold(10.5),
-        theme::TEXT_FAINT,
+        theme::TEXT_WEAK,
     );
     ui.add_space(1.0);
 }
@@ -429,6 +438,15 @@ pub fn search_field(ui: &mut egui::Ui, text: &mut String, hint: &str) -> Respons
 pub fn row_background(painter: &egui::Painter, rect: Rect, selected: bool, hovered: bool) {
     if selected {
         painter.rect_filled(rect, theme::RADIUS, theme::ACCENT_BG);
+        // A bar of the accent along its left.
+        painter.rect_filled(
+            Rect::from_min_size(
+                rect.min + Vec2::new(0.0, 4.0),
+                Vec2::new(3.0, rect.height() - 8.0),
+            ),
+            1.5,
+            theme::ACCENT,
+        );
     } else if hovered {
         painter.rect_filled(rect, theme::RADIUS, theme::SURFACE);
     }

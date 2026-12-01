@@ -763,12 +763,20 @@ fn row(
             );
         }
         kind => {
+            // Each kind in its tint: found at a glance in a long list.
+            let tint = match kind {
+                Kind::Image { .. } => theme::TINT_IMAGE,
+                Kind::Text { .. } => theme::TINT_TEXT,
+                Kind::Path { .. } => theme::TINT_PATH,
+                Kind::Border { .. } => theme::TINT_BORDER,
+                _ => theme::TEXT_WEAK,
+            };
             painter.text(
                 icon_c,
                 Align2::CENTER_CENTER,
                 kind_icon(kind),
-                theme::icons(14.0),
-                theme::TEXT_WEAK,
+                theme::icons(15.0),
+                if l.visible { tint } else { theme::TEXT_FAINT },
             );
         }
     }

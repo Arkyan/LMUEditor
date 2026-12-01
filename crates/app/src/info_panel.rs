@@ -116,31 +116,19 @@ fn selected_piece(ui: &mut egui::Ui, cx: &InfoContext, action: &mut InfoAction) 
     };
     let Some(piece) = cx.selected.and_then(|id| p.piece(id)) else {
         // Nothing selected: what to click.
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(widgets::icon(theme::icon::TARGET, 24.0, theme::TEXT_FAINT));
-            ui.add_space(6.0);
-            ui.label(RichText::new(texts::NOTHING_SELECTED).font(theme::semibold(13.5)));
-            ui.add_space(2.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(texts::NOTHING_SELECTED_HELP)
-                        .size(12.5)
-                        .color(theme::TEXT_FAINT),
-                )
-                .wrap(),
-            );
-        });
+        ui.add(
+            egui::Label::new(
+                RichText::new(texts::NOTHING_SELECTED_HELP)
+                    .size(12.0)
+                    .color(theme::TEXT_FAINT),
+            )
+            .wrap(),
+        );
         return;
     };
     let prof = cx.profile.map(|pr| &pr.profile);
     let name = piece_name(prof, piece.id).unwrap_or_else(|| texts::piece_number(piece.id));
-    ui.label(
-        RichText::new(texts::SELECTED_PIECE)
-            .size(12.0)
-            .color(theme::TEXT_FAINT),
-    );
-    ui.label(RichText::new(name).font(theme::semibold(15.0)));
+    ui.label(RichText::new(name).font(theme::semibold(14.0)));
     ui.add_space(8.0);
     // With a livery that has a region map, the materials are the livery's.
     let shares = cx

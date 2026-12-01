@@ -4600,6 +4600,25 @@ impl eframe::App for EditorApp {
             .frame(bar(8, 0))
             .exact_size(36.0)
             .show(ui, |ui| self.top_bar(ui));
+        // The accent as a stripe under the bar, fading out: the app's mark.
+        {
+            let screen = ctx.content_rect();
+            let y = screen.top() + 36.0;
+            let w = (screen.width() * 0.45).min(620.0);
+            let mut mesh = egui::Mesh::default();
+            let clear = egui::Color32::from_rgba_unmultiplied(0xff, 0x8a, 0x3c, 0);
+            mesh.colored_vertex(egui::pos2(screen.left(), y - 2.0), theme::ACCENT);
+            mesh.colored_vertex(egui::pos2(screen.left() + w, y - 2.0), clear);
+            mesh.colored_vertex(egui::pos2(screen.left() + w, y), clear);
+            mesh.colored_vertex(egui::pos2(screen.left(), y), theme::ACCENT);
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(0, 2, 3);
+            ctx.layer_painter(egui::LayerId::new(
+                egui::Order::Middle,
+                egui::Id::unique("brand-stripe"),
+            ))
+            .add(egui::Shape::mesh(mesh));
+        }
         egui::Panel::bottom("status")
             .frame(bar(10, 0))
             .exact_size(24.0)
@@ -4637,6 +4656,7 @@ impl eframe::App for EditorApp {
         let has_doc = self.doc.is_some();
         let mut info_action = info_panel::InfoAction::None;
         let mut editor_action = layer_editor::EditorAction::None;
+        let mut quick_add = livery_panel::LiveryAction::None;
         if opened
             && let (Some(c), Some(project)) = (&self.composite, &self.project)
             && let Ok(c) = c.read()
@@ -4686,6 +4706,67 @@ impl eframe::App for EditorApp {
                             });
                         return;
                     }
+                    // No layer selected: the whole texture at a glance, the livery's
+                    // colours, what to add; then the piece clicked.
+                    widgets::section(ui, texts::NAVIGATOR);
+                    self.viewer.navigator(ui);
+                    if let Some(doc) = doc {
+                        let palette = layer_editor::palette(&doc.project.layers);
+                        if !palette.is_empty() {
+                            widgets::section(ui, texts::LIVERY_COLORS);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+                                for c in palette.iter().take(24) {
+                                    let (r, resp) =
+                                        ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                                    let on = self.paint.color == *c;
+                                    ui.painter().rect_filled(
+                                        r,
+                                        4.0,
+                                        egui::Color32::from_rgb(c[0], c[1], c[2]),
+                                    );
+                                    ui.painter().rect_stroke(
+                                        r,
+                                        4.0,
+                                        egui::Stroke::new(
+                                            if on { 2.0 } else { 1.0 },
+                                            if on || resp.hovered() {
+                                                theme::TEXT
+                                            } else {
+                                                theme::BORDER
+                                            },
+                                        ),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                    let hex = format!("#{:02X}{:02X}{:02X}", c[0], c[1], c[2]);
+                                    if resp.on_hover_text(texts::livery_color_hint(&hex)).clicked()
+                                    {
+                                        self.paint.color = *c;
+                                    }
+                                }
+                            });
+                        }
+                        widgets::section(ui, texts::QUICK_ADD);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::splat(4.0);
+                            use livery_panel::LiveryAction as A;
+                            for (icon, label, a) in [
+                                (theme::icon::IMAGE, texts::ADD_IMAGE, A::AddImage),
+                                (theme::icon::FONT, texts::ADD_TEXT, A::AddText),
+                                (
+                                    theme::icon::ZONE,
+                                    texts::QUICK_ZONE,
+                                    A::AddZone(livery_panel::ZoneKind::Rectangle),
+                                ),
+                                (theme::icon::FILL, texts::ADD_FILL, A::AddFill),
+                            ] {
+                                if widgets::button(ui, Some(icon), label, false).clicked() {
+                                    quick_add = a;
+                                }
+                            }
+                        });
+                    }
+                    widgets::section(ui, texts::SELECTED_PIECE);
                     info_action = info_panel::ui(
                         ui,
                         &info_panel::InfoContext {
@@ -4710,6 +4791,7 @@ impl eframe::App for EditorApp {
                     );
                 });
         }
+        self.handle_livery_action(&ctx, quick_add);
         match info_action {
             info_panel::InfoAction::None => {}
             info_panel::InfoAction::Frame(bbox) => self.viewer.frame(bbox),

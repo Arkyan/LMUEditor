@@ -240,7 +240,6 @@ pub const NEW_TEXT: &str = "TEXTE";
 pub const BASE_COLOR: &str = "Couleur de base";
 pub const PAINT_PIECE: &str = "Peindre cette pièce";
 pub const PAINT_PIECE_HINT: &str = "Un aplat de cette pièce, sélectionné pour choisir sa couleur";
-pub const NOTHING_SELECTED: &str = "Rien de sélectionné";
 pub const NOTHING_SELECTED_HELP: &str =
     "Cliquez une pièce sur la texture, ou un calque dans la liste.";
 
@@ -1043,3 +1042,12 @@ pub fn layer_kind_name(kind: &lmueditor_core::edit::Kind) -> &'static str {
         K::Border { .. } => "Liseré de bord",
     }
 }
+
+pub const NAVIGATOR: &str = "Navigateur";
+pub const LIVERY_COLORS: &str = "Couleurs de la livrée";
+pub const QUICK_ADD: &str = "Ajouter";
+pub fn livery_color_hint(hex: &str) -> String {
+    format!("{hex} · clic : peindre avec cette couleur")
+}
+pub const QUICK_ZONE: &str = "Zone";
+pub const HOME_TAGLINE: &str = "Livrées Le Mans Ultimate";

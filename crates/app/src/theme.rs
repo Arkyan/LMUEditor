@@ -8,38 +8,46 @@ use eframe::egui::{
     Stroke, TextStyle, Vec2,
 };
 
-// ---- Colours: neutral greys (no tint), one restrained blue for what is selected or the main
-// action. Amber is kept for pins, magenta for the strokes drawn for Claude.
+// ---- Colours: warm greys and one warm accent, the orange of a racing livery, for what is
+// selected and the main action. Amber is kept for pins, magenta for the strokes drawn for
+// Claude, a few soft tints tell the kinds of layers apart.
 /// Canvas behind the texture.
-pub const BG: Color32 = Color32::from_rgb(0x18, 0x18, 0x18);
+pub const BG: Color32 = Color32::from_rgb(0x17, 0x16, 0x15);
 /// Panels and bars.
-pub const PANEL: Color32 = Color32::from_rgb(0x25, 0x25, 0x26);
+pub const PANEL: Color32 = Color32::from_rgb(0x26, 0x24, 0x22);
 /// Fields and wells, darker than the panel.
-pub const WELL: Color32 = Color32::from_rgb(0x1a, 0x1a, 0x1b);
+pub const WELL: Color32 = Color32::from_rgb(0x1b, 0x1a, 0x18);
 /// Raised controls: buttons, hovered rows.
-pub const SURFACE: Color32 = Color32::from_rgb(0x32, 0x32, 0x34);
-pub const SURFACE_HI: Color32 = Color32::from_rgb(0x40, 0x40, 0x43);
+pub const SURFACE: Color32 = Color32::from_rgb(0x34, 0x31, 0x2e);
+pub const SURFACE_HI: Color32 = Color32::from_rgb(0x44, 0x40, 0x3c);
 /// Hairlines between regions.
-pub const BORDER: Color32 = Color32::from_rgb(0x38, 0x38, 0x3a);
-pub const TEXT: Color32 = Color32::from_rgb(0xdc, 0xdc, 0xdc);
-pub const TEXT_WEAK: Color32 = Color32::from_rgb(0x9a, 0x9a, 0x9c);
-pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x6a, 0x6a, 0x6d);
-pub const ACCENT: Color32 = Color32::from_rgb(0x4c, 0x9a, 0xff);
-/// The main action's fill, and what is selected.
-pub const ACCENT_FILL: Color32 = Color32::from_rgb(0x1f, 0x6f, 0xd6);
+pub const BORDER: Color32 = Color32::from_rgb(0x3c, 0x39, 0x35);
+pub const TEXT: Color32 = Color32::from_rgb(0xec, 0xe7, 0xe0);
+pub const TEXT_WEAK: Color32 = Color32::from_rgb(0xad, 0xa6, 0x9c);
+pub const TEXT_FAINT: Color32 = Color32::from_rgb(0x7a, 0x74, 0x6c);
+pub const ACCENT: Color32 = Color32::from_rgb(0xff, 0x8a, 0x3c);
+/// The main action's fill.
+pub const ACCENT_FILL: Color32 = Color32::from_rgb(0xff, 0x7a, 0x26);
+/// Text and icons on the accent.
+pub const ON_ACCENT: Color32 = Color32::from_rgb(0x1c, 0x12, 0x0a);
 /// Accent tint for selected rows and active toggles.
-pub const ACCENT_BG: Color32 = Color32::from_rgb(0x1e, 0x3a, 0x5f);
-pub const DANGER: Color32 = Color32::from_rgb(0xe5, 0x5b, 0x52);
-pub const OK: Color32 = Color32::from_rgb(0x3e, 0xb8, 0x7e);
+pub const ACCENT_BG: Color32 = Color32::from_rgb(0x4b, 0x30, 0x1c);
+pub const DANGER: Color32 = Color32::from_rgb(0xf0, 0x5d, 0x52);
+pub const OK: Color32 = Color32::from_rgb(0x4c, 0xc3, 0x86);
 /// Pins on the texture.
-pub const PIN: Color32 = Color32::from_rgb(0xff, 0xb0, 0x20);
+pub const PIN: Color32 = Color32::from_rgb(0xff, 0xc4, 0x2e);
 /// The user's strokes for Claude.
 pub const NOTE: Color32 = Color32::from_rgb(0xff, 0x28, 0xc8);
+/// Tints of the layer kinds in the list.
+pub const TINT_IMAGE: Color32 = Color32::from_rgb(0x6f, 0xcf, 0x97);
+pub const TINT_TEXT: Color32 = Color32::from_rgb(0x6c, 0xb2, 0xff);
+pub const TINT_PATH: Color32 = Color32::from_rgb(0xb9, 0x9a, 0xff);
+pub const TINT_BORDER: Color32 = Color32::from_rgb(0x55, 0xd6, 0xc8);
 
 /// Selected piece, as RGB for its highlight texture.
-pub const SELECTION_RGB: [u8; 3] = [0x4c, 0x9a, 0xff];
+pub const SELECTION_RGB: [u8; 3] = [0xff, 0x8a, 0x3c];
 
-pub const RADIUS: u8 = 3;
+pub const RADIUS: u8 = 5;
 
 const SEMIBOLD: &str = "semibold";
 const ICONS: &str = "icons";
@@ -203,8 +211,8 @@ pub fn apply(ctx: &egui::Context) {
         v.panel_fill = PANEL;
         v.window_fill = PANEL;
         v.window_stroke = Stroke::new(1.0, BORDER);
-        v.window_corner_radius = CornerRadius::same(6);
-        v.menu_corner_radius = CornerRadius::same(4);
+        v.window_corner_radius = CornerRadius::same(9);
+        v.menu_corner_radius = CornerRadius::same(7);
         v.window_shadow = Shadow {
             offset: [0, 12],
             blur: 32,
@@ -238,12 +246,12 @@ pub fn apply(ctx: &egui::Context) {
         w.noninteractive.corner_radius = r;
         w.inactive.bg_fill = SURFACE;
         w.inactive.weak_bg_fill = SURFACE;
-        w.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x44, 0x44, 0x47));
+        w.inactive.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x4a, 0x46, 0x41));
         w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
         w.inactive.corner_radius = r;
         w.hovered.bg_fill = SURFACE_HI;
         w.hovered.weak_bg_fill = SURFACE_HI;
-        w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x5a, 0x5a, 0x5e));
+        w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x66, 0x60, 0x58));
         w.hovered.fg_stroke = Stroke::new(1.0, TEXT);
         w.hovered.corner_radius = r;
         w.hovered.expansion = 0.0;

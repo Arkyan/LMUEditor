@@ -332,7 +332,7 @@ impl Paint {
             };
             ui.painter().rect_filled(rect, theme::RADIUS, bg);
             let fg = if on {
-                Color32::WHITE
+                theme::ON_ACCENT
             } else if resp.hovered() {
                 theme::TEXT
             } else {
