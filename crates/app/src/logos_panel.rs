@@ -126,7 +126,7 @@ impl LogosPanel {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let into = self.category.clone().unwrap_or_default();
-                if widgets::button(ui, Some(theme::icon::PLUS), texts::ADD, true)
+                if widgets::button(ui, Some(theme::icon::PLUS), texts::ADD, false)
                     .on_hover_text(texts::logos_add_hint(&into))
                     .clicked()
                 {
@@ -295,7 +295,7 @@ impl LogosPanel {
             .and_then(|p| self.logos.iter().find(|l| &l.path == p));
         ui.horizontal(|ui| match selected {
             Some(l) if can_place => {
-                if widgets::button(ui, Some(theme::icon::PLUS), texts::LOGO_PLACE, true)
+                if widgets::button(ui, Some(theme::icon::PLUS), texts::LOGO_PLACE, false)
                     .on_hover_text(texts::LOGO_PLACE_HINT)
                     .clicked()
                 {

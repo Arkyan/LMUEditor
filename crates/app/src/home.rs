@@ -587,7 +587,7 @@ fn delete(root: &Path, dir: &Path) -> Result<(), library::LibraryError> {
 fn card_frame(painter: &egui::Painter, rect: Rect, hovered: bool) {
     painter.rect(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(4),
         theme::PANEL,
         Stroke::new(
             1.0,
@@ -611,7 +611,7 @@ fn new_card(ui: &mut egui::Ui, rect: Rect) -> bool {
     let hovered = resp.hovered();
     p.rect(
         rect,
-        CornerRadius::same(8),
+        CornerRadius::same(4),
         if hovered {
             theme::PANEL
         } else {

@@ -3585,6 +3585,7 @@ impl EditorApp {
         let (mut undo, mut redo) = (false, false);
         // A step of the history clicked: so many undos (> 0) or redos (< 0).
         let mut history_jump: Option<i64> = None;
+        let mut open_template = false;
         // The name shown: the livery of the library (with its car), else the template.
         let (icon, name, mut tags, clickable) = match (&self.doc, &self.project) {
             (Some(doc), _) => {
@@ -3605,96 +3606,113 @@ impl EditorApp {
                 false,
             ),
         };
-        // A narrow window: the car's tags go first.
-        if ui.available_width() < 1180.0 {
-            tags.clear();
-        }
+        let subtitle = tags.join(" · ");
+        tags.clear();
+        let dirty = self.doc.as_ref().is_some_and(|d| d.dirty);
+        let hidden = self.doc.as_ref().is_some_and(|d| !d.shown);
+        let mut edit_action = layer_editor::EditorAction::None;
+        let mut deselect = false;
+        let mut history_open = false;
         ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.spacing_mut().item_spacing.x = 2.0;
             if self.project.is_some() {
                 go_home = widgets::icon_button(ui, theme::icon::HOME, texts::HOME).clicked();
+                ui.add_space(4.0);
             }
-            if title_button(ui, icon, &name, &tags, clickable).clicked() {
+            // ---- Fichier
+            let file = menu_title(ui, texts::MORE_MENU);
+            egui::Popup::menu(&file).show(|ui| {
+                ui.set_width(270.0);
+                if self.project.is_some() && menu_item(ui, texts::MENU_HOME, "", true) {
+                    go_home = true;
+                }
+                if menu_item(ui, texts::MENU_OPEN_TEMPLATE, "Ctrl+O", true) {
+                    self.browser_open = self.project.is_some();
+                    if self.project.is_none() {
+                        open_template = true;
+                    }
+                }
+                if let Some(doc) = &self.doc {
+                    ui.separator();
+                    if menu_item(ui, texts::SAVE, "Ctrl+S", doc.dirty) {
+                        save = true;
+                    }
+                    let busy = self.export_job.is_some();
+                    if menu_item(ui, texts::EXPORT_ONLY, "", !busy) {
+                        export = true;
+                    }
+                    if menu_item(ui, texts::SEND_TO_GAME, "", !busy) {
+                        send = true;
+                    }
+                    if menu_item(ui, texts::OPEN_DOC_FOLDER, "", true) {
+                        home::reveal(&doc.dir);
+                    }
+                }
+                ui.separator();
+                if menu_item(ui, texts::MENU_SETTINGS_LONG, "", true) {
+                    self.settings_window.open = true;
+                }
+            });
+            // ---- Édition
+            if let Some(doc) = &self.doc {
+                let edit = menu_title(ui, texts::MENU_EDIT);
+                let (can_undo, can_redo) = (doc.edit.can_undo(), doc.edit.can_redo());
+                let layer = doc.edit.selected.is_some();
+                let selection = self.paint.selection.is_some();
+                egui::Popup::menu(&edit).show(|ui| {
+                    ui.set_width(250.0);
+                    if menu_item(ui, texts::MENU_UNDO, "Ctrl+Z", can_undo) {
+                        undo = true;
+                    }
+                    if menu_item(ui, texts::MENU_REDO, "Ctrl+Y", can_redo) {
+                        redo = true;
+                    }
+                    if menu_item(ui, texts::HISTORY, "", can_undo || can_redo) {
+                        history_open = true;
+                    }
+                    ui.separator();
+                    if menu_item(ui, texts::MENU_DUPLICATE, "Ctrl+D", layer) {
+                        edit_action = layer_editor::EditorAction::Duplicate;
+                    }
+                    if menu_item(ui, texts::MENU_DELETE, "Suppr", layer) {
+                        edit_action = layer_editor::EditorAction::Delete;
+                    }
+                    ui.separator();
+                    if menu_item(ui, texts::SEL_CLEAR, "Échap", layer || selection) {
+                        deselect = true;
+                    }
+                });
+            }
+            // ---- Affichage
+            if self.project.is_some() {
+                self.view_menu(ui);
+            }
+            // ---- Aide
+            let help = menu_title(ui, texts::MENU_HELP);
+            egui::Popup::menu(&help).show(|ui| {
+                ui.set_width(200.0);
+                if menu_item(ui, texts::HELP, "", true) {
+                    self.help_open = true;
+                    self.help_just_opened = true;
+                }
+            });
+            self.help_button = Some(help.rect);
+
+            divider(ui);
+            if title_button(ui, icon, &name, &subtitle, dirty, clickable).clicked() {
                 self.browser_open = true;
             }
-            if let Some(doc) = &self.doc {
-                ui.add_space(4.0);
-                save = save_control(ui, doc.dirty, false);
-                divider(ui);
-                let (can_undo, can_redo) = (doc.edit.can_undo(), doc.edit.can_redo());
-                ui.add_enabled_ui(can_undo, |ui| {
-                    undo = widgets::icon_button(ui, theme::icon::UNDO, texts::UNDO).clicked();
-                });
-                ui.add_enabled_ui(can_redo, |ui| {
-                    redo = widgets::icon_button(ui, theme::icon::REDO, texts::REDO).clicked();
-                });
-                let btn = widgets::icon_button(ui, theme::icon::HISTORY, texts::HISTORY_HINT);
-                let (done, undone) = doc.edit.history();
-                egui::Popup::menu(&btn)
-                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                    .show(|ui| {
-                        ui.set_min_width(260.0);
-                        ui.label(RichText::new(texts::HISTORY).font(theme::semibold(13.0)));
-                        ui.add_space(4.0);
-                        egui::ScrollArea::vertical()
-                            .max_height(420.0)
-                            .show(ui, |ui| {
-                                // Undone steps, the furthest first: a click redoes up to it.
-                                for (i, label) in undone.iter().enumerate().rev() {
-                                    if ui
-                                        .add(
-                                            egui::Button::new(
-                                                RichText::new(*label)
-                                                    .color(theme::TEXT_FAINT)
-                                                    .italics(),
-                                            )
-                                            .frame(false),
-                                        )
-                                        .clicked()
-                                    {
-                                        history_jump = Some(-(i as i64 + 1));
-                                    }
-                                }
-                                // Steps done, the last (where the livery is) first.
-                                for (i, label) in done.iter().enumerate() {
-                                    let text = RichText::new(*label);
-                                    let text = if i == 0 {
-                                        text.strong().color(theme::ACCENT)
-                                    } else {
-                                        text
-                                    };
-                                    if ui.add(egui::Button::new(text).frame(false)).clicked()
-                                        && i > 0
-                                    {
-                                        history_jump = Some(i as i64);
-                                    }
-                                }
-                                let start = RichText::new(texts::HISTORY_START);
-                                let start = if done.is_empty() {
-                                    start.strong().color(theme::ACCENT)
-                                } else {
-                                    start
-                                };
-                                if ui.add(egui::Button::new(start).frame(false)).clicked()
-                                    && !done.is_empty()
-                                {
-                                    history_jump = Some(done.len() as i64);
-                                }
-                                if done.is_empty() && undone.is_empty() {
-                                    ui.label(
-                                        RichText::new(texts::HISTORY_EMPTY).color(theme::TEXT_WEAK),
-                                    );
-                                }
-                            });
-                    });
-            }
-            if self.project.is_some() {
-                divider(ui);
-                self.view_menu(ui);
+            if hidden {
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(texts::LIVERY_HIDDEN)
+                        .size(11.5)
+                        .color(theme::PIN),
+                );
             }
 
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
+                ui.spacing_mut().item_spacing.x = 2.0;
                 // The main action, on the right: the livery in the game.
                 if self.doc.is_some() {
                     let busy = self.export_job.is_some();
@@ -3708,64 +3726,87 @@ impl EditorApp {
                         } else {
                             texts::SEND_TO_GAME
                         };
-                        send = widgets::button(ui, Some(theme::icon::GAME), text, true)
+                        send |= widgets::button(ui, Some(theme::icon::SEND), text, true)
                             .on_hover_text(hint)
                             .clicked();
                     });
-                }
-                // Everything else, in one menu.
-                let more = widgets::icon_button(ui, theme::icon::MORE, texts::MORE_MENU);
-                egui::Popup::menu(&more).show(|ui| {
-                    ui.set_min_width(250.0);
-                    if let Some(doc) = &self.doc {
-                        let busy = self.export_job.is_some();
-                        if ui
-                            .add_enabled(!busy, egui::Button::new(texts::EXPORT_ONLY))
-                            .on_hover_text(texts::EXPORT_HINT)
-                            .clicked()
-                        {
-                            export = true;
-                            ui.close();
-                        }
-                        if ui.button(texts::OPEN_DOC_FOLDER).clicked() {
-                            home::reveal(&doc.dir);
-                            ui.close();
-                        }
-                        ui.separator();
-                    }
-                    if ui.button(texts::MENU_SETTINGS_LONG).clicked() {
-                        self.settings_window.open = true;
-                        ui.close();
-                    }
-                    if ui.button(texts::HELP).clicked() {
-                        self.help_open = true;
-                        self.help_just_opened = true;
-                        ui.close();
-                    }
-                });
-                self.help_button = Some(more.rect);
-                if self.project.is_some() {
                     divider(ui);
+                }
+                if self.project.is_some() {
                     if widgets::icon_button(ui, theme::icon::FIT, texts::ZOOM_FIT).clicked() {
                         self.viewer.request_fit();
                     }
-                    if widgets::icon_button(ui, theme::icon::PLUS, texts::ZOOM_IN).clicked() {
+                    if widgets::icon_button(ui, theme::icon::ZOOM_IN, texts::ZOOM_IN).clicked() {
                         self.viewer.zoom_by(1.25);
                     }
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(48.0, 30.0), Sense::hover());
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(44.0, 24.0), Sense::hover());
                     ui.painter().text(
                         r.center(),
                         Align2::CENTER_CENTER,
                         texts::zoom(self.pixel_zoom),
-                        theme::body(12.5),
+                        theme::body(12.0),
                         theme::TEXT_WEAK,
                     );
-                    if widgets::icon_button(ui, theme::icon::MINUS, texts::ZOOM_OUT).clicked() {
+                    if widgets::icon_button(ui, theme::icon::ZOOM_OUT, texts::ZOOM_OUT).clicked() {
                         self.viewer.zoom_by(0.8);
                     }
                 }
+                if let Some(doc) = &self.doc {
+                    divider(ui);
+                    let (can_undo, can_redo) = (doc.edit.can_undo(), doc.edit.can_redo());
+                    let btn = widgets::icon_button(ui, theme::icon::HISTORY, texts::HISTORY_HINT);
+                    ui.add_enabled_ui(can_redo, |ui| {
+                        redo |= widgets::icon_button(ui, theme::icon::REDO, texts::REDO).clicked();
+                    });
+                    ui.add_enabled_ui(can_undo, |ui| {
+                        undo |= widgets::icon_button(ui, theme::icon::UNDO, texts::UNDO).clicked();
+                    });
+                    if history_open {
+                        egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&btn));
+                    }
+                    let (done, undone) = doc.edit.history();
+                    egui::Popup::menu(&btn)
+                        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                        .show(|ui| {
+                            ui.set_width(260.0);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            widgets::section(ui, texts::HISTORY);
+                            egui::ScrollArea::vertical()
+                                .max_height(420.0)
+                                .show(ui, |ui| {
+                                    // Undone steps, the furthest first: a click redoes up to
+                                    // it.
+                                    for (i, label) in undone.iter().enumerate().rev() {
+                                        if history_row(ui, label, false, true) {
+                                            history_jump = Some(-(i as i64 + 1));
+                                        }
+                                    }
+                                    // Steps done, the last (where the livery is) first.
+                                    for (i, label) in done.iter().enumerate() {
+                                        if history_row(ui, label, i == 0, false) && i > 0 {
+                                            history_jump = Some(i as i64);
+                                        }
+                                    }
+                                    if history_row(ui, texts::HISTORY_START, done.is_empty(), false)
+                                        && !done.is_empty()
+                                    {
+                                        history_jump = Some(done.len() as i64);
+                                    }
+                                });
+                        });
+                }
             });
         });
+        if open_template {
+            self.pick_and_open();
+        }
+        if deselect {
+            self.set_selection(None);
+            if let Some(doc) = &mut self.doc {
+                doc.edit.selected = None;
+            }
+        }
+        self.handle_editor_action(edit_action);
         if save {
             self.save_doc();
         }
@@ -3797,31 +3838,15 @@ impl EditorApp {
             (None, Some(l)) => Some(l.visible),
             (None, None) => None,
         };
-        let s = &self.viewer.shown;
-        let on: Vec<&str> = [
-            (s.materials, texts::OVERLAY_MATERIALS),
-            (s.pieces, texts::OVERLAY_OUTLINES),
-            (s.wire, texts::OVERLAY_WIRE),
-        ]
-        .into_iter()
-        .filter(|(on, _)| *on)
-        .map(|(_, t)| t)
-        .chain((livery_on == Some(false)).then_some(texts::LIVERY_HIDDEN))
-        .collect();
-        let label = if on.is_empty() {
-            texts::VIEW_MENU.to_owned()
-        } else {
-            format!("{} · {}", texts::VIEW_MENU, on.join(", "))
-        };
-        let button = widgets::button(ui, Some(theme::icon::EYE), &label, false)
-            .on_hover_text(texts::VIEW_MENU_HINT);
+        let button = menu_title(ui, texts::VIEW_MENU);
         let mut livery = livery_on;
         let mut open_livery = false;
         let mut close_livery = false;
+        let mut fit = false;
         egui::Popup::menu(&button)
             .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
             .show(|ui| {
-                ui.set_min_width(260.0);
+                ui.set_width(260.0);
                 match &mut livery {
                     Some(v) => {
                         ui.checkbox(v, texts::VIEW_LIVERY);
@@ -3863,7 +3888,14 @@ impl EditorApp {
                 .on_hover_text(texts::TIP_WIRE);
                 ui.checkbox(&mut shown.pins, texts::VIEW_PINS)
                     .on_hover_text(texts::TIP_PINS);
+                ui.separator();
+                if menu_item(ui, texts::MENU_ZOOM_FIT, "F", true) {
+                    fit = true;
+                }
             });
+        if fit {
+            self.viewer.request_fit();
+        }
         if livery != livery_on
             && let Some(v) = livery
         {
@@ -3943,10 +3975,21 @@ impl EditorApp {
                             .truncate(),
                     );
                 }
+            } else if self.doc.is_some() && self.paint.tool != paint::Tool::Select {
+                // How the tool in hand is used.
+                let help = match self.paint.tool {
+                    paint::Tool::Pen => texts::PEN_HELP,
+                    paint::Tool::Lasso | paint::Tool::Wand => texts::SEL_NONE,
+                    _ => texts::PAINT_HELP,
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(help).size(11.5).color(theme::TEXT_WEAK))
+                        .truncate(),
+                );
             } else if self.project.is_some() {
                 ui.label(
                     RichText::new(&self.info)
-                        .size(12.0)
+                        .size(11.5)
                         .color(theme::TEXT_FAINT),
                 );
             }
@@ -3998,7 +4041,7 @@ impl EditorApp {
         tabs.push((SideTab::Claude, theme::icon::CHAT, texts::TAB_CLAUDE, None));
         let bar: Vec<widgets::Tab> = tabs
             .iter()
-            .map(|&(_, icon, label, count)| widgets::Tab { icon, label, count })
+            .map(|&(_, _, label, count)| widgets::Tab { label, count })
             .collect();
         let current = tabs.iter().position(|t| t.0 == self.tab).unwrap_or(0);
         if let Some(i) = widgets::tab_bar(ui, &bar, current) {
@@ -4013,7 +4056,7 @@ impl EditorApp {
         };
         widgets::separator(ui);
         egui::Frame::new()
-            .inner_margin(Margin::same(10))
+            .inner_margin(Margin::symmetric(8, 6))
             .show(ui, |ui| match (self.tab, &self.project, &self.composite) {
                 (SideTab::Livery, _, _) => {
                     if let Some(doc) = &mut self.doc {
@@ -4331,111 +4374,105 @@ fn divider(ui: &mut egui::Ui) {
     );
 }
 
-/// "Enregistrer" while the livery has unsaved changes, "Enregistrée" otherwise. Same width in
-/// both states, so the toolbar does not move. Returns true when a save is asked.
-fn save_control(ui: &mut egui::Ui, dirty: bool, compact: bool) -> bool {
-    let w = if compact { 30.0 } else { SAVE_W };
-    let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(w, 30.0),
-        if dirty {
-            Sense::click()
-        } else {
-            Sense::hover()
-        },
-    );
-    resp.widget_info(|| {
-        egui::WidgetInfo::labeled(
-            egui::Role::Button,
-            dirty,
-            if dirty { texts::SAVE } else { texts::SAVED },
-        )
-    });
-    let p = ui.painter();
-    let (icon, label, icon_color, text_color) = if dirty {
-        p.rect_filled(
-            rect,
-            theme::RADIUS,
-            if resp.hovered() {
-                theme::SURFACE_HI
-            } else {
-                theme::SURFACE
-            },
-        );
-        (theme::icon::SAVE, texts::SAVE, theme::ACCENT, theme::TEXT)
-    } else {
-        (
-            theme::icon::CHECK,
-            texts::SAVED,
-            theme::OK,
-            theme::TEXT_FAINT,
-        )
-    };
-    let icon_at = if compact {
-        rect.center()
-    } else {
-        egui::pos2(rect.left() + 12.0 + 8.0, rect.center().y)
-    };
-    p.text(
-        icon_at,
-        Align2::CENTER_CENTER,
-        icon,
-        theme::icons(14.0),
-        icon_color,
-    );
-    if !compact {
-        p.text(
-            egui::pos2(rect.left() + 12.0 + 16.0 + 7.0, rect.center().y - 0.5),
-            Align2::LEFT_CENTER,
-            label,
-            theme::body(13.0),
-            text_color,
-        );
+/// A menu's name in the menu bar.
+fn menu_title(ui: &mut egui::Ui, label: &str) -> egui::Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), theme::body(12.5), theme::TEXT);
+    let (rect, resp) =
+        ui.allocate_exact_size(Vec2::new(galley.size().x + 16.0, 24.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    if resp.hovered() || open {
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS, theme::SURFACE);
     }
-    let tip = if dirty {
-        texts::SAVE_HINT
-    } else {
-        texts::SAVED
-    };
-    resp.on_hover_text(tip).clicked() && dirty
+    ui.painter().galley(
+        egui::pos2(
+            rect.left() + 8.0,
+            rect.center().y - galley.size().y / 2.0 - 0.5,
+        ),
+        galley,
+        theme::TEXT,
+    );
+    resp
 }
 
-/// Width of the save control with its label.
-const SAVE_W: f32 = 118.0;
+/// A line of a menu, its shortcut on the right. True when chosen (the menu closes).
+fn menu_item(ui: &mut egui::Ui, label: &str, shortcut: &str, enabled: bool) -> bool {
+    let mut b = egui::Button::new(RichText::new(label).size(12.5)).frame(false);
+    if !shortcut.is_empty() {
+        b = b.shortcut_text(RichText::new(shortcut).size(11.5).color(theme::TEXT_FAINT));
+    }
+    let w = ui.available_width();
+    let clicked = ui
+        .add_enabled(enabled, b.min_size(Vec2::new(w, 24.0)))
+        .clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// A step of the history: the current one marked, the undone ones dimmed.
+fn history_row(ui: &mut egui::Ui, label: &str, current: bool, undone: bool) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(
+        Vec2::new(ui.available_width().max(240.0), 24.0),
+        Sense::click(),
+    );
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let p = ui.painter();
+    if current {
+        p.rect_filled(rect, theme::RADIUS, theme::ACCENT_BG);
+    } else if resp.hovered() {
+        p.rect_filled(rect, theme::RADIUS, theme::SURFACE);
+    }
+    let fg = if undone {
+        theme::TEXT_FAINT
+    } else {
+        theme::TEXT
+    };
+    let galley = widgets::elided(p, label, theme::body(12.5), fg, rect.width() - 16.0);
+    p.galley(
+        egui::pos2(rect.left() + 8.0, rect.center().y - galley.size().y / 2.0),
+        galley,
+        fg,
+    );
+    resp.clicked()
+}
+
 /// A long name is cut in the toolbar.
 const TITLE_MAX_NAME_W: f32 = 260.0;
 
-fn title_name(painter: &egui::Painter, name: &str) -> Arc<egui::Galley> {
-    widgets::elided(
-        painter,
-        name,
-        theme::semibold(14.0),
-        theme::TEXT,
-        TITLE_MAX_NAME_W,
-    )
-}
-
-fn title_width(painter: &egui::Painter, name: &str, tags: &[String], clickable: bool) -> f32 {
-    let tags_w: f32 = tags
-        .iter()
-        .map(|t| widgets::tag_width(painter, t) + 4.0)
-        .sum();
-    let chevron_w = if clickable { 20.0 } else { 0.0 };
-    10.0 + 18.0 + 8.0 + title_name(painter, name).size().x + 8.0 + tags_w + chevron_w + 6.0
-}
-
-/// The name in the toolbar: the template (a click opens the browser) or the livery.
+/// The name in the bar: the livery (a dot when it has changes not saved) or the template (a
+/// click opens the browser), and its car in a weaker tone.
 fn title_button(
     ui: &mut egui::Ui,
     icon: char,
     name: &str,
-    tags: &[String],
+    subtitle: &str,
+    dirty: bool,
     clickable: bool,
 ) -> egui::Response {
     let painter = ui.painter().clone();
-    let galley = title_name(&painter, name);
-    let w = title_width(&painter, name, tags, clickable);
+    let galley = widgets::elided(
+        &painter,
+        name,
+        theme::semibold(12.5),
+        theme::TEXT,
+        TITLE_MAX_NAME_W,
+    );
+    let sub = painter.layout_no_wrap(subtitle.to_owned(), theme::body(12.0), theme::TEXT_FAINT);
+    let sub_w = if subtitle.is_empty() || ui.available_width() < 700.0 {
+        0.0
+    } else {
+        sub.size().x + 10.0
+    };
+    let chevron_w = if clickable { 16.0 } else { 0.0 };
+    let dot_w = if dirty { 12.0 } else { 0.0 };
+    let w = 6.0 + 16.0 + 6.0 + galley.size().x + dot_w + sub_w + chevron_w + 6.0;
     let (rect, resp) = ui.allocate_exact_size(
-        Vec2::new(w, 32.0),
+        Vec2::new(w, 26.0),
         if clickable {
             Sense::click()
         } else {
@@ -4448,26 +4485,32 @@ fn title_button(
     if resp.hovered() && clickable {
         painter.rect_filled(rect, theme::RADIUS, theme::SURFACE);
     }
-    let mut x = rect.left() + 10.0;
+    let mut x = rect.left() + 6.0;
     painter.text(
-        egui::pos2(x + 9.0, rect.center().y),
+        egui::pos2(x + 8.0, rect.center().y),
         Align2::CENTER_CENTER,
         icon,
-        theme::icons(16.0),
-        theme::ACCENT,
+        theme::icons(14.0),
+        theme::TEXT_WEAK,
     );
-    x += 18.0 + 8.0;
+    x += 16.0 + 6.0;
     painter.galley(
         egui::pos2(x, rect.center().y - galley.size().y / 2.0 - 0.5),
         galley.clone(),
         theme::TEXT,
     );
-    x += galley.size().x + 8.0;
-    for t in tags {
-        let tw = widgets::tag_width(&painter, t);
-        let tag = Rect::from_min_size(egui::pos2(x, rect.center().y - 9.0), Vec2::new(tw, 18.0));
-        widgets::paint_tag(&painter, tag, t, theme::TEXT_WEAK);
-        x += tw + 4.0;
+    x += galley.size().x;
+    if dirty {
+        painter.circle_filled(egui::pos2(x + 7.0, rect.center().y), 2.5, theme::TEXT_WEAK);
+        x += dot_w;
+    }
+    if sub_w > 0.0 {
+        painter.galley(
+            egui::pos2(x + 10.0, rect.center().y - sub.size().y / 2.0 - 0.5),
+            sub,
+            theme::TEXT_FAINT,
+        );
+        x += sub_w;
     }
     if clickable {
         painter.text(
@@ -4478,6 +4521,9 @@ fn title_button(
             theme::TEXT_WEAK,
         );
         return resp.on_hover_text(texts::CHOOSE_TEMPLATE_HINT);
+    }
+    if dirty {
+        return resp.on_hover_text(texts::UNSAVED_HINT);
     }
     resp
 }
@@ -4551,12 +4597,12 @@ impl eframe::App for EditorApp {
                 .inner_margin(Margin::symmetric(h, v))
         };
         egui::Panel::top("top")
-            .frame(bar(10, 0))
-            .exact_size(48.0)
+            .frame(bar(8, 0))
+            .exact_size(36.0)
             .show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status")
-            .frame(bar(14, 0))
-            .exact_size(26.0)
+            .frame(bar(10, 0))
+            .exact_size(24.0)
             .show(ui, |ui| self.status_bar(ui));
 
         if let SettingsChange::Folders { game, library } =
@@ -4603,11 +4649,11 @@ impl eframe::App for EditorApp {
                 .frame(
                     egui::Frame::new()
                         .fill(theme::PANEL)
-                        .inner_margin(Margin::symmetric(14, 12)),
+                        .inner_margin(Margin::symmetric(10, 8)),
                 )
                 // Fixed width: hovering a piece with a long name must not move the texture.
                 .resizable(false)
-                .exact_size(300.0)
+                .exact_size(290.0)
                 .show(ui, |ui| {
                     // The selected layer of the livery: its settings, alone.
                     if let Some(doc) = doc
@@ -4619,20 +4665,6 @@ impl eframe::App for EditorApp {
                             let mut l = doc.project.layers[i].clone();
                             l.mirror.get_or_insert_default();
                             l.mirror_copy(pc, profile).is_some()
-                        });
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                RichText::new(texts::LAYER_SECTION)
-                                    .size(12.0)
-                                    .color(theme::TEXT_FAINT),
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if widgets::icon_button(ui, theme::icon::CLOSE, texts::DESELECT)
-                                    .clicked()
-                                {
-                                    editor_action = layer_editor::EditorAction::Deselect;
-                                }
-                            });
                         });
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
@@ -4740,7 +4772,7 @@ impl eframe::App for EditorApp {
                     let full = ui.max_rect();
                     let mut view = full;
                     if let Some(doc) = &self.doc {
-                        let strip = Rect::from_min_size(full.min, Vec2::new(46.0, full.height()));
+                        let strip = Rect::from_min_size(full.min, Vec2::new(40.0, full.height()));
                         ui.painter().rect_filled(strip, 0.0, theme::PANEL);
                         ui.painter().vline(
                             strip.right(),
@@ -4748,7 +4780,7 @@ impl eframe::App for EditorApp {
                             egui::Stroke::new(1.0, theme::BORDER),
                         );
                         ui.scope_builder(
-                            egui::UiBuilder::new().max_rect(strip.shrink2(Vec2::new(6.0, 8.0))),
+                            egui::UiBuilder::new().max_rect(strip.shrink2(Vec2::new(5.0, 6.0))),
                             |ui| self.paint.toolbar(ui),
                         );
                         view.min.x = strip.right() + 1.0;
@@ -4773,21 +4805,6 @@ impl eframe::App for EditorApp {
                                         has_wire,
                                         doc.project.annotations.len(),
                                     );
-                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                        let help = if self.paint.tool == paint::Tool::Pen {
-                                            texts::PEN_HELP
-                                        } else {
-                                            texts::PAINT_HELP
-                                        };
-                                        ui.add(
-                                            egui::Label::new(
-                                                RichText::new(help)
-                                                    .size(11.5)
-                                                    .color(theme::TEXT_FAINT),
-                                            )
-                                            .truncate(),
-                                        );
-                                    });
                                 },
                             );
                             view.min.y = bar.bottom() + 1.0;
@@ -6201,7 +6218,7 @@ mod tests {
         h.run_steps(3);
         shot(&mut h, "tour_4b_text_selected");
         h.state_mut().doc.as_mut().unwrap().edit.selected = None;
-        click(&mut h, texts::MORE_MENU);
+        click(&mut h, texts::MENU_HELP);
         click(&mut h, texts::HELP);
         h.run_steps(2);
         assert!(h.state().help_open, "the help stays open");

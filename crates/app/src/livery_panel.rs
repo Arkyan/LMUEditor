@@ -9,7 +9,7 @@ use lmueditor_core::folders::{self, Folder};
 
 use crate::{texts, theme, widgets};
 
-const ROW_H: f32 = 34.0;
+const ROW_H: f32 = 26.0;
 
 /// Kinds of zone the menu adds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +93,7 @@ fn menu_item(ui: &mut egui::Ui, icon: char, label: &str, hint: &str) -> bool {
         egui::pos2(rect.left() + 38.0, rect.center().y - 0.5),
         Align2::LEFT_CENTER,
         label,
-        theme::body(13.0),
+        theme::body(12.5),
         theme::TEXT,
     );
     resp.on_hover_text(hint).clicked()
@@ -125,10 +125,14 @@ pub fn ui(
     // The layers: a title, and how to add one (or a folder).
     let add = ui
         .horizontal(|ui| {
-            ui.label(RichText::new(texts::LIVERY_LAYERS).font(theme::semibold(13.5)));
+            ui.label(
+                RichText::new(texts::LIVERY_LAYERS.to_uppercase())
+                    .font(theme::semibold(10.5))
+                    .color(theme::TEXT_FAINT),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let add = widgets::button(ui, Some(theme::icon::PLUS), texts::ADD, true)
+                let add = widgets::button(ui, Some(theme::icon::PLUS), texts::ADD, false)
                     .on_hover_text(texts::ADD_LAYER);
                 if widgets::icon_button(ui, theme::icon::NEW_FOLDER, texts::NEW_FOLDER_HINT)
                     .clicked()
@@ -497,7 +501,7 @@ impl List<'_> {
                 let edit = ui.put(
                     name_rect,
                     egui::TextEdit::singleline(text)
-                        .font(theme::semibold(13.0))
+                        .font(theme::semibold(12.5))
                         .hint_text(texts::FOLDER_NAME)
                         .margin(egui::Margin::symmetric(4, 2)),
                 );
@@ -517,7 +521,7 @@ impl List<'_> {
                 let name = widgets::elided(
                     &painter,
                     &f.name,
-                    theme::semibold(13.0),
+                    theme::semibold(12.5),
                     fg,
                     name_rect.width(),
                 );
@@ -769,7 +773,7 @@ fn row(
         }
     }
     let name_w = rect.width() - 64.0 - if error.is_some() { 26.0 } else { 8.0 };
-    let name = widgets::elided(&painter, &l.name, theme::body(13.0), fg, name_w);
+    let name = widgets::elided(&painter, &l.name, theme::body(12.5), fg, name_w);
     painter.galley(
         egui::pos2(
             rect.left() + 60.0,
