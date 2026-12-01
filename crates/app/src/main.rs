@@ -1279,10 +1279,14 @@ impl EditorApp {
                 bounds,
             )
         };
-        let Some((rect, cover)) = area else {
+        let Some(mut area) = area else {
             self.error = Some(texts::BUCKET_OFF_PIECE.to_owned());
             return;
         };
+        if self.paint.soft_bucket {
+            area = lmueditor_core::fill::soften(pieces, &area);
+        }
+        let (rect, cover) = area;
         let (_, target) = self.drawing_target();
         let op = lmueditor_core::draw::Op {
             shape: lmueditor_core::draw::Shape::Mask { rect, cover },
@@ -5571,7 +5575,7 @@ mod tests {
                 "draw",
                 serde_json::json!({"name": "Détails", "piece": rear, "ops": [
                     {"shape": "pixels", "points": [[3200, 330], [3202, 330]], "color": "#00ff00"},
-                    {"shape": "line", "points": [[3150, 350], [3250, 360]], "color": "#ffff00"},
+                    {"shape": "line", "points": [[3150, 350], [3250, 360]], "color": "#ffff00", "antialias": false},
                     {"shape": "rect", "points": [[3300, 330], [3304, 334]], "color": "#0000ff"}
                 ]}),
             )
@@ -5621,6 +5625,7 @@ mod tests {
         let at = |x: f32, y: f32| viewer::PaintEvent::Down(Vec2::new(x, y));
         let up = |x: f32, y: f32| viewer::PaintEvent::Up(Vec2::new(x, y));
         let layers_before = h.state().doc.as_ref().unwrap().project.layers.len();
+        let on_slope = px(&h, 3200, 1200);
         h.state_mut()
             .handle_paint(&ctx, vec![at(3250.5, 1250.5), up(3250.5, 1250.5)]);
         h.run_steps(2);
@@ -5635,6 +5640,27 @@ mod tests {
         // The line at x = 3300 and the other side of the diagonal are left.
         assert_ne!(px(&h, 3300, 1250), yellow);
         assert_ne!(px(&h, 3150, 1150), yellow);
+        // The slanted side is smoothed: its line texels take part of the colour.
+        let mixed = px(&h, 3200, 1200);
+        assert!(mixed != yellow && mixed != on_slope, "{mixed:?}");
+        // Claude's bucket, smooth by default.
+        let filled = h
+            .state_mut()
+            .run_command(
+                "draw",
+                serde_json::json!({"name": "Face", "ops": [
+                    {"shape": "bucket", "points": [[3150, 1150]], "color": "#00ffff"}
+                ]}),
+            )
+            .unwrap();
+        h.run_steps(2);
+        assert_eq!(px(&h, 3150, 1150), Some([0, 255, 255, 255]));
+        h.state_mut()
+            .run_command("remove_layer", serde_json::json!({"id": filled["id"]}))
+            .unwrap();
+        h.state_mut().doc.as_mut().unwrap().edit.selected =
+            Some(h.state().doc.as_ref().unwrap().project.layers.last().unwrap().id);
+        h.run_steps(2);
         h.state_mut().paint.bucket = paint::BucketMode::WithLines;
         h.state_mut()
             .handle_paint(&ctx, vec![at(3250.5, 1250.5), up(3250.5, 1250.5)]);

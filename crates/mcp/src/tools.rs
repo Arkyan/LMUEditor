@@ -48,7 +48,7 @@ liseré along a piece's edge or round its openings (windows, vents) is one borde
 type border: bands of colour from the edge inwards, exact to the texel, no gap); a stripe across a \
 piece is one path layer; never a chain of zones. For details to the texel, draw paints pixels, \
 rectangles, lines, polygons and paint-bucket fills (a face of the mesh up to its lines) on a \
-drawing layer, placed 1:1. Check the result with render_region, then \
+drawing layer, placed 1:1, with smooth edges by default (a staircase of texels shows in game). Check the result with render_region, then \
 export writes customskin.tga and customskin_region.tga. The user can undo any change (Ctrl+Z).";
 
 // ---------------------------------------------------------------- arguments
@@ -293,7 +293,9 @@ pub struct DrawOpArgs {
     /// line: thickness in texels (default 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<f32>,
-    /// Smooth edges for lines and polygons (default false: whole texels).
+    /// Smooth edges, a gradient over the edge texels, for lines, polygons and bucket fills
+    /// (default true: in game a staircase of texels shows). false: whole texels, for pixel art
+    /// asked for; pixels and rect are always whole texels.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antialias: Option<bool>,
     /// 0 to 1 (default 1).

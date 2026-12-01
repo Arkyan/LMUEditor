@@ -86,7 +86,7 @@ fn edt_1d(f: &[f32], d: &mut [f32], v: &mut [usize], z: &mut [f32]) {
 }
 
 /// Exact Euclidean distance, in texels, from each cell to the nearest source cell.
-fn edt(sources: &[bool], w: usize, h: usize) -> Vec<f32> {
+pub(crate) fn edt(sources: &[bool], w: usize, h: usize) -> Vec<f32> {
     let mut g: Vec<f32> = sources
         .iter()
         .map(|&s| if s { 0.0 } else { f32::INFINITY })

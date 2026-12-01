@@ -117,6 +117,8 @@ pub struct Paint {
     pub eraser: f32,
     pub bucket: BucketMode,
     pub tolerance: u8,
+    /// The bucket's edges smoothed (a gradient instead of a staircase of texels).
+    pub soft_bucket: bool,
     /// Strokes stay in the piece where they start.
     pub in_piece: bool,
     pub stroke: Option<PaintStroke>,
@@ -135,6 +137,7 @@ impl Default for Paint {
             eraser: 16.0,
             bucket: BucketMode::Inside,
             tolerance: 24,
+            soft_bucket: true,
             in_piece: true,
             stroke: None,
             last: None,
@@ -378,6 +381,8 @@ impl Paint {
                         });
                     }
                 });
+            ui.checkbox(&mut self.soft_bucket, texts::BUCKET_SOFT)
+                .on_hover_text(texts::BUCKET_SOFT_HINT);
             if self.bucket == BucketMode::Color {
                 ui.label(RichText::new(texts::BUCKET_TOLERANCE).color(theme::TEXT_WEAK));
                 ui.add(egui::DragValue::new(&mut self.tolerance).range(0..=255));

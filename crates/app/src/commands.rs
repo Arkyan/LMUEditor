@@ -680,8 +680,12 @@ fn draw_ops(a: &DrawArgs, t: &Target) -> Result<Vec<draw::Op>, String> {
                     let none = |_: u32, _: u32| [0u8; 4];
                     let color_at = t.color_at.unwrap_or(&none);
                     let (x, y) = (p[0].max(0.0) as u32, p[1].max(0.0) as u32);
-                    let (rect, cover) = fill::area(t.pieces, t.wire, color_at, (x, y), bounds)
+                    let mut area = fill::area(t.pieces, t.wire, color_at, (x, y), bounds)
                         .ok_or_else(|| at("bucket: not on a piece".into()))?;
+                    if o.antialias.unwrap_or(true) {
+                        area = fill::soften(t.pieces, &area);
+                    }
+                    let (rect, cover) = area;
                     draw::Shape::Mask { rect, cover }
                 }
                 other => {
@@ -694,7 +698,8 @@ fn draw_ops(a: &DrawArgs, t: &Target) -> Result<Vec<draw::Op>, String> {
                 shape,
                 color,
                 opacity: o.opacity.unwrap_or(1.0),
-                antialias: o.antialias.unwrap_or(false),
+                // Smooth edges unless asked: in game, a staircase of texels shows.
+                antialias: o.antialias.unwrap_or(true),
                 erase: o.erase.unwrap_or(false),
             })
         })

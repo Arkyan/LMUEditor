@@ -186,6 +186,92 @@ pub fn area(
     Some(([x0 as i32, y0 as i32, x1 as i32, y1 as i32], cover))
 }
 
+/// Smooths the edges of an area so its texels don't show (antialiasing): its contour is
+/// smoothed (the signed distance to it, blurred), and the texels just outside it take the part
+/// of them the smooth contour covers. A straight edge along the texels stays as it is; a
+/// staircase along a slanted line becomes a gradient. The area's own texels stay whole, so two
+/// areas side by side leave no seam; nothing goes off its piece.
+pub fn soften(pieces: &Pieces, area: &Area) -> Area {
+    const M: i32 = 3;
+    let (r, cover) = area;
+    let n = pieces.size as i32;
+    let (rw, rh) = ((r[2] - r[0]) as usize, (r[3] - r[1]) as usize);
+    let q = [
+        (r[0] - M).max(0),
+        (r[1] - M).max(0),
+        (r[2] + M).min(n),
+        (r[3] + M).min(n),
+    ];
+    let (w, h) = ((q[2] - q[0]) as usize, (q[3] - q[1]) as usize);
+    if w == 0 || h == 0 {
+        return area.clone();
+    }
+    let mut inside = vec![false; w * h];
+    let mut label = 0u16;
+    for y in 0..rh {
+        for x in 0..rw {
+            if cover[y * rw + x] >= 128 {
+                let (tx, ty) = (r[0] + x as i32, r[1] + y as i32);
+                let i = (ty - q[1]) as usize * w + (tx - q[0]) as usize;
+                inside[i] = true;
+                if label == 0 {
+                    label = pieces.labels[(ty * n + tx) as usize];
+                }
+            }
+        }
+    }
+    let outside: Vec<bool> = inside.iter().map(|v| !v).collect();
+    let d_out = crate::border::edt(&inside, w, h);
+    let d_in = crate::border::edt(&outside, w, h);
+    // Signed distance to the contour, between texel centres: < 0 inside.
+    let sdf: Vec<f32> = (0..w * h)
+        .map(|i| {
+            if inside[i] {
+                0.5 - d_in[i]
+            } else {
+                d_out[i] - 0.5
+            }
+        })
+        .collect();
+    // Blurred (1 4 6 4 1, rows then columns): a staircase's contour becomes its slope.
+    const K: [f32; 5] = [1.0 / 16.0, 4.0 / 16.0, 6.0 / 16.0, 4.0 / 16.0, 1.0 / 16.0];
+    let blur = |src: &[f32], horizontal: bool| -> Vec<f32> {
+        let mut out = vec![0f32; w * h];
+        for y in 0..h {
+            for x in 0..w {
+                let mut v = 0.0;
+                for (k, c) in K.iter().enumerate() {
+                    let o = k as i64 - 2;
+                    let (sx, sy) = if horizontal {
+                        ((x as i64 + o).clamp(0, w as i64 - 1) as usize, y)
+                    } else {
+                        (x, (y as i64 + o).clamp(0, h as i64 - 1) as usize)
+                    };
+                    v += c * src[sy * w + sx];
+                }
+                out[y * w + x] = v;
+            }
+        }
+        out
+    };
+    let smooth = blur(&blur(&sdf, true), false);
+    let mut out = vec![0u8; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let t = ((q[1] + y as i32) * n + q[0] + x as i32) as usize;
+            out[i] = if inside[i] {
+                255
+            } else if pieces.labels[t] == label {
+                ((0.5 - smooth[i]).clamp(0.0, 1.0) * 255.0).round() as u8
+            } else {
+                0
+            };
+        }
+    }
+    (q, out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -228,6 +314,37 @@ mod tests {
 
     fn count(a: &Area) -> usize {
         a.1.iter().filter(|c| **c > 0).count()
+    }
+
+    #[test]
+    fn softened_edges_are_gradients_on_slopes_and_sharp_on_straight_lines() {
+        let (pieces, _) = setup();
+        // A right triangle: x in 10..30, its slanted side x - 10 < y - 10.
+        let mut cover = vec![0u8; 20 * 20];
+        for y in 0..20 {
+            for x in 0..20 {
+                if x < y {
+                    cover[y * 20 + x] = 255;
+                }
+            }
+        }
+        let (q, soft) = soften(&pieces, &([10, 10, 30, 30], cover));
+        let at = |x: i32, y: i32| soft[((y - q[1]) * (q[2] - q[0]) + x - q[0]) as usize];
+        // Whole inside, a gradient in the steps of the slope, sharp along the straight sides.
+        assert_eq!(at(10, 25), 255);
+        let step = at(20, 20);
+        assert!(step > 30 && step < 230, "{step}");
+        assert_eq!(at(9, 20), 0);
+        assert_eq!(at(20, 30), 0);
+        // Nothing off the piece (it ends at 40).
+        let mut full = vec![255u8; 32 * 32];
+        full[0] = 255;
+        let (q, soft) = soften(&pieces, &([8, 8, 40, 40], full));
+        assert!(q[2] > 40);
+        assert_eq!(
+            soft[(20 - q[1] as usize) * (q[2] - q[0]) as usize + 41 - q[0] as usize],
+            0
+        );
     }
 
     #[test]

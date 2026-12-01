@@ -56,7 +56,9 @@ couleurs). Jamais une suite de petites zones, qui laisse des marches. Pour une f
 pixel près (un raccord, un coin, un détail), l'outil draw peint des pixels un par un, des \
 rectangles, des lignes, des polygones et un pot de peinture (shape bucket : remplit une face du \
 maillage jusqu'à ses lignes, bounds lines ou lines_included) sur un calque de dessin posé 1:1 \
-(antialias au choix, erase pour gommer). L'utilisateur a les mêmes outils dans la barre à gauche \
+(erase pour gommer). Garde toujours les bords adoucis (antialias, par défaut) : en jeu, un \
+bord en escalier de pixels se voit ; antialias false seulement pour du pixel art demandé, et \
+pour un pixel ou un rectangle aligné sur les pixels. L'utilisateur a les mêmes outils dans la barre à gauche \
 de la vue (crayon, pinceau, gomme, pot de peinture, pipette) ; zoome avec render_region sur une petite zone pour vérifier au pixel. Tu n'as ni terminal ni accès aux fichiers : pour une \
 image, l'utilisateur la joint au message (tu la vois, son chemin suit « Image jointe ») et \
 add_layer la copie dans la livrée avec ce chemin. L'utilisateur voit \
