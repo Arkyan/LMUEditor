@@ -4986,6 +4986,8 @@ impl eframe::App for EditorApp {
                             l.mirror.get_or_insert_default();
                             l.mirror_copy(pc, profile).is_some()
                         });
+                        let size = edit::natural_size(&doc.project.layers[i], &mut doc.edit.assets)
+                            .map_or([1.0, 1.0], |(w, h)| [w, h]);
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
@@ -5000,6 +5002,7 @@ impl eframe::App for EditorApp {
                                         mirror_possible,
                                         paths: &paths,
                                         warping: doc.edit.warping == Some(id),
+                                        size,
                                     },
                                 );
                                 if !matches!(a, layer_editor::EditorAction::None) {
@@ -7453,6 +7456,169 @@ mod tests {
         h.state_mut().viewer.frame([1980, 960, 2400, 1400]);
         h.run_steps(4);
         shot(&mut h, "tour_14_style");
+
+        // A text along an arc, then slanted and in perspective, its corners in the view.
+        let curved = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "text", "text": "ENDURANCE", "size": 90, "piece": piece,
+                    "x": 1000, "y": 900, "color": "#ffffff", "font": "sources/font.ttf",
+                    "curve": {"bend": 60}, "name": "Texte courbe"}),
+            )
+            .unwrap();
+        let curved_id = curved["id"].as_u64().unwrap() as u32;
+        let text_of = |h: &Harness<'static, EditorApp>| {
+            let doc = h.state().doc.as_ref().unwrap();
+            doc.project
+                .layers
+                .iter()
+                .find(|l| l.id == curved_id)
+                .unwrap()
+                .clone()
+        };
+        match &text_of(&h).kind {
+            Kind::Text { curve: Some(c), .. } => assert_eq!(c.bend, 60.0),
+            other => panic!("a curved text: {other:?}"),
+        }
+        h.state_mut().doc.as_mut().unwrap().edit.selected = Some(curved_id);
+        h.state_mut().viewer.frame([700, 720, 1300, 1080]);
+        h.run_steps(4);
+        assert!(h.query_by_label(texts::FOLLOW_PATH).is_some());
+        shot(&mut h, "tour_21_curve");
+        cmd(
+            &mut h,
+            "update_layer",
+            serde_json::json!({"id": curved_id, "curve": {"bend": 0},
+                "warp": {"slant_x": 0.35, "perspective_h": 0.2}}),
+        );
+        let warped = text_of(&h);
+        assert!(matches!(&warped.kind, Kind::Text { curve: None, .. }));
+        assert!(!warped.placement().unwrap().warp.is_none());
+        h.state_mut()
+            .handle_editor_action(layer_editor::EditorAction::ToggleWarp);
+        h.run_steps(3);
+        assert_eq!(h.state().viewer.path_points.len(), 4, "its four corners");
+        shot(&mut h, "tour_22_warp");
+        h.state_mut()
+            .handle_editor_action(layer_editor::EditorAction::ToggleWarp);
+        h.state_mut().doc.as_mut().unwrap().edit.selected = None;
+        h.run_steps(3);
+
+        // A palette made from the livery's colours, kept next to the logos.
+        click(&mut h, texts::NEW_PALETTE_HINT);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().palettes.list.len(), 1);
+        assert!(!h.state().palettes.list[0].colors.is_empty());
+        assert_eq!(
+            lmueditor_core::palettes::load(&root.join("Logos")),
+            h.state().palettes.list
+        );
+        shot(&mut h, "tour_23_palettes");
+
+        // Three concepts, as Claude proposes them: one shown at a time, one kept.
+        let before = h.state().doc.as_ref().unwrap().project.layers.len();
+        for (name, color) in [
+            ("A · Héritage", "#0b3d91"),
+            ("B · Néon", "#12d6c5"),
+            ("C · Furtif", "#202024"),
+        ] {
+            cmd(
+                &mut h,
+                "folder",
+                serde_json::json!({"action": "create", "name": name, "concept": true}),
+            );
+            cmd(
+                &mut h,
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": piece, "x": 1000, "y": 900,
+                    "width": 320, "height": 110, "color": color, "folder": name}),
+            );
+        }
+        let concepts = |h: &Harness<'static, EditorApp>| -> Vec<(String, bool, bool)> {
+            let doc = h.state().doc.as_ref().unwrap();
+            doc.project
+                .folders
+                .iter()
+                .filter(|f| f.name.contains('·'))
+                .map(|f| (f.name.clone(), f.concept, f.visible))
+                .collect()
+        };
+        assert_eq!(
+            concepts(&h),
+            [
+                ("A · Héritage".to_owned(), true, false),
+                ("B · Néon".to_owned(), true, false),
+                ("C · Furtif".to_owned(), true, true),
+            ]
+        );
+        h.run_steps(3);
+        shot(&mut h, "tour_24_concepts");
+        // The bar shows another one, then keeps it: the others go with their layers.
+        h.get_by_role_and_label(egui::Role::RadioButton, "A · Héritage")
+            .click();
+        h.run_steps(3);
+        assert_eq!(
+            concepts(&h).iter().map(|c| c.2).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        click(&mut h, texts::CONCEPT_KEEP);
+        h.run_steps(3);
+        assert_eq!(concepts(&h), [("A · Héritage".to_owned(), false, true)]);
+        assert_eq!(
+            h.state().doc.as_ref().unwrap().project.layers.len(),
+            before + 1
+        );
+        assert!(h.query_by_label(texts::CONCEPTS).is_none());
+
+        // A review: Claude's remarks numbered on the plan and listed over the view.
+        let review = h
+            .state_mut()
+            .run_command(
+                "add_remarks",
+                serde_json::json!({"replace": true, "remarks": [
+                    {"x": 1000, "y": 900, "title": "Lisibilité", "layer": curved_id,
+                        "text": "Le texte blanc se lit mal sur la bande claire : passe-le en bleu foncé ou ajoute-lui un contour."},
+                    {"x": 1180, "y": 1010, "title": "Raccord",
+                        "text": "La bande ne se raccorde pas avec l'aile : décale-la de 6 px vers le bas."},
+                    {"x": 900, "y": 800, "text": "  "},
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(review["added"], serde_json::json!([1, 2]));
+        assert_eq!(review["skipped"], 1);
+        h.run_steps(3);
+        assert_eq!(h.state().viewer.remarks.len(), 2);
+        assert_eq!(h.state().review.selected, Some(1));
+        shot(&mut h, "tour_25_review");
+        // A remark of the list selects the layer it is about; its tick removes it.
+        h.state_mut().review.selected = None;
+        click(&mut h, &texts::remark_label(1, "Lisibilité"));
+        h.run_steps(2);
+        assert_eq!(h.state().review.selected, Some(1));
+        assert_eq!(
+            h.state().doc.as_ref().unwrap().edit.selected,
+            Some(curved_id)
+        );
+        click(&mut h, &texts::remark_done(1));
+        h.run_steps(2);
+        let left = h
+            .state()
+            .shared
+            .read()
+            .unwrap()
+            .project
+            .as_ref()
+            .and_then(|p| p.document.as_ref())
+            .map(|d| d.remarks.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(left, Some(vec![2]), "what Claude reads with list_remarks");
+        h.state_mut()
+            .run_command("remove_remarks", serde_json::json!({}))
+            .unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label(texts::REVIEW).is_none());
+        h.state_mut().viewer.frame([1980, 960, 2400, 1400]);
         h.state_mut().doc.as_mut().unwrap().edit.selected = None;
         h.state_mut().paint.tool = paint::Tool::Bucket;
         h.state_mut().paint.bucket = paint::BucketMode::Inside;

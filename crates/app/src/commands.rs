@@ -192,11 +192,17 @@ fn apply_curve(layer: &mut EditLayer, c: &lmueditor_mcp::tools::CurveArgs) -> Re
 }
 
 /// An image, a text or a zone out of its rectangle.
-fn apply_warp(layer: &mut EditLayer, w: &lmueditor_mcp::tools::WarpArgs) -> Result<(), String> {
+fn apply_warp(
+    layer: &mut EditLayer,
+    w: &lmueditor_mcp::tools::WarpArgs,
+    assets: &mut edit::Assets,
+) -> Result<(), String> {
     use lmueditor_core::warp::{Move, Warp};
     if matches!(layer.kind, Kind::Path { .. }) {
         return Err("warp: an image, a text or a zone (move a path's points instead)".into());
     }
+    // A slant is measured against the layer's own size.
+    let size = edit::natural_size(layer, assets).map_or([1.0, 1.0], |(w, h)| [w, h]);
     let Some(place) = layer.placement_mut() else {
         return Err("warp: an image, a text or a zone".into());
     };
@@ -217,7 +223,7 @@ fn apply_warp(layer: &mut EditLayer, w: &lmueditor_mcp::tools::WarpArgs) -> Resu
             if !v.is_finite() {
                 return Err("warp: numbers only".into());
             }
-            place.warp.set(m, v.clamp(-1.0, 1.0));
+            place.warp.set(m, v.clamp(-2.0, 2.0), size);
         }
     }
     Ok(())
@@ -472,7 +478,7 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
         apply_curve(layer, c)?;
     }
     if let Some(w) = &a.warp {
-        apply_warp(layer, w)?;
+        apply_warp(layer, w, t.assets)?;
     }
     if let Some(only) = a.material_only {
         layer.material_only = only;

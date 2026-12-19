@@ -2801,7 +2801,7 @@ mod tests {
         l.placement_mut()
             .unwrap()
             .warp
-            .set(crate::warp::Move::SlantX, 0.25);
+            .set(crate::warp::Move::SlantX, 1.0, [40.0, 20.0]);
         let c = corners(&l, &mut assets).unwrap();
         assert_eq!(c[0], [90.0, 90.0]);
         assert_eq!(c[3], [70.0, 110.0]);
@@ -2829,7 +2829,7 @@ mod tests {
         l.placement_mut()
             .unwrap()
             .warp
-            .set(crate::warp::Move::PerspectiveH, 0.2);
+            .set(crate::warp::Move::PerspectiveH, 0.2, [40.0, 20.0]);
         let before = corners(&l, &mut assets).unwrap();
         if let Kind::Image { outline, .. } = &mut l.kind {
             *outline = Some(Outline {

@@ -125,7 +125,23 @@ Dans l'onglet « Livrée », « Ajouter » propose :
   la pièce sélectionnée et limité à cette pièce. Options : retirer son fond uni, le recolorer
   d'une seule couleur, un contour (le bord blanc d'un autocollant), une ombre.
 - **Texte** : une police Windows (Arial Black, Impact, Bahnschrift…), sa taille, sa couleur,
-  un contour et une ombre.
+  un contour et une ombre. « Courbe » le pose sur un arc (la flèche en pixels, toujours aussi
+  long que le texte) ; « Suivre un tracé » le pose le long d'un calque Tracé (une arche de roue,
+  un bord de carrosserie suivi avec `piece_edge`), dont les points se glissent ensuite dans la
+  vue, « Écart » l'éloignant de la ligne.
+
+**Incliner, mettre en perspective, déformer** (zone, image, texte) : dans « Position »,
+« Inclinaison » penche le calque comme une italique (ou le fait monter), « Perspective » le
+resserre d'un côté comme une surface vue de biais, et « Coins › Déplacer » affiche ses quatre
+coins dans la vue pour les glisser un par un. Les réglages s'additionnent ; la flèche à côté
+remet le calque droit. La copie en miroir suit la déformation.
+
+**Palettes** (panneau de droite, rien de sélectionné) : les couleurs d'une équipe ou d'un
+sponsor, gardées pour toutes les livrées dans `palettes.json`, à côté des logos. « + » en crée
+une avec les couleurs de la livrée ouverte ; un clic sur une couleur la prend pour dessiner, le
+« + » en bout de ligne y ajoute la couleur courante, un clic droit nomme une couleur ou la
+retire. Le bouton nuancier à côté de chaque couleur (inspecteur, outils de dessin) propose toutes
+les palettes. Claude les lit (`list_palettes`) et en enregistre (`save_palette`).
 
 **Outils de dessin** (la barre à gauche de la texture, livrée ouverte) : on peint soi-même sur
 la texture, le maillage (`W`) affiché ou non. Chaque outil porte son nom sous son icône, ils
@@ -279,7 +295,7 @@ ou la masque.
 | --- | --- |
 | `%LOCALAPPDATA%\LMUEditor\cache` | calques décodés et pièces (cache, se reconstruit tout seul) |
 | `%USERPROFILE%\LMUEditor\Livrées` | mes livrées (dossier modifiable dans « Dossiers ») |
-| `%APPDATA%\LMUEditor\settings.json` | réglages (dossiers) |
+| `%APPDATA%\LMUEditor\settings.json` | réglages (dossiers, modèle de Claude, demandes toutes prêtes à soi) |
 | `%APPDATA%\LMUEditor\profiles\*.toml` | profils voiture perso (remplacent ceux de `profiles/`) |
 | `<psd>.pins.json` à côté du PSD | épingles (dans `%APPDATA%\LMUEditor\pins` si le PSD est dans le dossier du jeu) |
 
@@ -303,6 +319,25 @@ Le trombone, une image collée (`Ctrl+V` : une capture, une image copiée) ou gl
 peut la poser sur la livrée comme logo. Les rendus de la texture que Claude regarde pour vérifier
 son travail s'affichent dans la discussion, sous l'outil qui les a faits. Le menu à côté choisit
 le modèle (Opus, Sonnet, Haiku, ou celui de Claude Code par défaut) ; le choix est gardé.
+
+**Demandes toutes prêtes** : une discussion vide propose les demandes courantes, et le bouton
+éclair du champ de saisie les garde sous la main ensuite. « Ajoute les sponsors », « Fais un
+liseré sur cette pièce », « Décline en version nuit » et « Relis ma livrée » partent d'un clic ;
+« Propose trois concepts » s'écrit dans le champ pour y ajouter son brief. « Garder ma demande »
+enregistre ce qui est écrit comme demande à soi, pour toutes les livrées (la croix l'oublie).
+
+**Concepts** : sur un brief, Claude construit trois pistes, chacune dans un dossier « concept »
+(une ampoule dans la liste des calques). Un seul concept est affiché à la fois : la barre
+« Concepts » en haut de la vue passe de l'un à l'autre, et « Garder celui-ci » supprime les
+autres avec leurs calques et fait du concept gardé un dossier ordinaire (`Ctrl+Z` revient en
+arrière).
+
+**Relecture** : « Relis ma livrée » fait noter à Claude ses remarques sur le plan (lisibilité
+d'un logo, alignements, raccord d'une bande entre deux pièces, miroir manquant, matière) : une
+pastille numérotée à l'endroit exact, et la liste dans la carte « Relecture » en haut à droite de
+la vue. Un clic sur une remarque (ou sur sa pastille) cadre l'endroit et sélectionne le calque
+concerné ; la coche la retire une fois réglée, la corbeille les efface toutes. Elles sont gardées
+avec la livrée, jamais exportées.
 
 Une discussion par livrée : elle est gardée dans son dossier (`discussion.json`) et reprise à la
 réouverture, Claude se souvenant de la conversation. Le bouton `+` du champ de saisie en démarre
@@ -341,13 +376,13 @@ App Claude (chat), dans `%APPDATA%\Claude\claude_desktop_config.json` :
 ```
 
 Outils de lecture : `get_project`, `list_layers`, `get_selection`, `list_pins`, `probe`,
-`render_region`, `get_view`, `list_livery_layers`. Exemple : poser une épingle « elf ici » sous
+`render_region`, `get_view`, `list_livery_layers`, `list_palettes`, `list_remarks`. Exemple : poser une épingle « elf ici » sous
 l'antibrouillard, puis demander « regarde mon épingle » → Claude répond « pièce 38, x = 460,
 y = 3128 ».
 
 Outils d'écriture, sur la livrée ouverte seulement (jamais sur le template) : `fill_piece`,
 `add_layer` (aplat, partie de pièce, zone, bande, liseré de bord, tracé, image, texte, avec les mêmes réglages que
-l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `draw` (dessin au pixel près sur un calque de dessin posé 1:1 sur la texture : pixels un par un, rectangles, lignes d'un pixel sans trou ou plus épaisses, polygones pleins, pot de peinture borné par les lignes du maillage, avec ou sans antialiasing, et gomme ; `render_region` agrandit une petite zone, chaque pixel en carré net, pour vérifier), `piece_edge` (les points du bord d'une pièce, entre deux endroits ou tout autour, décalés vers l'intérieur, pour un tracé qui le suit), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques), `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Template » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
+l'inspecteur : fond retiré, contour, ombre, matière, copie en miroir…), `update_layer`, `remove_layer`, `fit_layer` (la taille maximale, marge réglable), `draw` (dessin au pixel près sur un calque de dessin posé 1:1 sur la texture : pixels un par un, rectangles, lignes d'un pixel sans trou ou plus épaisses, polygones pleins, pot de peinture borné par les lignes du maillage, avec ou sans antialiasing, et gomme ; `render_region` agrandit une petite zone, chaque pixel en carré net, pour vérifier), `piece_edge` (les points du bord d'une pièce, entre deux endroits ou tout autour, décalés vers l'intérieur, pour un tracé qui le suit), `split_base` (découpe l'image de base en aplats et éléments, comme le bouton « Découper en calques »), `folder` (crée, renomme, masque, supprime ou déplace un dossier de calques, y range des calques ; `concept: true` en fait une des pistes proposées, `keep` garde celle choisie), `add_remarks` et `remove_remarks` (les remarques d'une relecture, numérotées sur le plan), `save_palette` (une palette pour toutes les livrées), les champs `curve` (texte sur un arc ou le long d'une ligne) et `warp` (inclinaison, perspective, coins) de `add_layer` et `update_layer`, `set_template_layers` (affiche ou masque des calques du template, comme les yeux de l'onglet « Template » : une flèche ou un logo du template dont la livrée ne veut pas ; le choix est gardé avec la livrée et s'annule avec `Ctrl+Z`), `export` (avec
 `to_game: true`, il envoie aussi la livrée au jeu). L'éditeur les
 applique à sa frame suivante, refuse un calque impossible à dessiner (pièce, couleur, police ou
 image invalide) avec la raison, et chaque changement s'annule avec `Ctrl+Z`.

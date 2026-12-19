@@ -186,9 +186,9 @@ impl Review {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             ui.spacing_mut().item_spacing.x = 0.0;
                             let (icon, hint) = if self.folded {
-                                (theme::icon::CHEVRON_DOWN, texts::REVIEW_UNFOLD)
+                                (theme::icon::CHEVRON_RIGHT, texts::REVIEW_UNFOLD)
                             } else {
-                                (theme::icon::CHEVRON_RIGHT, texts::REVIEW_FOLD)
+                                (theme::icon::CHEVRON_DOWN, texts::REVIEW_FOLD)
                             };
                             if widgets::icon_button(ui, icon, hint).clicked() {
                                 self.folded = !self.folded;
@@ -267,11 +267,9 @@ impl Review {
             egui::pos2(rect.right() - 30.0, rect.top() + 4.0),
             Vec2::splat(28.0),
         );
-        let done = ui
-            .scope_builder(egui::UiBuilder::new().max_rect(tick), |ui| {
-                widgets::icon_button(ui, theme::icon::DONE, &texts::remark_done(r.id))
-            })
-            .inner;
+        // (A child of its own: the list goes on under the row, not under the tick.)
+        let mut over = ui.new_child(egui::UiBuilder::new().max_rect(tick));
+        let done = widgets::icon_button(&mut over, theme::icon::DONE, &texts::remark_done(r.id));
         if done.clicked() {
             action = ReviewAction::Done(r.id);
         } else if resp
@@ -387,6 +385,15 @@ mod tests {
         h.run();
         h.get_by_label(texts::REVIEW);
         h.get_by_label(&texts::remarks_count(2));
+        // One under the other, whatever their length.
+        let first = h.get_by_label(&texts::remark_label(1, "Lisibilité")).rect();
+        let second = h
+            .get_by_label(&texts::remark_label(
+                4,
+                "Le liseré ne se raccorde pas entre l'aile et le capot.",
+            ))
+            .rect();
+        assert!(second.top() >= first.bottom(), "{first:?} then {second:?}");
         // A click on a remark goes to it.
         h.get_by_label(&texts::remark_label(
             4,

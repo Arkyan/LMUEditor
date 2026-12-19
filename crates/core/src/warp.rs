@@ -18,9 +18,9 @@ pub struct Warp(pub [[f32; 2]; 4]);
 /// moved one by one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Move {
-    /// The top slides right, the bottom left (an italic).
+    /// The top slides right, the bottom left (an italic): 1 leans it by its own height.
     SlantX,
-    /// The right side slides down, the left one up.
+    /// The right side slides down, the left one up: 1 drops it by its own width.
     SlantY,
     /// The top narrower, the bottom wider (seen from below).
     PerspectiveV,
@@ -43,6 +43,17 @@ impl Move {
             Move::SlantY => [[0.0, -1.0], [0.0, 1.0], [0.0, 1.0], [0.0, -1.0]],
             Move::PerspectiveV => [[1.0, 0.0], [-1.0, 0.0], [1.0, 0.0], [-1.0, 0.0]],
             Move::PerspectiveH => [[0.0, -1.0], [0.0, 1.0], [0.0, -1.0], [0.0, 1.0]],
+        }
+    }
+
+    /// What one unit moves a corner by, in parts of the size. A slant is a lean, the same
+    /// for a wide text and a square logo: measured against the other side of the image.
+    fn unit(self, size: [f32; 2]) -> f32 {
+        let [w, h] = size.map(|v| v.max(1e-3));
+        match self {
+            Move::SlantX => 0.5 * h / w,
+            Move::SlantY => 0.5 * w / h,
+            Move::PerspectiveV | Move::PerspectiveH => 1.0,
         }
     }
 }
@@ -70,19 +81,19 @@ impl Warp {
         }))
     }
 
-    /// How much of a simple move it holds.
-    pub fn get(&self, m: Move) -> f32 {
+    /// How much of a simple move it holds, for an image of this size (width, height).
+    pub fn get(&self, m: Move, size: [f32; 2]) -> f32 {
         let p = m.pattern();
         let mut sum = 0.0;
         for (c, q) in self.0.iter().zip(p) {
             sum += c[0] * q[0] + c[1] * q[1];
         }
-        sum / 4.0
+        sum / 4.0 / m.unit(size)
     }
 
     /// Sets a simple move, the rest of the warp kept.
-    pub fn set(&mut self, m: Move, value: f32) {
-        let d = value - self.get(m);
+    pub fn set(&mut self, m: Move, value: f32, size: [f32; 2]) {
+        let d = (value - self.get(m, size)) * m.unit(size);
         for (c, q) in self.0.iter_mut().zip(m.pattern()) {
             c[0] += d * q[0];
             c[1] += d * q[1];
@@ -556,20 +567,29 @@ mod tests {
     fn simple_moves_add_up_and_read_back() {
         let mut w = Warp::default();
         assert!(w.is_none());
-        w.set(Move::SlantX, 0.2);
-        w.set(Move::PerspectiveH, 0.1);
-        assert!((w.get(Move::SlantX) - 0.2).abs() < 1e-5);
-        assert!((w.get(Move::PerspectiveH) - 0.1).abs() < 1e-5);
-        assert!(w.get(Move::SlantY).abs() < 1e-5 && w.get(Move::PerspectiveV).abs() < 1e-5);
+        // A square: a slant of 0.2 slides the top and the bottom by a tenth of its side.
+        let sq = [100.0, 100.0];
+        w.set(Move::SlantX, 0.2, sq);
+        assert!((w.0[0][0] - 0.1).abs() < 1e-5 && (w.0[3][0] + 0.1).abs() < 1e-5);
+        w.set(Move::PerspectiveH, 0.1, sq);
+        assert!((w.get(Move::SlantX, sq) - 0.2).abs() < 1e-5);
+        assert!((w.get(Move::PerspectiveH, sq) - 0.1).abs() < 1e-5);
+        assert!(w.get(Move::SlantY, sq).abs() < 1e-5 && w.get(Move::PerspectiveV, sq).abs() < 1e-5);
+        // The same lean on a wide text moves its corners by less of its width.
+        let wide = [500.0, 100.0];
+        let mut t = Warp::default();
+        t.set(Move::SlantX, 0.2, wide);
+        assert!((t.0[0][0] - 0.02).abs() < 1e-5);
+        assert!((t.get(Move::SlantX, wide) - 0.2).abs() < 1e-5);
         // A corner moved by hand stays when a setting changes.
         w.0[2][0] += 0.3;
         let before = w.0[2][0];
-        let slant = w.get(Move::SlantY);
-        w.set(Move::SlantY, slant + 0.1);
+        let slant = w.get(Move::SlantY, sq);
+        w.set(Move::SlantY, slant + 0.1, sq);
         assert!((w.0[2][0] - before).abs() < 1e-5);
-        w.set(Move::SlantX, 0.0);
-        w.set(Move::PerspectiveH, 0.0);
-        w.set(Move::SlantY, 0.0);
+        w.set(Move::SlantX, 0.0, sq);
+        w.set(Move::PerspectiveH, 0.0, sq);
+        w.set(Move::SlantY, 0.0, sq);
         assert!(!w.is_none(), "the corner moved by hand is still there");
         // Corners and back.
         let c = w.corners(200.0, 100.0);

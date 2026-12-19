@@ -313,14 +313,15 @@ pub struct LayerArgs {
     /// against the line). {"bend": 0} = straight again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub curve: Option<CurveArgs>,
-    /// Image, text or zone: out of its rectangle, as on a surface seen at an angle. Parts of
-    /// its size: {"slant_x": 0.2} the top slides right and the bottom left by 20 % of its
-    /// width (an italic; a zone becomes a parallelogram), "slant_y": the right side slides
-    /// down and the left up, "perspective_h": the right side shorter and the left taller
-    /// (negative: the other way), "perspective_v": the top narrower and the bottom wider,
-    /// "corners": [[dx, dy] x 4] each corner moved by parts of its width and height (top
-    /// left, top right, bottom right, bottom left), replacing the rest. {"corners": []} = as
-    /// it is.
+    /// Image, text or zone: out of its rectangle, as on a surface seen at an angle.
+    /// {"slant_x": 0.3} leans it like an italic: the top slides right and the bottom left,
+    /// 0.3 of its height between them (negative: the other way; a zone becomes a
+    /// parallelogram); "slant_y": the right side slides down and the left up, by that part
+    /// of its width (a text going downhill, its letters upright); "perspective_h": the right
+    /// side shorter and the left taller, by that part of its height at each end (negative:
+    /// the other way); "perspective_v": the top narrower and the bottom wider; "corners":
+    /// [[dx, dy] x 4] each corner moved by parts of its width and height (top left, top
+    /// right, bottom right, bottom left), replacing the rest. {"corners": []} = as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warp: Option<WarpArgs>,
 }

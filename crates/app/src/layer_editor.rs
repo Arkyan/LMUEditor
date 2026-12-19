@@ -48,6 +48,8 @@ pub struct EditorContext<'a> {
     pub paths: &'a [(u32, String)],
     /// The layer's corners are shown in the view, to drag them.
     pub warping: bool,
+    /// The layer's own size (width, height), before its turn: a slant is measured against it.
+    pub size: [f32; 2],
 }
 
 /// "Label    control" row, with the inspector's label column.
@@ -319,18 +321,18 @@ fn curve_fields(
 /// Out of its rectangle: slant, perspective, and the corners to drag in the view.
 fn warp_fields(ui: &mut egui::Ui, warp: &mut Warp, cx: &EditorContext, action: &mut EditorAction) {
     let percent = |ui: &mut egui::Ui, warp: &mut Warp, m: Move, hint: &str| {
-        let mut v = (warp.get(m) * 100.0).round();
+        let mut v = (warp.get(m, cx.size) * 100.0).round();
         let before = v;
         ui.add(
             egui::DragValue::new(&mut v)
                 .speed(0.5)
-                .range(-100.0..=100.0)
+                .range(-200.0..=200.0)
                 .suffix(" %")
                 .max_decimals(0),
         )
         .on_hover_text(hint);
         if v != before {
-            warp.set(m, v / 100.0);
+            warp.set(m, v / 100.0, cx.size);
         }
     };
     field(ui, texts::FIELD_SLANT, |ui| {
