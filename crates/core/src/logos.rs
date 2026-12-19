@@ -104,7 +104,7 @@ pub fn categories(dir: &Path) -> Vec<String> {
 }
 
 /// Lower case, accents removed: "Équipe" finds "equipe".
-fn fold(s: &str) -> String {
+pub(crate) fn fold(s: &str) -> String {
     s.chars()
         .map(|c| match c {
             'à' | 'â' | 'ä' | 'á' | 'À' | 'Â' | 'Ä' | 'Á' => 'a',

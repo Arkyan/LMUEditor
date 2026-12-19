@@ -151,8 +151,10 @@ struct Cached {
     raster: Option<Arc<Raster>>,
     /// Its copy on the other side of the car.
     copy: Option<Arc<Raster>>,
-    /// Size before rotation (images and text), for the handles.
+    /// Size before rotation (images and text), for the handles, and where its middle is
+    /// from the layer's centre (a text along a curve).
     size: Option<(f32, f32)>,
+    offset: [f32; 2],
     /// Cut to the layer below (`style.clip_below`): for the rasters below (their addresses),
     /// its raster and its copy's.
     clipped: Option<Clipped>,
@@ -190,6 +192,8 @@ pub struct Editing {
     pub snaps: Option<Snaps>,
     /// The lines it snapped to.
     pub guides: Vec<Guide>,
+    /// The layer whose four corners are shown in the view, to drag them (a warp).
+    pub warping: Option<u32>,
 }
 
 impl Editing {
@@ -244,7 +248,9 @@ impl Editing {
                         Some(e) => self.errors.insert(layer.id, e),
                         None => self.errors.remove(&layer.id),
                     };
-                    let size = edit::natural_size(layer, &mut self.assets);
+                    let frame = edit::frame(layer, &mut self.assets);
+                    let size = frame.map(|(w, h, _)| (w, h));
+                    let offset = frame.map_or([0.0; 2], |f| f.2);
                     self.cache.insert(
                         layer.id,
                         Cached {
@@ -252,6 +258,7 @@ impl Editing {
                             raster: raster.clone(),
                             copy: copy.clone(),
                             size,
+                            offset,
                             clipped: None,
                         },
                     );
@@ -399,9 +406,12 @@ impl Editing {
     pub fn gizmo(&self, layers: &[EditLayer]) -> Option<Gizmo> {
         let l = layers.iter().find(|l| Some(l.id) == self.selected)?;
         let p = l.placement()?;
-        let (w, h) = self.cache.get(&l.id)?.size?;
+        let c = self.cache.get(&l.id)?;
+        let (w, h) = c.size?;
+        let (sin, cos) = p.rotation.to_radians().sin_cos();
+        let [ox, oy] = c.offset;
         Some(Gizmo {
-            center: Vec2::new(p.x, p.y),
+            center: Vec2::new(p.x + ox * cos - oy * sin, p.y + ox * sin + oy * cos),
             size: Vec2::new(w, h),
             rotation: p.rotation,
             stretch: matches!(l.kind, Kind::Zone { .. }),
@@ -494,8 +504,23 @@ impl Editing {
                         *width = (w0 * f).round().clamp(1.0, 8192.0);
                         *height = (h0 * f).round().clamp(1.0, 8192.0);
                     }
-                    (Kind::Text { size: s0, .. }, Kind::Text { size, .. }) => {
+                    (
+                        Kind::Text {
+                            size: s0,
+                            curve: c0,
+                            ..
+                        },
+                        Kind::Text { size, curve, .. },
+                    ) => {
                         *size = (s0 * f).round().clamp(4.0, 2048.0);
+                        // Its line grows with it.
+                        if let (Some(c0), Some(c)) = (c0, curve) {
+                            c.bend = c0.bend * f;
+                            c.offset = c0.offset * f;
+                            for (p, o) in c.points.iter_mut().zip(&c0.points) {
+                                *p = [o[0] * f, o[1] * f];
+                            }
+                        }
                     }
                     (
                         Kind::Path {
@@ -615,6 +640,7 @@ pub fn spot(pieces: &Pieces, piece: Option<u16>, view: Option<[u32; 4]>) -> (Pla
         rotation: 0.0,
         clip,
         sticker: true,
+        warp: Default::default(),
     };
     (place, room.max(32.0))
 }
@@ -718,9 +744,11 @@ mod tests {
                     rotation: 0.0,
                     clip: Clip::Pieces,
                     sticker: true,
+                    warp: Default::default(),
                 },
                 outline: None,
                 shadow: None,
+                curve: None,
             },
             material: None,
             mirror: None,

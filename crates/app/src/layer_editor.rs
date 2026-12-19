@@ -2,10 +2,11 @@
 
 use eframe::egui::{self, Align2, RichText, Sense, Vec2};
 use lmueditor_core::edit::{
-    Clip, Edge, EditLayer, Kind, MirrorCopy, Outline, Placement, Shadow, Turn, ZoneShape,
+    Clip, Curve, Edge, EditLayer, Kind, MirrorCopy, Outline, Placement, Shadow, Turn, ZoneShape,
 };
 use lmueditor_core::pieces::Material;
 use lmueditor_core::profile::Profile;
+use lmueditor_core::warp::{Move, Warp};
 
 use crate::editing::{Pick, normalize_angle};
 use crate::{info_panel, livery_panel, texts, theme, widgets};
@@ -28,6 +29,10 @@ pub enum EditorAction {
     Center(bool),
     /// Put the layer's centre on the car's axis.
     OnAxis,
+    /// Lay the text along this path layer.
+    FollowPath(u32),
+    /// Show (or hide) the four corners in the view, to drag them.
+    ToggleWarp,
 }
 
 /// What the editor needs besides the layer.
@@ -39,6 +44,10 @@ pub struct EditorContext<'a> {
     pub palette: &'a [[u8; 3]],
     /// The layer has somewhere to be copied on the other side of the car.
     pub mirror_possible: bool,
+    /// The livery's path layers (id, name): a text can follow one.
+    pub paths: &'a [(u32, String)],
+    /// The layer's corners are shown in the view, to drag them.
+    pub warping: bool,
 }
 
 /// "Label    control" row, with the inspector's label column.
@@ -79,6 +88,8 @@ fn color(ui: &mut egui::Ui, c: &mut [u8; 3], palette: &[[u8; 3]]) {
     ui.color_edit_button_srgb(c)
         .on_hover_text(texts::PICK_COLOR);
     ui.add_space(4.0);
+    // The user's own palettes, if they have any.
+    crate::palettes_panel::picker(ui, c);
     // As many swatches as the row has room for.
     let room = ((ui.available_width() - 4.0) / 20.0).floor().max(0.0) as usize;
     let others: Vec<[u8; 3]> = palette
@@ -217,12 +228,147 @@ fn shadow_field(ui: &mut egui::Ui, shadow: &mut Option<Shadow>) {
     });
 }
 
+/// A text along a line: an arc by its bend, or a path of the livery; then how far from it.
+fn curve_fields(
+    ui: &mut egui::Ui,
+    curve: &mut Option<Curve>,
+    cx: &EditorContext,
+    action: &mut EditorAction,
+) {
+    let free = curve.as_ref().is_some_and(|c| c.points.len() >= 2);
+    let mut straight = false;
+    field(ui, texts::FIELD_CURVE, |ui| {
+        if let (true, Some(c)) = (free, curve.as_mut()) {
+            ui.label(
+                RichText::new(texts::curve_points(c.points.len()))
+                    .size(12.5)
+                    .color(theme::TEXT_WEAK),
+            )
+            .on_hover_text(texts::CURVE_POINTS_HINT);
+            ui.checkbox(&mut c.smooth, RichText::new(texts::CURVE_SMOOTH).size(12.5));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::icon_button(ui, theme::icon::CLOSE, texts::CURVE_STRAIGHT).clicked() {
+                    straight = true;
+                }
+            });
+            return;
+        }
+        // An arc: how high its middle is above its ends.
+        let mut bend = curve.as_ref().map_or(0.0, |c| c.bend);
+        let before = bend;
+        ui.add(
+            egui::DragValue::new(&mut bend)
+                .speed(1.0)
+                .range(-2000.0..=2000.0)
+                .suffix(" px")
+                .max_decimals(0),
+        )
+        .on_hover_text(texts::CURVE_BEND_HINT);
+        if bend != before {
+            match curve.as_mut() {
+                Some(c) => c.bend = bend,
+                None => *curve = Some(Curve::arc(bend)),
+            }
+        }
+        // Or along a path of the livery.
+        let follow = ui
+            .add(
+                egui::Button::new(RichText::new(texts::FOLLOW_PATH).size(11.5))
+                    .min_size(Vec2::new(0.0, 22.0)),
+            )
+            .on_hover_text(texts::FOLLOW_PATH_HINT);
+        egui::Popup::menu(&follow).show(|ui| {
+            ui.set_width(220.0);
+            if cx.paths.is_empty() {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(texts::NO_PATH_TO_FOLLOW)
+                            .size(12.0)
+                            .color(theme::TEXT_WEAK),
+                    )
+                    .wrap(),
+                );
+            }
+            for (pid, name) in cx.paths {
+                if ui.button(RichText::new(name).size(12.5)).clicked() {
+                    *action = EditorAction::FollowPath(*pid);
+                }
+            }
+        });
+    });
+    if straight {
+        *curve = None;
+    }
+    if let Some(c) = curve.as_mut() {
+        field(ui, texts::FIELD_CURVE_OFFSET, |ui| {
+            ui.add(
+                egui::DragValue::new(&mut c.offset)
+                    .speed(0.5)
+                    .range(-2000.0..=2000.0)
+                    .suffix(" px")
+                    .max_decimals(0),
+            )
+            .on_hover_text(texts::CURVE_OFFSET_HINT);
+        });
+    }
+    if curve.as_ref().is_some_and(|c| c.is_straight()) {
+        *curve = None;
+    }
+}
+
+/// Out of its rectangle: slant, perspective, and the corners to drag in the view.
+fn warp_fields(ui: &mut egui::Ui, warp: &mut Warp, cx: &EditorContext, action: &mut EditorAction) {
+    let percent = |ui: &mut egui::Ui, warp: &mut Warp, m: Move, hint: &str| {
+        let mut v = (warp.get(m) * 100.0).round();
+        let before = v;
+        ui.add(
+            egui::DragValue::new(&mut v)
+                .speed(0.5)
+                .range(-100.0..=100.0)
+                .suffix(" %")
+                .max_decimals(0),
+        )
+        .on_hover_text(hint);
+        if v != before {
+            warp.set(m, v / 100.0);
+        }
+    };
+    field(ui, texts::FIELD_SLANT, |ui| {
+        percent(ui, warp, Move::SlantX, texts::SLANT_X_HINT);
+        percent(ui, warp, Move::SlantY, texts::SLANT_Y_HINT);
+    });
+    field(ui, texts::FIELD_PERSPECTIVE, |ui| {
+        percent(ui, warp, Move::PerspectiveH, texts::PERSPECTIVE_H_HINT);
+        percent(ui, warp, Move::PerspectiveV, texts::PERSPECTIVE_V_HINT);
+    });
+    field(ui, texts::FIELD_CORNERS, |ui| {
+        let mut on = cx.warping;
+        if widgets::toggle(
+            ui,
+            theme::icon::CORNERS,
+            texts::WARP_CORNERS,
+            &mut on,
+            texts::WARP_CORNERS_HINT,
+        )
+        .clicked()
+        {
+            *action = EditorAction::ToggleWarp;
+        }
+        if !warp.is_none()
+            && widgets::icon_button(ui, theme::icon::UNDO, texts::WARP_RESET).clicked()
+        {
+            *warp = Warp::default();
+        }
+    });
+}
+
 fn placement(
     ui: &mut egui::Ui,
     p: &mut Placement,
     id: u32,
     cx: &EditorContext,
     action: &mut EditorAction,
+    warp: bool,
 ) {
     widgets::section(ui, texts::SECTION_PLACE);
     field(ui, texts::FIELD_POSITION, |ui| {
@@ -277,6 +423,9 @@ fn placement(
             }
         }
     });
+    if warp {
+        warp_fields(ui, &mut p.warp, cx, action);
+    }
     let piece = match p.clip {
         Clip::Pieces => None,
         Clip::Piece(id) => Some(id),
@@ -945,7 +1094,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
                 )
                 .on_hover_text(texts::POINTS_HINT);
             });
-            placement(ui, place, id, cx, &mut action);
+            placement(ui, place, id, cx, &mut action, false);
         }
         Kind::Zone {
             color: c,
@@ -985,7 +1134,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
                     color(ui, &mut e.color, palette);
                 }
             });
-            placement(ui, place, id, cx, &mut action);
+            placement(ui, place, id, cx, &mut action, true);
         }
         Kind::Image {
             file,
@@ -1032,7 +1181,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
             });
             outline_field(ui, outline, palette);
             shadow_field(ui, shadow);
-            placement(ui, place, id, cx, &mut action);
+            placement(ui, place, id, cx, &mut action, true);
         }
         Kind::Text {
             text,
@@ -1042,6 +1191,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
             place,
             outline,
             shadow,
+            curve,
         } => {
             field(ui, texts::FIELD_TEXT, |ui| {
                 ui.add(
@@ -1074,7 +1224,8 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
             field(ui, texts::FIELD_COLOR, |ui| color(ui, c, palette));
             outline_field(ui, outline, palette);
             shadow_field(ui, shadow);
-            placement(ui, place, id, cx, &mut action);
+            curve_fields(ui, curve, cx, &mut action);
+            placement(ui, place, id, cx, &mut action, true);
         }
     }
     widgets::section(ui, texts::SECTION_LOOK);

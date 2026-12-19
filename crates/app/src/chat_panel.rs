@@ -14,6 +14,94 @@ pub enum ChatAction {
     Attach,
     /// Use this model (Claude Code's alias; `None`: its default).
     Model(Option<String>),
+    /// Send this request now (a ready-made one).
+    Ask(String),
+    /// Keep this text with the user's own ready-made requests.
+    KeepRequest(String),
+    /// Forget the user's ready-made request of this index.
+    ForgetRequest(usize),
+}
+
+/// A ready-made request: what a livery often needs, asked in one click.
+pub struct Quick {
+    pub icon: char,
+    pub label: &'static str,
+    pub hint: &'static str,
+    /// What is sent to Claude.
+    pub text: &'static str,
+    /// Sent at once; else written in the field, for the user to finish (a brief).
+    pub send: bool,
+}
+
+pub const QUICK: &[Quick] = &[
+    Quick {
+        icon: theme::icon::IDEA,
+        label: texts::QUICK_CONCEPTS,
+        hint: texts::QUICK_CONCEPTS_HINT,
+        text: texts::QUICK_CONCEPTS_TEXT,
+        send: false,
+    },
+    Quick {
+        icon: theme::icon::SPONSOR,
+        label: texts::QUICK_SPONSORS,
+        hint: texts::QUICK_SPONSORS_HINT,
+        text: texts::QUICK_SPONSORS_TEXT,
+        send: true,
+    },
+    Quick {
+        icon: theme::icon::BORDER,
+        label: texts::QUICK_EDGE,
+        hint: texts::QUICK_EDGE_HINT,
+        text: texts::QUICK_EDGE_TEXT,
+        send: true,
+    },
+    Quick {
+        icon: theme::icon::MOON,
+        label: texts::QUICK_NIGHT,
+        hint: texts::QUICK_NIGHT_HINT,
+        text: texts::QUICK_NIGHT_TEXT,
+        send: true,
+    },
+    Quick {
+        icon: theme::icon::REVIEW,
+        label: texts::QUICK_REVIEW,
+        hint: texts::QUICK_REVIEW_HINT,
+        text: texts::QUICK_REVIEW_TEXT,
+        send: true,
+    },
+];
+
+/// A ready-made request was chosen: sent, or written in the field to be finished.
+fn ask(q: &Quick, chat: &mut Chat, input: egui::Id, ui: &egui::Ui, action: &mut ChatAction) {
+    if q.send {
+        *action = ChatAction::Ask(q.text.to_owned());
+    } else {
+        write(q.text, chat, input, ui);
+    }
+}
+
+/// Writes a request in the field, the cursor after it.
+fn write(text: &str, chat: &mut Chat, input: egui::Id, ui: &egui::Ui) {
+    chat.input = text.to_owned();
+    ui.memory_mut(|m| m.request_focus(input));
+    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), input) {
+        let end = egui::text::CCursor::new(text.chars().count());
+        state
+            .cursor
+            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+        state.store(ui.ctx(), input);
+    }
+}
+
+/// First line of one of the user's own requests, for its row.
+fn own_label(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.chars().count() > 46 {
+        let cut: String = line.chars().take(45).collect();
+        format!("{}…", cut.trim_end())
+    } else {
+        line.to_owned()
+    }
 }
 
 /// Tallest the field grows before it scrolls.
@@ -121,9 +209,70 @@ fn message(
     }
 }
 
+/// A ready-made request in the empty conversation: its icon, its name and what it does.
+fn quick_row(ui: &mut egui::Ui, icon: char, label: &str, hint: &str) -> egui::Response {
+    let width = ui.available_width();
+    let text_w = width - 46.0;
+    let title = ui
+        .painter()
+        .layout(label.to_owned(), theme::semibold(12.5), theme::TEXT, text_w);
+    let about = (!hint.is_empty()).then(|| {
+        ui.painter().layout(
+            hint.to_owned(),
+            theme::body(11.5),
+            theme::TEXT_FAINT,
+            text_w,
+        )
+    });
+    let text_h = title.size().y + about.as_ref().map_or(0.0, |a| a.size().y + 1.0);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, text_h + 16.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let hovered = resp.hovered();
+    ui.painter().rect(
+        rect,
+        theme::RADIUS,
+        if hovered {
+            theme::SURFACE
+        } else {
+            theme::PANEL
+        },
+        Stroke::new(
+            1.0,
+            if hovered {
+                theme::ACCENT
+            } else {
+                theme::BORDER
+            },
+        ),
+        egui::StrokeKind::Inside,
+    );
+    ui.painter().text(
+        egui::pos2(rect.left() + 19.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        icon,
+        theme::icons(16.0),
+        theme::ACCENT,
+    );
+    let x = rect.left() + 36.0;
+    let mut y = rect.top() + 8.0;
+    let h = title.size().y;
+    ui.painter().galley(egui::pos2(x, y), title, theme::TEXT);
+    y += h + 1.0;
+    if let Some(a) = about {
+        ui.painter().galley(egui::pos2(x, y), a, theme::TEXT_FAINT);
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Nothing said yet: what Claude is for here, and requests to start from.
-fn empty_state(ui: &mut egui::Ui, chat: &mut Chat, input: egui::Id) {
-    ui.add_space(28.0);
+fn empty_state(
+    ui: &mut egui::Ui,
+    chat: &mut Chat,
+    input: egui::Id,
+    own: &[String],
+    action: &mut ChatAction,
+) {
+    ui.add_space(18.0);
     ui.vertical_centered(|ui| {
         ui.label(widgets::icon(theme::icon::CHAT, 26.0, theme::TEXT_FAINT));
         ui.add_space(8.0);
@@ -138,43 +287,139 @@ fn empty_state(ui: &mut egui::Ui, chat: &mut Chat, input: egui::Id) {
             .wrap(),
         );
     });
-    ui.add_space(16.0);
-    for example in texts::CHAT_EXAMPLES {
-        let width = ui.available_width();
-        let galley = ui.painter().layout(
-            (*example).to_owned(),
-            theme::body(12.5),
-            theme::TEXT_WEAK,
-            width - 24.0,
-        );
-        let (rect, resp) =
-            ui.allocate_exact_size(Vec2::new(width, galley.size().y + 16.0), Sense::click());
-        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, *example));
-        let fill = if resp.hovered() {
-            theme::SURFACE
-        } else {
-            theme::PANEL
-        };
-        ui.painter().rect(
-            rect,
-            theme::RADIUS,
-            fill,
-            Stroke::new(1.0, theme::BORDER),
-            egui::StrokeKind::Inside,
-        );
-        ui.painter().galley(
-            egui::pos2(rect.left() + 12.0, rect.center().y - galley.size().y / 2.0),
-            galley,
-            theme::TEXT_WEAK,
-        );
-        if resp
-            .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .clicked()
-        {
-            chat.input = (*example).to_owned();
-            ui.memory_mut(|m| m.request_focus(input));
+    ui.add_space(12.0);
+    ui.spacing_mut().item_spacing.y = 6.0;
+    for q in QUICK {
+        if quick_row(ui, q.icon, q.label, q.hint).clicked() {
+            ask(q, chat, input, ui, action);
         }
     }
+    for text in own {
+        if quick_row(ui, theme::icon::STAR, &own_label(text), "").clicked() {
+            write(text, chat, input, ui);
+        }
+    }
+}
+
+/// Width of the requests' menu.
+const MENU_W: f32 = 250.0;
+
+/// A row of the requests' menu.
+fn menu_item(
+    ui: &mut egui::Ui,
+    icon: char,
+    tint: egui::Color32,
+    label: &str,
+    hint: &str,
+    width: f32,
+) -> bool {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if resp.hovered() && enabled {
+        ui.painter()
+            .rect_filled(rect, theme::RADIUS, theme::SURFACE);
+    }
+    let (tint, fg) = if enabled {
+        (tint, theme::TEXT)
+    } else {
+        (theme::TEXT_FAINT, theme::TEXT_FAINT)
+    };
+    ui.painter().text(
+        egui::pos2(rect.left() + 18.0, rect.center().y),
+        Align2::CENTER_CENTER,
+        icon,
+        theme::icons(14.0),
+        tint,
+    );
+    ui.painter()
+        .with_clip_rect(rect.shrink2(Vec2::new(6.0, 0.0)))
+        .text(
+            egui::pos2(rect.left() + 38.0, rect.center().y - 0.5),
+            Align2::LEFT_CENTER,
+            label,
+            theme::body(12.5),
+            fg,
+        );
+    let resp = if hint.is_empty() {
+        resp
+    } else {
+        resp.on_hover_text(hint).on_disabled_hover_text(hint)
+    };
+    resp.clicked()
+}
+
+/// The ready-made requests, in a menu of the field: Claude's and the user's own, which are
+/// kept from what is written in the field.
+fn quick_menu(
+    ui: &mut egui::Ui,
+    chat: &mut Chat,
+    input: egui::Id,
+    own: &[String],
+    action: &mut ChatAction,
+) {
+    let resp = widgets::icon_button(ui, theme::icon::QUICK, texts::QUICK_MENU);
+    egui::Popup::menu(&resp).show(|ui| {
+        ui.set_width(MENU_W);
+        ui.spacing_mut().item_spacing.y = 2.0;
+        for q in QUICK {
+            let clicked = ui
+                .add_enabled_ui(!chat.busy || !q.send, |ui| {
+                    menu_item(ui, q.icon, theme::ACCENT, q.label, q.hint, MENU_W)
+                })
+                .inner;
+            if clicked {
+                ask(q, chat, input, ui, action);
+                ui.close();
+            }
+        }
+        if !own.is_empty() {
+            widgets::separator(ui);
+        }
+        for (i, text) in own.iter().enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let label = own_label(text);
+                let hint = if label == *text { "" } else { text.as_str() };
+                if menu_item(
+                    ui,
+                    theme::icon::STAR,
+                    theme::PIN,
+                    &label,
+                    hint,
+                    MENU_W - 28.0,
+                ) {
+                    write(text, chat, input, ui);
+                    ui.close();
+                }
+                if widgets::icon_button(ui, theme::icon::CLOSE, &texts::quick_forget(&label))
+                    .clicked()
+                {
+                    *action = ChatAction::ForgetRequest(i);
+                }
+            });
+        }
+        widgets::separator(ui);
+        let text = chat.input.trim().to_owned();
+        let known = own.iter().any(|o| o.trim() == text);
+        let can_keep = !text.is_empty() && !known && own.len() < texts::QUICK_MAX_OWN;
+        let keep = ui
+            .add_enabled_ui(can_keep, |ui| {
+                menu_item(
+                    ui,
+                    theme::icon::PLUS,
+                    theme::TEXT_WEAK,
+                    texts::QUICK_KEEP,
+                    texts::QUICK_KEEP_HINT,
+                    MENU_W,
+                )
+            })
+            .inner;
+        if keep {
+            *action = ChatAction::KeepRequest(text);
+            ui.close();
+        }
+    });
 }
 
 /// Round button of the field: send (accent) or stop.
@@ -204,7 +449,13 @@ fn round_button(ui: &mut egui::Ui, icon: char, label: &str, accent: bool) -> egu
 }
 
 /// The field to write in, with its buttons inside one frame.
-fn composer(ui: &mut egui::Ui, chat: &mut Chat, input: egui::Id, action: &mut ChatAction) {
+fn composer(
+    ui: &mut egui::Ui,
+    chat: &mut Chat,
+    input: egui::Id,
+    own: &[String],
+    action: &mut ChatAction,
+) {
     // Enter sends, Shift+Enter goes to the next line.
     let focused = ui.memory(|m| m.has_focus(input));
     if focused
@@ -277,6 +528,7 @@ fn composer(ui: &mut egui::Ui, chat: &mut Chat, input: egui::Id, action: &mut Ch
                 if widgets::icon_button(ui, theme::icon::ATTACH, texts::CHAT_ATTACH).clicked() {
                     *action = ChatAction::Attach;
                 }
+                quick_menu(ui, chat, input, own, action);
                 model_menu(ui, chat.model(), action);
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
@@ -335,8 +587,14 @@ fn model_menu(ui: &mut egui::Ui, current: Option<&str>, action: &mut ChatAction)
     ));
 }
 
-/// The tab. `unavailable` says why Claude cannot be reached (the editor's MCP server is down).
-pub fn ui(ui: &mut egui::Ui, chat: &mut Chat, unavailable: Option<&str>) -> ChatAction {
+/// The tab. `unavailable` says why Claude cannot be reached (the editor's MCP server is down);
+/// `own`: the user's own ready-made requests.
+pub fn ui(
+    ui: &mut egui::Ui,
+    chat: &mut Chat,
+    unavailable: Option<&str>,
+    own: &[String],
+) -> ChatAction {
     let mut action = ChatAction::None;
     let input = ui.make_persistent_id("chat-input");
     // The field keeps its place at the bottom; the conversation takes what is left above.
@@ -358,7 +616,7 @@ pub fn ui(ui: &mut egui::Ui, chat: &mut Chat, unavailable: Option<&str>) -> Chat
                     &mut Default::default(),
                 );
             }
-            None => composer(ui, chat, input, &mut action),
+            None => composer(ui, chat, input, own, &mut action),
         });
     egui::CentralPanel::default()
         .frame(egui::Frame::new())
@@ -370,7 +628,7 @@ pub fn ui(ui: &mut egui::Ui, chat: &mut Chat, unavailable: Option<&str>) -> Chat
                 .show(ui, |ui| {
                     ui.spacing_mut().item_spacing.y = 10.0;
                     if chat.items.is_empty() {
-                        empty_state(ui, chat, input);
+                        ui.scope(|ui| empty_state(ui, chat, input, own, &mut action));
                     }
                     let mut after_tool = false;
                     for item in &chat.items {
@@ -396,9 +654,13 @@ mod tests {
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
 
+    #[derive(Default)]
     struct Panel {
         chat: Chat,
         sent: usize,
+        /// Ready-made requests sent.
+        asked: Vec<String>,
+        own: Vec<String>,
     }
 
     /// The side panel as the app draws it: the tab bar, then the tab in its margin.
@@ -428,7 +690,14 @@ mod tests {
                 widgets::separator(ui);
                 egui::Frame::new()
                     .inner_margin(egui::Margin::same(10))
-                    .show(ui, |ui| super::ui(ui, chat, None))
+                    .show(ui, |ui| {
+                        super::ui(
+                            ui,
+                            chat,
+                            None,
+                            &["Numéro 23 en blanc sur les portières".to_owned()],
+                        )
+                    })
                     .inner
             })
             .inner
@@ -534,16 +803,19 @@ mod tests {
             .allow_missing_glyphs()
             .with_context_setup(theme::apply)
             .build_ui_state(
-                |ui, p: &mut Panel| {
-                    if let ChatAction::Send = super::ui(ui, &mut p.chat, None) {
+                |ui, p: &mut Panel| match super::ui(ui, &mut p.chat, None, &p.own) {
+                    ChatAction::Send => {
                         p.sent += 1;
                         p.chat.input.clear();
                     }
+                    ChatAction::Ask(text) => p.asked.push(text),
+                    ChatAction::KeepRequest(text) => p.own.push(text),
+                    ChatAction::ForgetRequest(i) => {
+                        p.own.remove(i);
+                    }
+                    _ => {}
                 },
-                Panel {
-                    chat: Chat::default(),
-                    sent: 0,
-                },
+                Panel::default(),
             );
         h.run();
         h.get_by_label(texts::CHAT_EMPTY_TITLE);
@@ -561,5 +833,82 @@ mod tests {
         h.run();
         assert_eq!(h.state().sent, 1);
         assert!(h.state().chat.input.is_empty());
+    }
+
+    fn panel() -> Harness<'static, Panel> {
+        Harness::builder()
+            .with_size(egui::vec2(320.0, 640.0))
+            .allow_missing_glyphs()
+            // (The model's combo box has no accessible name of its own.)
+            .with_accessibility_check(false)
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui, p: &mut Panel| match super::ui(ui, &mut p.chat, None, &p.own) {
+                    ChatAction::Ask(text) => p.asked.push(text),
+                    ChatAction::KeepRequest(text) => p.own.push(text),
+                    ChatAction::ForgetRequest(i) => {
+                        p.own.remove(i);
+                    }
+                    _ => {}
+                },
+                Panel::default(),
+            )
+    }
+
+    #[test]
+    fn ready_made_requests_are_sent_written_kept_and_forgotten() {
+        let mut h = panel();
+        h.run();
+        // In an empty conversation they are offered at once: one click asks.
+        h.get_by_label(texts::QUICK_REVIEW).click();
+        h.run();
+        assert_eq!(h.state().asked, [texts::QUICK_REVIEW_TEXT]);
+        assert!(h.state().chat.input.is_empty());
+        // The concepts wait for a brief: written in the field, not sent.
+        h.get_by_label(texts::QUICK_CONCEPTS).click();
+        h.run();
+        assert_eq!(h.state().asked.len(), 1);
+        assert_eq!(h.state().chat.input, texts::QUICK_CONCEPTS_TEXT);
+        // What is written can be kept as a request of one's own...
+        h.state_mut().chat.input = "Numéro 23 en blanc sur les portières".into();
+        h.run();
+        h.get_by_label(texts::QUICK_MENU).click();
+        h.run();
+        h.get_by_label(texts::QUICK_KEEP).click();
+        h.run();
+        assert_eq!(h.state().own, ["Numéro 23 en blanc sur les portières"]);
+        // ... offered with the others, in the conversation too, and written back by a click.
+        h.state_mut().chat.input.clear();
+        h.state_mut().chat.items = vec![Item::Assistant {
+            text: "Oui ?".into(),
+        }];
+        h.run();
+        assert!(h.query_by_label(texts::QUICK_REVIEW).is_none());
+        h.get_by_label(texts::QUICK_MENU).click();
+        h.run();
+        h.get_by_label(texts::QUICK_SPONSORS).click();
+        h.run();
+        assert_eq!(h.state().asked.len(), 2);
+        h.get_by_label(texts::QUICK_MENU).click();
+        h.run();
+        h.get_by_label("Numéro 23 en blanc sur les portières")
+            .click();
+        h.run();
+        assert_eq!(h.state().chat.input, "Numéro 23 en blanc sur les portières");
+        // Already kept: not twice. Forgotten with its cross.
+        h.get_by_label(texts::QUICK_MENU).click();
+        h.run();
+        h.get_by_label(&texts::quick_forget("Numéro 23 en blanc sur les portières"))
+            .click();
+        h.run();
+        assert!(h.state().own.is_empty());
+    }
+
+    #[test]
+    fn a_long_request_of_ones_own_is_named_by_its_start() {
+        assert_eq!(own_label("Toit noir\nmat"), "Toit noir");
+        let long = "a".repeat(60);
+        assert_eq!(own_label(&long).chars().count(), 46);
+        assert!(own_label(&long).ends_with('…'));
     }
 }

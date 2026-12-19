@@ -482,6 +482,7 @@ impl Paint {
         if matches!(self.tool, Tool::Pencil | Tool::Brush | Tool::Bucket) {
             ui.color_edit_button_srgb(&mut self.color)
                 .on_hover_text(texts::PAINT_COLOR);
+            crate::palettes_panel::picker(ui, &mut self.color);
             let current = self.color;
             for p in palette.iter().filter(|p| **p != current).take(6) {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::splat(16.0), Sense::click());
@@ -566,6 +567,7 @@ impl Paint {
             ui.label(RichText::new(texts::PEN_LINE).color(theme::TEXT_WEAK));
             ui.color_edit_button_srgb(&mut self.color)
                 .on_hover_text(texts::PAINT_COLOR);
+            crate::palettes_panel::picker(ui, &mut self.color);
             ui.add(
                 egui::DragValue::new(&mut self.pen_width)
                     .range(0.0..=512.0)

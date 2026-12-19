@@ -46,8 +46,15 @@ not have (find it with list_layers or probe). To remove the template's carbon so
 zone (or a fill of the piece) with material \"paint\" and material_only true: a carbon eraser that \
 draws nothing; render_region with the materials overlay shows the result at once. For a logo, look in the user's \
 logo library first (list_logos, view_logos; add_layer type image with logo: its name); save_logo \
-keeps an image there for all their liveries. Keep a long \
-layer list tidy with folders (the folder tool, or the folder field of add_layer). A stripe or a \
+keeps an image there for all their liveries. Their colour \
+palettes (a team's, a sponsor's colours) are in list_palettes: use those exact colours when they \
+name one; save_palette keeps one. A text can follow a curve (curve: a bend, or the points of a \
+line such as piece_edge gives), and a zone, an image or a text can be slanted or put in \
+perspective (warp) to follow the body's lines. Keep a long \
+layer list tidy with folders (the folder tool, or the folder field of add_layer). To propose \
+several design directions, build each in a concept folder (folder create with concept: true); \
+the user compares them and keeps one. To review a livery, write what you find on the plan with \
+add_remarks. A stripe or a \
 liseré along a piece's edge or round its openings (windows, vents) is one border layer (add_layer \
 type border: bands of colour from the edge inwards, exact to the texel, no gap); a stripe across a \
 piece is one path layer; never a chain of zones. For details to the texel, draw paints pixels, \
@@ -297,6 +304,51 @@ pub struct LayerArgs {
     /// "lighten".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub blend: Option<String>,
+    /// Text: laid along a line instead of standing straight. {"bend": 60} is an arc as long
+    /// as the text, its middle 60 texels above its ends (negative: below). {"points": [[x, y],
+    /// ...]} follows a line through texture points in reading order (piece_edge gives those
+    /// of a piece's edge), the middle of the text on the middle of the line; "smooth": false
+    /// for straight segments; "offset": texels between the line and the middle of the text,
+    /// towards its top (negative: under the line; half the font size and a bit puts it
+    /// against the line). {"bend": 0} = straight again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub curve: Option<CurveArgs>,
+    /// Image, text or zone: out of its rectangle, as on a surface seen at an angle. Parts of
+    /// its size: {"slant_x": 0.2} the top slides right and the bottom left by 20 % of its
+    /// width (an italic; a zone becomes a parallelogram), "slant_y": the right side slides
+    /// down and the left up, "perspective_h": the right side shorter and the left taller
+    /// (negative: the other way), "perspective_v": the top narrower and the bottom wider,
+    /// "corners": [[dx, dy] x 4] each corner moved by parts of its width and height (top
+    /// left, top right, bottom right, bottom left), replacing the rest. {"corners": []} = as
+    /// it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp: Option<WarpArgs>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct CurveArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub points: Option<Vec<[f32; 2]>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smooth: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offset: Option<f32>,
+}
+
+#[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct WarpArgs {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slant_x: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slant_y: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perspective_h: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub perspective_v: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corners: Option<Vec<[f32; 2]>>,
 }
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize, schemars::JsonSchema)]
@@ -432,8 +484,10 @@ pub struct FolderArgs {
     /// "create" (a folder named `name`, with `layers` in it), "rename" (`folder` to `name`),
     /// "show" / "hide" (a hidden folder hides its layers on screen and in the export), "delete"
     /// (`with_layers`: its layers too; else they stay, out of any folder), "put" (`layers` into
-    /// `folder`; folder "" takes them out of theirs) or "move" (the folder's layers, together,
-    /// just above the layer `above`; without it, to the top of the list).
+    /// `folder`; folder "" takes them out of theirs), "move" (the folder's layers, together,
+    /// just above the layer `above`; without it, to the top of the list) or "keep" (this
+    /// concept is the one chosen: the other concepts go with their layers and it becomes an
+    /// ordinary folder).
     pub action: String,
     /// The folder, by name (or its id).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -450,6 +504,44 @@ pub struct FolderArgs {
     /// move: the layer the folder goes just above.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub above: Option<u32>,
+    /// create: the folder is a concept, one of several design directions proposed for the
+    /// livery (name it by its idea: "A · Héritage"). Only one concept is shown at a time: the
+    /// new one is shown and the others hidden, "show" on a concept hides the others, and the
+    /// user compares and keeps one from the bar above the view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub concept: Option<bool>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RemarkArgs {
+    /// Texture point the remark is about: where its numbered mark goes on the plan.
+    pub x: f32,
+    pub y: f32,
+    /// What it is about, in a word or two, in the user's language ("Lisibilité", "Alignement",
+    /// "Couture", "Contraste", "Miroir").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    /// What is wrong and what to do about it, in a sentence or two, in the user's language.
+    pub text: String,
+    /// The livery layer it is about (list_livery_layers): the user's click on the remark
+    /// selects it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer: Option<u32>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct AddRemarksArgs {
+    pub remarks: Vec<RemarkArgs>,
+    /// Start a new review: the remarks already there go first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct RemoveRemarksArgs {
+    /// Remark ids (list_remarks); none: all of them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ids: Option<Vec<u32>>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -483,6 +575,23 @@ pub struct SaveLogoArgs {
     /// if there is none; default: none).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<String>,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SavePaletteArgs {
+    /// Its name ("Alpine 2024"). A palette of that name is replaced.
+    pub name: String,
+    /// Its colours, in order; [] deletes the palette.
+    pub colors: Vec<SwatchArgs>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
+pub struct SwatchArgs {
+    /// "#rrggbb"
+    pub color: String,
+    /// What the colour is ("Bleu Alpine", "Jaune sponsor").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize, schemars::JsonSchema)]
@@ -1002,6 +1111,98 @@ impl LmuTools {
     }
 
     #[tool(
+        description = "The user's colour palettes, kept for all their liveries (a team's colours, a sponsor's): for each, its name and its colours (\"#RRGGBB\", with a name when it has one). When the user names a palette or says 'my colours', 'the team colours', use these exact colours."
+    )]
+    async fn list_palettes(&self) -> Result<CallToolResult, McpError> {
+        self.run_logos("list_palettes", json!({}), |dir| {
+            let list = lmueditor_core::palettes::load(dir);
+            ok_json(json!({ "palettes": list.iter()
+                    .map(|p| {
+                        json!({
+                            "name": p.name,
+                            "colors": p.colors.iter().map(|s| {
+                                let hex = lmueditor_core::palettes::hex(s.color);
+                                if s.name.is_empty() {
+                                    json!({ "color": hex })
+                                } else {
+                                    json!({ "color": hex, "name": s.name })
+                                }
+                            }).collect::<Vec<_>>(),
+                        })
+                    })
+                    .collect::<Vec<_>>() }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Keeps a colour palette for all the user's liveries (they see it in the editor's Palettes at once): the colours of a livery they like, a team's or a sponsor's official colours. A palette of the same name is replaced; colors [] deletes it. Only when the user asks to keep or change a palette."
+    )]
+    async fn save_palette(
+        &self,
+        Parameters(args): Parameters<SavePaletteArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.run_logos("save_palette", forward, |dir| {
+            use lmueditor_core::palettes::{self, Palette, Swatch};
+            let name = args.name.trim();
+            if name.is_empty() {
+                return tool_error("no_name", "a palette needs a name");
+            }
+            let mut colors = Vec::new();
+            for c in &args.colors {
+                let hex = c.color.trim().trim_start_matches('#');
+                let rgb = (hex.len() == 6)
+                    .then(|| u32::from_str_radix(hex, 16).ok())
+                    .flatten();
+                let Some(v) = rgb else {
+                    return tool_error(
+                        "bad_color",
+                        &format!("{:?}: expected \"#rrggbb\"", c.color),
+                    );
+                };
+                colors.push(Swatch {
+                    color: [(v >> 16) as u8, (v >> 8) as u8, v as u8],
+                    name: c.name.clone().unwrap_or_default().trim().to_owned(),
+                });
+            }
+            if colors.len() > palettes::MAX_COLORS {
+                return tool_error(
+                    "too_many",
+                    &format!("at most {} colours", palettes::MAX_COLORS),
+                );
+            }
+            let mut list = palettes::load(dir);
+            let deleted = colors.is_empty();
+            if deleted {
+                match palettes::find(&list, name) {
+                    Some(i) => {
+                        list.remove(i);
+                    }
+                    None => return tool_error("no_palette", &format!("no palette {name:?}")),
+                }
+            } else {
+                palettes::put(
+                    &mut list,
+                    Palette {
+                        name: name.to_owned(),
+                        colors,
+                    },
+                );
+            }
+            match palettes::save(dir, &list) {
+                Ok(()) => ok_json(json!({
+                    "saved": !deleted,
+                    "deleted": deleted,
+                    "palettes": list.iter().map(|p| p.name.clone()).collect::<Vec<_>>(),
+                })),
+                Err(e) => tool_error("not_saved", &e.to_string()),
+            }
+        })
+        .await
+    }
+
+    #[tool(
         description = "Strokes the user drew over the texture to show you something (\"a stripe along my line\", \"the logo here\", \"this part\"): for each, its id, its points [x, y] in texture pixels in the order drawn (simplified, ready for a path layer's points), its box, its length and the pieces it crosses. See them in place with render_region and the overlay \"annotations\". They are not part of the livery and never exported."
     )]
     async fn list_annotations(&self) -> Result<CallToolResult, McpError> {
@@ -1051,6 +1252,61 @@ impl LmuTools {
     ) -> Result<CallToolResult, McpError> {
         let forward = serde_json::to_value(&args).unwrap_or_default();
         self.command("remove_annotations", forward).await
+    }
+
+    #[tool(
+        description = "The remarks of the livery's review, as the user sees them numbered on the plan: id, point, title, text, the layer and the piece they are about. The user ticks off those that are dealt with."
+    )]
+    async fn list_remarks(&self) -> Result<CallToolResult, McpError> {
+        self.run("list_remarks", json!({}), |p| {
+            let prof = p.profile.as_ref().map(|lp| &lp.profile);
+            let list = p
+                .document
+                .as_ref()
+                .map(|d| d.remarks.as_slice())
+                .unwrap_or_default();
+            let out: Vec<Value> = list
+                .iter()
+                .map(|r| {
+                    let piece = p.pieces.as_ref().and_then(|pc| {
+                        pc.piece_at(r.at[0].max(0.0) as u32, r.at[1].max(0.0) as u32)
+                    });
+                    json!({
+                        "id": r.id,
+                        "at": [r.at[0].round(), r.at[1].round()],
+                        "title": r.title,
+                        "text": r.text,
+                        "layer": r.layer,
+                        "piece": piece,
+                        "piece_name": piece.and_then(|id| prof?.piece(id)?.name.clone()),
+                    })
+                })
+                .collect();
+            ok_json(json!({ "remarks": out }))
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Writes the remarks of a review of the livery on the plan: each is a numbered mark at a texture point, with a short title and a sentence or two the user reads in the editor's review list (a click goes to the place and selects the layer). Use it when the user asks you to check, review or criticise the livery: look at it first (render_region piece by piece, list_livery_layers, probe), then one remark per real problem, at the exact place: a logo or text hard to read (too small, low contrast, over a stripe or a body line), things that should line up and do not, a stripe that does not meet across the seam between two pieces, a logo cut by a piece's edge or over a vent, a side missing its mirror copy, a material that looks wrong. No remark for what is fine; say that in your answer. replace: true starts a new review. Returns the remarks."
+    )]
+    async fn add_remarks(
+        &self,
+        Parameters(args): Parameters<AddRemarksArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("add_remarks", forward).await
+    }
+
+    #[tool(
+        description = "Removes remarks of the review once they are dealt with (you fixed what they said): the ids given, or all of them without ids."
+    )]
+    async fn remove_remarks(
+        &self,
+        Parameters(args): Parameters<RemoveRemarksArgs>,
+    ) -> Result<CallToolResult, McpError> {
+        let forward = serde_json::to_value(&args).unwrap_or_default();
+        self.command("remove_remarks", forward).await
     }
 
     #[tool(
@@ -1268,7 +1524,7 @@ impl LmuTools {
     }
 
     #[tool(
-        description = "Folders of the livery's layer list, to keep a long list tidy (\"Sponsors\", \"Number\", \"Stripes\"): create one (with layers in it), rename, show or hide (a hidden folder hides its layers on screen and in the export), delete (with or without its layers), put layers in a folder or take them out, move a folder with all its layers. A folder's layers stay together in the list. Returns the folders. The user can undo it (Ctrl+Z)."
+        description = "Folders of the livery's layer list, to keep a long list tidy (\"Sponsors\", \"Number\", \"Stripes\"): create one (with layers in it), rename, show or hide (a hidden folder hides its layers on screen and in the export), delete (with or without its layers), put layers in a folder or take them out, move a folder with all its layers. A folder's layers stay together in the list. Also the concepts: to propose several design directions for the livery, build each in a folder created with concept: true (only one concept is shown at a time; the user compares them and keeps one from the bar above the view; \"show\" a concept to work on it or render it, \"keep\" when the user has chosen). Returns the folders. The user can undo it (Ctrl+Z)."
     )]
     async fn folder(
         &self,

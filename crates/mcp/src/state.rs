@@ -52,6 +52,8 @@ pub struct Document {
     pub folders: Vec<lmueditor_core::folders::Folder>,
     /// Strokes the user drew over the texture to show Claude something.
     pub annotations: Vec<lmueditor_core::annotations::Annotation>,
+    /// What the review of the livery found, pinned on the texture.
+    pub remarks: Vec<lmueditor_core::remarks::Remark>,
 }
 
 /// A change Claude asks for: the editor does it on its next frame and answers.

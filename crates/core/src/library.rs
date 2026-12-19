@@ -87,6 +87,9 @@ pub struct LiveryProject {
     /// Strokes drawn for Claude over the texture (never exported).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub annotations: Vec<crate::annotations::Annotation>,
+    /// What a review of the livery found, pinned on the texture (never exported).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub remarks: Vec<crate::remarks::Remark>,
     /// RFC 3339 with the local offset.
     pub created: String,
     pub modified: String,
@@ -324,6 +327,7 @@ pub fn create(root: &Path, name: &str, template: &Path) -> Result<Entry, Library
         closed_folders: Vec::new(),
         pins: Vec::new(),
         annotations: Vec::new(),
+        remarks: Vec::new(),
         created: now.clone(),
         modified: now,
     };

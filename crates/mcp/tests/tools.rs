@@ -79,6 +79,7 @@ async fn tools_over_http_on_the_bmw() {
         names,
         [
             "add_layer",
+            "add_remarks",
             "draw",
             "export",
             "fill_piece",
@@ -91,13 +92,17 @@ async fn tools_over_http_on_the_bmw() {
             "list_layers",
             "list_livery_layers",
             "list_logos",
+            "list_palettes",
             "list_pins",
+            "list_remarks",
             "piece_edge",
             "probe",
             "remove_annotations",
             "remove_layer",
+            "remove_remarks",
             "render_region",
             "save_logo",
+            "save_palette",
             "set_template_layers",
             "split_base",
             "update_layer",
@@ -212,6 +217,7 @@ async fn tools_over_http_on_the_bmw() {
             layers: Vec::new(),
             folders: Vec::new(),
             annotations: Vec::new(),
+            remarks: Vec::new(),
         });
     }
     let p = json_of(&call("get_project", json!({})).await.unwrap());
@@ -293,6 +299,7 @@ async fn changes_are_handed_to_the_editor() {
             layers: Vec::new(),
             folders: Vec::new(),
             annotations: Vec::new(),
+            remarks: Vec::new(),
         });
         let w = woken.clone();
         s.waker = Some(Arc::new(move || {
@@ -411,5 +418,23 @@ async fn the_logo_library_over_http() {
         .await
         .unwrap();
     assert_eq!(json_of(&none)["error"], "no_logo");
+    // Palettes are kept next to the logos, for every livery.
+    let saved = call(
+        "save_palette",
+        json!({"name": "Équipe", "colors": [{"color": "#0055A4", "name": "Bleu"}, {"color": "#FFFFFF"}]}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(json_of(&saved)["saved"], true, "{}", text(&saved));
+    let list = json_of(&call("list_palettes", json!({})).await.unwrap());
+    assert_eq!(list["palettes"][0]["name"], "Équipe");
+    assert_eq!(list["palettes"][0]["colors"][0]["color"], "#0055A4");
+    assert_eq!(list["palettes"][0]["colors"][0]["name"], "Bleu");
+    // No colour: the palette goes.
+    call("save_palette", json!({"name": "equipe", "colors": []}))
+        .await
+        .unwrap();
+    let list = json_of(&call("list_palettes", json!({})).await.unwrap());
+    assert_eq!(list["palettes"], json!([]));
     let _ = std::fs::remove_dir_all(&root);
 }

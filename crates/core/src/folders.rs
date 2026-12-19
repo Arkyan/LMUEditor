@@ -20,6 +20,47 @@ pub struct Folder {
     /// Ids of its layers.
     #[serde(default)]
     pub layers: Vec<u32>,
+    /// One of the design directions proposed for the livery: only one concept is shown at a
+    /// time, until the user keeps one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub concept: bool,
+}
+
+/// Shows a concept and hides the others (the ordinary folders stay as they are).
+pub fn show_concept(folders: &mut [Folder], id: u32) {
+    if !folders.iter().any(|f| f.id == id && f.concept) {
+        return;
+    }
+    for f in folders.iter_mut().filter(|f| f.concept) {
+        f.visible = f.id == id;
+    }
+}
+
+/// The concept shown (the first, if several are).
+pub fn shown_concept(folders: &[Folder]) -> Option<u32> {
+    folders
+        .iter()
+        .find(|f| f.concept && f.visible)
+        .map(|f| f.id)
+}
+
+/// Keeps a concept: the others go with their layers, and it becomes an ordinary folder.
+pub fn keep_concept(layers: &mut Vec<EditLayer>, folders: &mut Vec<Folder>, id: u32) -> bool {
+    if !folders.iter().any(|f| f.id == id && f.concept) {
+        return false;
+    }
+    let gone: Vec<u32> = folders
+        .iter()
+        .filter(|f| f.concept && f.id != id)
+        .flat_map(|f| f.layers.iter().copied())
+        .collect();
+    layers.retain(|l| !gone.contains(&l.id));
+    folders.retain(|f| !f.concept || f.id == id);
+    if let Some(f) = folders.iter_mut().find(|f| f.id == id) {
+        f.concept = false;
+        f.visible = true;
+    }
+    true
 }
 
 /// Id for a new folder.
@@ -165,7 +206,36 @@ mod tests {
             name: format!("f{id}"),
             visible: true,
             layers: layers.to_vec(),
+            concept: false,
         }
+    }
+
+    #[test]
+    fn one_concept_is_shown_and_one_is_kept() {
+        let mut layers: Vec<EditLayer> = (1..=6).map(layer).collect();
+        let mut folders = vec![
+            folder(1, &[1]),
+            folder(2, &[2, 3]),
+            folder(3, &[4]),
+            folder(4, &[5]),
+        ];
+        for f in &mut folders[1..] {
+            f.concept = true;
+        }
+        show_concept(&mut folders, 3);
+        let shown: Vec<bool> = folders.iter().map(|f| f.visible).collect();
+        assert_eq!(shown, [true, false, true, false]);
+        assert_eq!(shown_concept(&folders), Some(3));
+        // An ordinary folder is not a concept to show.
+        show_concept(&mut folders, 1);
+        assert_eq!(shown_concept(&folders), Some(3));
+        assert!(!keep_concept(&mut layers, &mut folders, 1));
+        // Kept: the other concepts go with their layers.
+        assert!(keep_concept(&mut layers, &mut folders, 2));
+        assert_eq!(ids(&layers), [1, 2, 3, 6]);
+        assert_eq!(folders.iter().map(|f| f.id).collect::<Vec<_>>(), [1, 2]);
+        assert!(folders[1].visible && !folders[1].concept);
+        assert_eq!(shown_concept(&folders), None);
     }
 
     #[test]

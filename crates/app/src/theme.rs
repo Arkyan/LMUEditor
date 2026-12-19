@@ -38,6 +38,8 @@ pub const OK: Color32 = Color32::from_rgb(0x4c, 0xc3, 0x86);
 pub const PIN: Color32 = Color32::from_rgb(0xff, 0xc4, 0x2e);
 /// The user's strokes for Claude.
 pub const NOTE: Color32 = Color32::from_rgb(0xff, 0x28, 0xc8);
+/// A remark of the review, on the plan and in its list.
+pub const REMARK: Color32 = Color32::from_rgb(0x4d, 0xc4, 0xff);
 /// Tints of the layer kinds in the list.
 pub const TINT_IMAGE: Color32 = Color32::from_rgb(0x6f, 0xcf, 0x97);
 pub const TINT_TEXT: Color32 = Color32::from_rgb(0x6c, 0xb2, 0xff);
@@ -130,6 +132,15 @@ pub mod icon {
     pub const SEND: char = '\u{E396}';
     pub const ROTATE_LEFT: char = '\u{E038}';
     pub const ROTATE_RIGHT: char = '\u{E036}';
+    pub const CORNERS: char = '\u{EBE6}';
+    pub const SWATCHES: char = '\u{E5B8}';
+    pub const IDEA: char = '\u{E2DC}';
+    pub const REVIEW: char = '\u{EBE0}';
+    pub const DONE: char = '\u{E184}';
+    pub const STAR: char = '\u{E46A}';
+    pub const MOON: char = '\u{E330}';
+    pub const SPONSOR: char = '\u{E582}';
+    pub const QUICK: char = '\u{E2DE}';
 }
 
 /// The app's logo, 256 px (drawn from `assets/logo.svg`).

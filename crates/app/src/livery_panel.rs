@@ -504,13 +504,16 @@ impl List<'_> {
         painter.text(
             egui::pos2(rect.left() + 58.0, rect.center().y),
             Align2::CENTER_CENTER,
-            if open {
+            // A concept: one of the directions proposed, told apart at a glance.
+            if f.concept {
+                theme::icon::IDEA
+            } else if open {
                 theme::icon::FOLDER_OPEN
             } else {
                 theme::icon::FOLDER
             },
             theme::icons(14.0),
-            theme::PIN,
+            if f.concept { theme::ACCENT } else { theme::PIN },
         );
         let fg = if f.visible {
             theme::TEXT
@@ -933,12 +936,14 @@ mod tests {
                         name: "Sponsors".into(),
                         visible: true,
                         layers: vec![3, 4],
+                        concept: false,
                     },
                     Folder {
                         id: 2,
                         name: "Vide".into(),
                         visible: true,
                         layers: Vec::new(),
+                        concept: false,
                     },
                 ],
                 closed: HashSet::new(),
