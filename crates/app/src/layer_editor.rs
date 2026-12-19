@@ -45,12 +45,12 @@ pub struct EditorContext<'a> {
 fn field(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 4.0;
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(92.0, 26.0), Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(84.0, 24.0), Sense::hover());
         ui.painter().text(
             rect.left_center(),
             Align2::LEFT_CENTER,
             label,
-            theme::body(12.5),
+            theme::body(12.0),
             theme::TEXT_WEAK,
         );
         add(ui);
@@ -224,36 +224,38 @@ fn placement(
     cx: &EditorContext,
     action: &mut EditorAction,
 ) {
+    widgets::section(ui, texts::SECTION_PLACE);
     field(ui, texts::FIELD_POSITION, |ui| {
         number(ui, &mut p.x, 1.0, "", (-4096.0, 8192.0));
         number(ui, &mut p.y, 1.0, "", (-4096.0, 8192.0));
     });
     field(ui, texts::FIELD_ALIGN, |ui| {
-        for (label, hint, a) in [
-            ("↔", texts::CENTER_ACROSS, EditorAction::Center(true)),
-            ("↕", texts::CENTER_DOWN, EditorAction::Center(false)),
-            (texts::ON_AXIS, texts::ON_AXIS_HINT, EditorAction::OnAxis),
-        ] {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new(label).size(12.0))
-                        .min_size(Vec2::new(28.0, 22.0)),
-                )
-                .on_hover_text(hint)
-                .clicked()
-            {
-                *action = a;
-            }
+        if widgets::icon_button(ui, theme::icon::ACROSS, texts::CENTER_ACROSS).clicked() {
+            *action = EditorAction::Center(true);
+        }
+        if widgets::icon_button(ui, theme::icon::DOWN, texts::CENTER_DOWN).clicked() {
+            *action = EditorAction::Center(false);
+        }
+        if ui
+            .add(
+                egui::Button::new(RichText::new(texts::ON_AXIS).size(11.5))
+                    .min_size(Vec2::new(0.0, 22.0)),
+            )
+            .on_hover_text(texts::ON_AXIS_HINT)
+            .clicked()
+        {
+            *action = EditorAction::OnAxis;
         }
     });
+
     field(ui, texts::FIELD_ROTATION, |ui| {
         number(ui, &mut p.rotation, 0.5, "°", (-360.0, 360.0));
         p.rotation = normalize_angle(p.rotation);
         // A quarter turn either way (logos on the roof read from the front at -90°).
         // A turning arrow and "90°": not read as a second value next to the angle.
         for (icon, a, hint) in [
-            (theme::icon::UNDO, -90.0, texts::QUARTER_LEFT),
-            (theme::icon::REDO, 90.0, texts::QUARTER_RIGHT),
+            (theme::icon::ROTATE_LEFT, -90.0, texts::QUARTER_LEFT),
+            (theme::icon::ROTATE_RIGHT, 90.0, texts::QUARTER_RIGHT),
         ] {
             let mut job = egui::text::LayoutJob::default();
             job.append(
@@ -704,22 +706,33 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
     let mut action = EditorAction::None;
     let id = layer.id;
     let palette = cx.palette;
-    ui.spacing_mut().item_spacing.y = 4.0;
+    ui.spacing_mut().item_spacing.y = 3.0;
+    // Its name, and what is done to the whole layer.
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.spacing_mut().item_spacing.x = 2.0;
         ui.label(widgets::icon(
             livery_panel::kind_icon(&layer.kind),
             15.0,
-            theme::ACCENT,
+            theme::TEXT_WEAK,
         ));
+        ui.add_space(4.0);
         ui.add(
             egui::TextEdit::singleline(&mut layer.name)
                 .hint_text(texts::LAYER_NAME)
-                .margin(egui::Margin::symmetric(6, 4))
-                .desired_width(f32::INFINITY),
+                .margin(egui::Margin::symmetric(6, 3))
+                .desired_width(ui.available_width() - 3.0 * 28.0),
         );
+        if widgets::icon_button(ui, theme::icon::COPY, texts::DUPLICATE_LAYER).clicked() {
+            action = EditorAction::Duplicate;
+        }
+        if widgets::icon_button(ui, theme::icon::DELETE, texts::DELETE).clicked() {
+            action = EditorAction::Delete;
+        }
+        if widgets::icon_button(ui, theme::icon::CLOSE, texts::DESELECT).clicked() {
+            action = EditorAction::Deselect;
+        }
     });
-    ui.add_space(4.0);
+    widgets::section(ui, texts::layer_kind_name(&layer.kind));
 
     // Its material only (a carbon eraser): no colour to set.
     let material_only = layer.material_only;
@@ -1064,6 +1077,7 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
             placement(ui, place, id, cx, &mut action);
         }
     }
+    widgets::section(ui, texts::SECTION_LOOK);
     field(ui, texts::FIELD_OPACITY, |ui| {
         let mut pct = (layer.opacity * 100.0).round();
         ui.add(
@@ -1075,43 +1089,17 @@ pub fn ui(ui: &mut egui::Ui, layer: &mut EditLayer, cx: &EditorContext) -> Edito
     });
     style_fields(ui, layer, palette);
 
-    // Less used: the copy on the other side, the material. Open when one of them is set.
-    ui.add_space(6.0);
-    let set = layer.mirror.is_some() || layer.material.is_some() || layer.material_only;
-    egui::CollapsingHeader::new(
-        RichText::new(texts::ADVANCED)
-            .size(12.5)
-            .color(theme::TEXT_WEAK),
-    )
-    .id_salt(("advanced", id))
-    .default_open(set)
-    .show(ui, |ui| {
-        mirror_field(ui, layer, cx, &mut action);
-        material_field(ui, layer);
-        // A fill or a zone can set its material without drawing (a carbon eraser).
-        if matches!(layer.kind, Kind::Fill { .. } | Kind::Zone { .. }) {
-            field(ui, "", |ui| {
-                ui.checkbox(&mut layer.material_only, texts::MATERIAL_ONLY)
-                    .on_hover_text(texts::MATERIAL_ONLY_HINT);
-            });
-        }
-    });
-
-    ui.add_space(10.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        if widgets::button(ui, Some(theme::icon::COPY), texts::DUPLICATE, false)
-            .on_hover_text(texts::DUPLICATE_LAYER)
-            .clicked()
-        {
-            action = EditorAction::Duplicate;
-        }
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if widgets::danger_button(ui, Some(theme::icon::DELETE), texts::DELETE).clicked() {
-                action = EditorAction::Delete;
-            }
+    widgets::section(ui, texts::SECTION_MIRROR);
+    mirror_field(ui, layer, cx, &mut action);
+    material_field(ui, layer);
+    // A fill or a zone can set its material without drawing (a carbon eraser).
+    if matches!(layer.kind, Kind::Fill { .. } | Kind::Zone { .. }) {
+        field(ui, "", |ui| {
+            ui.checkbox(&mut layer.material_only, texts::MATERIAL_ONLY)
+                .on_hover_text(texts::MATERIAL_ONLY_HINT);
         });
-    });
+    }
+    ui.add_space(8.0);
     action
 }
 

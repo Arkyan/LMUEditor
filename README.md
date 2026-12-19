@@ -1,3 +1,5 @@
+<img src="crates/app/assets/logo.png" width="96" align="right" alt="Logo LMUEditor">
+
 # LMUEditor
 
 Éditeur de livrées Le Mans Ultimate, relié à Claude par MCP : on ouvre le template PSD d'une
@@ -16,7 +18,7 @@ C:\Users\didry\.cargo-target\lmueditor\release\LMUEditor.exe
 ```
 
 Le dossier de compilation est hors de OneDrive (`.cargo/config.toml`). Au premier lancement,
-« Dossiers du jeu et des livrées » (menu « ⋯ » en haut à droite) indique le dossier des templates (`Support\LiveryTemplates`
+« Dossiers du jeu et des livrées » (menu « Fichier ») indique le dossier des templates (`Support\LiveryTemplates`
 du jeu ou une copie) et celui des livrées (`UserData\Liveries`, seulement mémorisé en v0).
 
 L'accueil liste « Mes livrées ». « Nouvelle livrée » demande un nom et une voiture, puis range
@@ -81,9 +83,15 @@ L'écran d'une livrée : à gauche les onglets « Livrée » (ses calques), « T
 du PSD), « Épingles » et « Claude » ; au centre la texture ; à droite l'inspecteur, qui ne montre
 que la sélection : les réglages du calque sélectionné, ou la pièce cliquée avec « Peindre cette
 pièce » et « Retirer le carbone ». Ce qui est sous le curseur (pièce, matière, couleur, calques
-du template) s'affiche dans la barre du bas. En haut : enregistrer, annuler / rétablir,
-« Affichage » (livrée, matières, contours des pièces, maillage, épingles ; touches L, M, P, W, E),
-le zoom, « ⋯ » (exporter sans envoyer, ouvrir le dossier, dossiers, aide) et « Envoyer au jeu ».
+du template) s'affiche dans la barre du bas, comme le mode d'emploi de l'outil en main. En
+haut, la barre de menus : « Fichier » (mes livrées, ouvrir un template, enregistrer, exporter,
+envoyer au jeu, dossier de la livrée, dossiers du jeu), « Édition » (annuler, rétablir,
+historique, désélectionner), « Calque » (tout ce qui s'ajoute : aplat, zone, bande, liseré, image,
+texte, gomme à carbone ; dupliquer ou supprimer le calque sélectionné), « Affichage » (livrée, matières,
+contours des pièces, maillage, épingles ; touches L, M, P, W, E) et « Aide » ; puis le nom de la
+livrée (un point quand elle a des modifications non enregistrées), annuler / rétablir /
+historique, le zoom et « Envoyer au jeu ». Les icônes sont celles de Phosphor (licence MIT),
+embarquées dans l'exécutable.
 
 Dans l'onglet « Livrée », « Ajouter » propose :
 
@@ -120,7 +128,11 @@ Dans l'onglet « Livrée », « Ajouter » propose :
   un contour et une ombre.
 
 **Outils de dessin** (la barre à gauche de la texture, livrée ouverte) : on peint soi-même sur
-la texture, le maillage (`W`) affiché ou non.
+la texture, le maillage (`W`) affiché ou non. Chaque outil porte son nom sous son icône, ils
+sont rangés par groupes (sélection, peinture, zones, formes, notes), et `Échap` ramène à l'outil
+de sélection. Une livrée vide propose par où commencer (couleur de base, logo, livrée existante) ;
+« Aide › Raccourcis » ouvre une prise en main en cinq étapes. Un clic droit sur un calque le
+duplique, le supprime ou le range dans un dossier.
 
 | Outil | Touche | Ce qu'il fait |
 | --- | --- | --- |
@@ -240,7 +252,7 @@ rétablissent les calques, l'image de base et les calques du template affichés 
 changement fait par Claude est une étape à lui, même pendant qu'on tape dans le chat), `Suppr` supprime le calque, `Ctrl+D` le duplique, les flèches le déplacent,
 `Ctrl+C` / `Ctrl+V` le copient vers une autre livrée (son image suit).
 
-« ⋯ › Exporter sans envoyer au jeu » écrit `customskin.tga` et `customskin_region.tga` dans le dossier de la livrée
+« Fichier › Exporter sans envoyer au jeu » écrit `customskin.tga` et `customskin_region.tga` dans le dossier de la livrée
 (4096 px, 24 bits, non compressés, au même format que le skill), sans les calques guides
 (masque, régions, maillage). La carte des matières part de celle de l'image de base (ou du
 template), marque logos et textes en sticker, garde le carbone du template, puis applique les

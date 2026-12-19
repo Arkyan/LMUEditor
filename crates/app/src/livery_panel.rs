@@ -9,7 +9,7 @@ use lmueditor_core::folders::{self, Folder};
 
 use crate::{texts, theme, widgets};
 
-const ROW_H: f32 = 34.0;
+const ROW_H: f32 = 26.0;
 
 /// Kinds of zone the menu adds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +24,9 @@ pub enum LiveryAction {
     None,
     Select(u32),
     ToggleVisible(u32),
+    /// From the right-click menu of a layer.
+    Duplicate(u32),
+    Delete(u32),
     AddFill,
     AddZone(ZoneKind),
     /// An invisible zone that turns the template's carbon under it into paint.
@@ -93,7 +96,7 @@ fn menu_item(ui: &mut egui::Ui, icon: char, label: &str, hint: &str) -> bool {
         egui::pos2(rect.left() + 38.0, rect.center().y - 0.5),
         Align2::LEFT_CENTER,
         label,
-        theme::body(13.0),
+        theme::body(12.5),
         theme::TEXT,
     );
     resp.on_hover_text(hint).clicked()
@@ -125,10 +128,14 @@ pub fn ui(
     // The layers: a title, and how to add one (or a folder).
     let add = ui
         .horizontal(|ui| {
-            ui.label(RichText::new(texts::LIVERY_LAYERS).font(theme::semibold(13.5)));
+            ui.label(
+                RichText::new(texts::LIVERY_LAYERS.to_uppercase())
+                    .font(theme::semibold(10.5))
+                    .color(theme::TEXT_FAINT),
+            );
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
-                let add = widgets::button(ui, Some(theme::icon::PLUS), texts::ADD, true)
+                let add = widgets::button(ui, Some(theme::icon::PLUS), texts::ADD, false)
                     .on_hover_text(texts::ADD_LAYER);
                 if widgets::icon_button(ui, theme::icon::NEW_FOLDER, texts::NEW_FOLDER_HINT)
                     .clicked()
@@ -212,21 +219,43 @@ pub fn ui(
     ui.add_space(8.0);
 
     if layers.is_empty() && folders.is_empty() && base.is_none() {
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.label(widgets::icon(theme::icon::LAYERS, 26.0, theme::TEXT_FAINT));
-            ui.add_space(6.0);
-            ui.label(RichText::new(texts::NO_LAYER_TITLE).font(theme::semibold(13.5)));
-            ui.add_space(2.0);
-            ui.add(
-                egui::Label::new(
-                    RichText::new(texts::NO_LAYER)
-                        .size(12.5)
-                        .color(theme::TEXT_FAINT),
-                )
-                .wrap(),
-            );
-        });
+        // An empty livery: where to begin, as buttons.
+        ui.add_space(10.0);
+        ui.label(RichText::new(texts::START_TITLE).font(theme::semibold(13.5)));
+        ui.add_space(4.0);
+        for (icon, label, hint, a) in [
+            (
+                theme::icon::FILL,
+                texts::START_BASE,
+                texts::START_BASE_HINT,
+                LiveryAction::AddFill,
+            ),
+            (
+                theme::icon::IMAGE,
+                texts::START_LOGO,
+                texts::START_LOGO_HINT,
+                LiveryAction::AddImage,
+            ),
+            (
+                theme::icon::OPEN_FILE,
+                texts::START_IMPORT,
+                texts::START_IMPORT_HINT,
+                LiveryAction::ImportBase,
+            ),
+        ] {
+            if menu_item(ui, icon, label, hint) {
+                action = a;
+            }
+        }
+        ui.add_space(8.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(texts::START_CLAUDE)
+                    .size(12.0)
+                    .color(theme::TEXT_FAINT),
+            )
+            .wrap(),
+        );
         return action;
     }
     egui::ScrollArea::vertical()
@@ -497,7 +526,7 @@ impl List<'_> {
                 let edit = ui.put(
                     name_rect,
                     egui::TextEdit::singleline(text)
-                        .font(theme::semibold(13.0))
+                        .font(theme::semibold(12.5))
                         .hint_text(texts::FOLDER_NAME)
                         .margin(egui::Margin::symmetric(4, 2)),
                 );
@@ -517,7 +546,7 @@ impl List<'_> {
                 let name = widgets::elided(
                     &painter,
                     &f.name,
-                    theme::semibold(13.0),
+                    theme::semibold(12.5),
                     fg,
                     name_rect.width(),
                 );
@@ -625,6 +654,15 @@ fn row(
     }
     // Right click: which folder it is in.
     resp.context_menu(|ui| {
+        if ui.button(texts::DUPLICATE).clicked() {
+            dropped = Some(LiveryAction::Duplicate(l.id));
+            ui.close();
+        }
+        if ui.button(texts::DELETE).clicked() {
+            dropped = Some(LiveryAction::Delete(l.id));
+            ui.close();
+        }
+        ui.separator();
         ui.label(
             RichText::new(texts::MOVE_TO_FOLDER)
                 .size(12.0)
@@ -759,17 +797,25 @@ fn row(
             );
         }
         kind => {
+            // Each kind in its tint: found at a glance in a long list.
+            let tint = match kind {
+                Kind::Image { .. } => theme::TINT_IMAGE,
+                Kind::Text { .. } => theme::TINT_TEXT,
+                Kind::Path { .. } => theme::TINT_PATH,
+                Kind::Border { .. } => theme::TINT_BORDER,
+                _ => theme::TEXT_WEAK,
+            };
             painter.text(
                 icon_c,
                 Align2::CENTER_CENTER,
                 kind_icon(kind),
-                theme::icons(14.0),
-                theme::TEXT_WEAK,
+                theme::icons(15.0),
+                if l.visible { tint } else { theme::TEXT_FAINT },
             );
         }
     }
     let name_w = rect.width() - 64.0 - if error.is_some() { 26.0 } else { 8.0 };
-    let name = widgets::elided(&painter, &l.name, theme::body(13.0), fg, name_w);
+    let name = widgets::elided(&painter, &l.name, theme::body(12.5), fg, name_w);
     painter.galley(
         egui::pos2(
             rect.left() + 60.0,

@@ -2,7 +2,7 @@
 //! colour picker, in a strip along the view, with their settings in a bar above it. What they
 //! paint goes into a drawing layer (an image of the livery's `sources/dessins`, placed 1:1).
 
-use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Shape, Stroke, Vec2};
+use eframe::egui::{self, Color32, Rect, RichText, Sense, Stroke, Vec2};
 use lmueditor_core::draw::{Cover, Tip};
 use lmueditor_core::edit::Clip;
 use lmueditor_core::fill::Bounds;
@@ -67,6 +67,22 @@ impl Tool {
             Tool::Pen => egui::Key::C,
             Tool::Lasso => egui::Key::Q,
             Tool::Wand => egui::Key::J,
+        }
+    }
+
+    /// Its name in a word, under its icon.
+    pub fn short(self) -> &'static str {
+        match self {
+            Tool::Select => "Sélection",
+            Tool::Pencil => "Crayon",
+            Tool::Brush => "Pinceau",
+            Tool::Eraser => "Gomme",
+            Tool::Bucket => "Pot",
+            Tool::Picker => "Pipette",
+            Tool::Lasso => "Lasso",
+            Tool::Wand => "Baguette",
+            Tool::Pen => "Plume",
+            Tool::Annotate => "Annoter",
         }
     }
 
@@ -320,19 +336,48 @@ impl Paint {
     pub fn toolbar(&mut self, ui: &mut egui::Ui) {
         ui.spacing_mut().item_spacing.y = 2.0;
         for t in Tool::ALL {
-            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+            // A line between the groups: selecting, painting, areas, shapes, notes.
+            if matches!(t, Tool::Pencil | Tool::Lasso | Tool::Pen | Tool::Annotate) {
+                let (line, _) = ui.allocate_exact_size(Vec2::new(46.0, 7.0), Sense::hover());
+                ui.painter().hline(
+                    line.shrink2(Vec2::new(8.0, 0.0)).x_range(),
+                    line.center().y,
+                    Stroke::new(1.0, theme::BORDER),
+                );
+            }
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, 40.0), Sense::click());
             let on = self.tool == t;
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, on, t.name()));
             let bg = if on {
-                theme::ACCENT_BG
+                theme::ACCENT_FILL
             } else if resp.hovered() {
                 theme::SURFACE
             } else {
                 Color32::TRANSPARENT
             };
             ui.painter().rect_filled(rect, theme::RADIUS, bg);
-            let fg = if on { theme::ACCENT } else { theme::TEXT };
-            icon(ui.painter(), rect.shrink(8.0), t, fg);
+            let fg = if on {
+                theme::ON_ACCENT
+            } else if resp.hovered() {
+                theme::TEXT
+            } else {
+                theme::TEXT_WEAK
+            };
+            ui.painter().text(
+                rect.center() - Vec2::new(0.0, 6.0),
+                egui::Align2::CENTER_CENTER,
+                glyph(t),
+                theme::icons(17.0),
+                fg,
+            );
+            // Its name, under the icon: no guessing.
+            ui.painter().text(
+                rect.center() + Vec2::new(0.0, 11.0),
+                egui::Align2::CENTER_CENTER,
+                t.short(),
+                theme::body(9.5),
+                fg,
+            );
             if resp.clicked() {
                 self.tool = t;
             }
@@ -340,8 +385,8 @@ impl Paint {
         }
         ui.add_space(6.0);
         // The colour painted with, as a big swatch.
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
-        let sw = rect.shrink(5.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(46.0, 30.0), Sense::click());
+        let sw = Rect::from_center_size(rect.center(), Vec2::splat(22.0));
         ui.painter().rect_filled(
             sw,
             4.0,
@@ -494,13 +539,6 @@ impl Paint {
             if self.tool == Tool::Wand {
                 self.bucket_limit(ui, has_wire);
             }
-            if self.selection.is_none() {
-                ui.label(
-                    RichText::new(texts::SEL_NONE)
-                        .size(12.0)
-                        .color(theme::TEXT_FAINT),
-                );
-            }
             if self.selection.is_some() {
                 ui.color_edit_button_srgb(&mut self.color)
                     .on_hover_text(texts::PAINT_COLOR);
@@ -572,190 +610,19 @@ impl Paint {
     }
 }
 
-/// A tool's icon, drawn in `r`.
-fn icon(painter: &egui::Painter, r: Rect, tool: Tool, c: Color32) {
-    let s = r.width();
-    let at = |x: f32, y: f32| Pos2::new(r.left() + x * s, r.top() + y * s);
-    let line = Stroke::new(1.6, c);
+/// A tool's icon.
+fn glyph(tool: Tool) -> char {
     match tool {
-        Tool::Select => {
-            let pts = vec![
-                at(0.22, 0.05),
-                at(0.22, 0.85),
-                at(0.42, 0.66),
-                at(0.56, 0.96),
-                at(0.68, 0.90),
-                at(0.55, 0.61),
-                at(0.82, 0.61),
-            ];
-            painter.add(Shape::convex_polygon(
-                pts.clone(),
-                Color32::TRANSPARENT,
-                line,
-            ));
-            painter.add(Shape::closed_line(pts, line));
-        }
-        Tool::Pencil => {
-            // Body from the top right to the tip at the bottom left.
-            let body = vec![
-                at(0.70, 0.05),
-                at(0.95, 0.30),
-                at(0.32, 0.93),
-                at(0.07, 0.68),
-            ];
-            painter.add(Shape::closed_line(body, line));
-            painter.add(Shape::convex_polygon(
-                vec![at(0.07, 0.68), at(0.32, 0.93), at(0.02, 0.98)],
-                c,
-                Stroke::NONE,
-            ));
-            painter.line_segment([at(0.58, 0.17), at(0.83, 0.42)], line);
-        }
-        Tool::Brush => {
-            painter.line_segment([at(0.95, 0.05), at(0.48, 0.52)], Stroke::new(2.2, c));
-            painter.add(Shape::convex_polygon(
-                vec![
-                    at(0.42, 0.46),
-                    at(0.54, 0.58),
-                    at(0.40, 0.80),
-                    at(0.10, 0.95),
-                    at(0.20, 0.62),
-                ],
-                c,
-                Stroke::NONE,
-            ));
-        }
-        Tool::Eraser => {
-            let body = vec![
-                at(0.55, 0.08),
-                at(0.95, 0.48),
-                at(0.48, 0.95),
-                at(0.08, 0.55),
-            ];
-            painter.add(Shape::closed_line(body, line));
-            painter.add(Shape::convex_polygon(
-                vec![
-                    at(0.30, 0.33),
-                    at(0.70, 0.73),
-                    at(0.48, 0.95),
-                    at(0.08, 0.55),
-                ],
-                c,
-                Stroke::NONE,
-            ));
-        }
-        Tool::Bucket => {
-            // A tipped can and a drop.
-            let can = vec![
-                at(0.40, 0.10),
-                at(0.78, 0.48),
-                at(0.45, 0.82),
-                at(0.07, 0.44),
-            ];
-            painter.add(Shape::closed_line(can, line));
-            painter.line_segment([at(0.07, 0.44), at(0.78, 0.48)], line);
-            painter.circle_filled(at(0.86, 0.80), s * 0.10, c);
-            painter.add(Shape::convex_polygon(
-                vec![at(0.86, 0.56), at(0.94, 0.76), at(0.78, 0.76)],
-                c,
-                Stroke::NONE,
-            ));
-        }
-        Tool::Annotate => {
-            // A squiggle and a speech mark: a note for Claude.
-            let pts: Vec<Pos2> = (0..=12)
-                .map(|i| {
-                    let t = i as f32 / 12.0;
-                    at(
-                        0.05 + 0.9 * t,
-                        0.70 - 0.16 * (t * std::f32::consts::TAU).sin(),
-                    )
-                })
-                .collect();
-            painter.add(Shape::line(pts, Stroke::new(2.0, c)));
-            painter.add(Shape::convex_polygon(
-                vec![
-                    at(0.55, 0.05),
-                    at(0.95, 0.05),
-                    at(0.95, 0.32),
-                    at(0.72, 0.32),
-                    at(0.62, 0.42),
-                    at(0.62, 0.32),
-                    at(0.55, 0.32),
-                ],
-                Color32::TRANSPARENT,
-                line,
-            ));
-            painter.add(Shape::closed_line(
-                vec![
-                    at(0.55, 0.05),
-                    at(0.95, 0.05),
-                    at(0.95, 0.32),
-                    at(0.72, 0.32),
-                    at(0.62, 0.42),
-                    at(0.62, 0.32),
-                    at(0.55, 0.32),
-                ],
-                Stroke::new(1.4, c),
-            ));
-        }
-        Tool::Lasso => {
-            // A loop with its tail.
-            let pts: Vec<Pos2> = (0..=20)
-                .map(|i| {
-                    let a = i as f32 / 20.0 * std::f32::consts::TAU;
-                    at(0.55 + 0.38 * a.cos(), 0.38 + 0.26 * a.sin())
-                })
-                .collect();
-            painter.add(Shape::line(pts, Stroke::new(1.6, c)));
-            painter.add(Shape::line(
-                vec![at(0.3, 0.58), at(0.22, 0.78), at(0.32, 0.95)],
-                Stroke::new(1.6, c),
-            ));
-        }
-        Tool::Wand => {
-            painter.line_segment([at(0.08, 0.92), at(0.6, 0.4)], Stroke::new(2.2, c));
-            // A star at its tip.
-            for k in 0..4 {
-                let a = k as f32 * std::f32::consts::FRAC_PI_4 * 2.0 + 0.4;
-                let (sn, cs) = a.sin_cos();
-                painter.line_segment(
-                    [
-                        at(0.74 - 0.2 * cs, 0.26 - 0.2 * sn),
-                        at(0.74 + 0.2 * cs, 0.26 + 0.2 * sn),
-                    ],
-                    Stroke::new(1.4, c),
-                );
-            }
-        }
-        Tool::Pen => {
-            // A nib.
-            let nib = vec![
-                at(0.5, 0.05),
-                at(0.82, 0.45),
-                at(0.62, 0.95),
-                at(0.38, 0.95),
-                at(0.18, 0.45),
-            ];
-            painter.add(Shape::closed_line(nib, line));
-            painter.line_segment([at(0.5, 0.42), at(0.5, 0.95)], line);
-            painter.circle_stroke(at(0.5, 0.42), s * 0.07, line);
-        }
-        Tool::Picker => {
-            painter.line_segment([at(0.08, 0.92), at(0.62, 0.38)], Stroke::new(2.0, c));
-            painter.circle_filled(at(0.08, 0.92), s * 0.06, c);
-            painter.add(Shape::convex_polygon(
-                vec![
-                    at(0.52, 0.30),
-                    at(0.70, 0.48),
-                    at(0.62, 0.56),
-                    at(0.44, 0.38),
-                ],
-                c,
-                Stroke::NONE,
-            ));
-            painter.circle_filled(at(0.78, 0.22), s * 0.17, c);
-        }
+        Tool::Select => theme::icon::CURSOR,
+        Tool::Pencil => theme::icon::PENCIL,
+        Tool::Brush => theme::icon::BRUSH,
+        Tool::Eraser => theme::icon::ERASER,
+        Tool::Bucket => theme::icon::BUCKET,
+        Tool::Picker => theme::icon::PICKER,
+        Tool::Lasso => theme::icon::LASSO,
+        Tool::Wand => theme::icon::WAND,
+        Tool::Pen => theme::icon::PEN,
+        Tool::Annotate => theme::icon::ANNOTATE,
     }
 }
 

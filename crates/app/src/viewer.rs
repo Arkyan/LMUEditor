@@ -356,6 +356,70 @@ impl Viewer {
         });
     }
 
+    /// The whole texture in small, the part on screen framed: a click or a drag moves the view
+    /// there.
+    pub fn navigator(&mut self, ui: &mut egui::Ui) {
+        let side = ui.available_width().min(270.0);
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(side), Sense::click_and_drag());
+        let p = ui.painter_at(rect);
+        p.rect_filled(rect, 4.0, theme::BG);
+        let Some(base) = &self.base else { return };
+        // The first level that is one tile.
+        let level = (0..base.tiles.len())
+            .find(|&k| base.tiles[k].len() == 1)
+            .unwrap_or(base.tiles.len() - 1);
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0));
+        if let Some(Some(h)) = base.tiles[level].first() {
+            p.image(h.id(), rect, uv, Color32::WHITE);
+        }
+        let k = side / self.size.max(1) as f32;
+        if let Some([x0, y0, x1, y1]) = self.visible_texture_rect()
+            && (x1 - x0 < self.size || y1 - y0 < self.size)
+        {
+            let r = Rect::from_min_max(
+                rect.min + Vec2::new(x0 as f32, y0 as f32) * k,
+                rect.min + Vec2::new(x1 as f32, y1 as f32) * k,
+            );
+            // What is off screen, dimmed.
+            for part in [
+                Rect::from_min_max(rect.min, Pos2::new(rect.right(), r.top())),
+                Rect::from_min_max(Pos2::new(rect.left(), r.bottom()), rect.max),
+                Rect::from_min_max(
+                    Pos2::new(rect.left(), r.top()),
+                    Pos2::new(r.left(), r.bottom()),
+                ),
+                Rect::from_min_max(
+                    Pos2::new(r.right(), r.top()),
+                    Pos2::new(rect.right(), r.bottom()),
+                ),
+            ] {
+                p.rect_filled(part, 0.0, Color32::from_black_alpha(110));
+            }
+            p.rect_stroke(
+                r,
+                1.0,
+                Stroke::new(1.5, theme::ACCENT),
+                egui::StrokeKind::Inside,
+            );
+        }
+        p.rect_stroke(
+            rect,
+            4.0,
+            Stroke::new(1.0, theme::BORDER),
+            egui::StrokeKind::Inside,
+        );
+        if (resp.clicked() || resp.dragged())
+            && let Some(pos) = resp.interact_pointer_pos()
+            && self.zoom > 0.0
+        {
+            let t = (pos - rect.min) / k;
+            let s = self.size as f32;
+            self.center = Vec2::new(t.x.clamp(0.0, s), t.y.clamp(0.0, s));
+            self.fitted_to = None;
+        }
+        resp.on_hover_cursor(egui::CursorIcon::Crosshair);
+    }
+
     /// Frames a texture box on the next frame.
     pub fn frame(&mut self, bbox: [u32; 4]) {
         self.frame_request = Some(bbox);

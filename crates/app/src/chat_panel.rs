@@ -44,7 +44,7 @@ fn message(
             ui.with_layout(Layout::top_down(Align::Max), |ui| {
                 egui::Frame::new()
                     .fill(theme::ACCENT_BG)
-                    .corner_radius(10)
+                    .corner_radius(4)
                     .inner_margin(egui::Margin::symmetric(10, 7))
                     .show(ui, |ui| {
                         ui.set_max_width(ui.available_width() * 0.86);
@@ -224,7 +224,7 @@ fn composer(ui: &mut egui::Ui, chat: &mut Chat, input: egui::Id, action: &mut Ch
     egui::Frame::new()
         .fill(theme::BG)
         .stroke(Stroke::new(1.0, border))
-        .corner_radius(10)
+        .corner_radius(4)
         .inner_margin(egui::Margin::symmetric(6, 6))
         .show(ui, |ui| {
             // Images to send with the message, each with a button to take it off.
@@ -408,22 +408,18 @@ mod tests {
             .show(ui, |ui| {
                 let tabs = [
                     widgets::Tab {
-                        icon: theme::icon::BRUSH,
                         label: texts::TAB_LIVERY,
                         count: None,
                     },
                     widgets::Tab {
-                        icon: theme::icon::LAYERS,
                         label: texts::TAB_LAYERS,
                         count: None,
                     },
                     widgets::Tab {
-                        icon: theme::icon::PIN,
                         label: texts::TAB_PINS,
                         count: Some(1),
                     },
                     widgets::Tab {
-                        icon: theme::icon::CHAT,
                         label: texts::TAB_CLAUDE,
                         count: None,
                     },

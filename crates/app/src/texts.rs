@@ -16,23 +16,19 @@ pub const NONE: &str = "—";
 // --- Toolbar
 pub const APP_NAME: &str = "LMUEditor";
 pub const CHOOSE_TEMPLATE_HINT: &str = "Changer de template";
-pub const OVERLAY_WIRE: &str = "Lignes";
-pub const OVERLAY_MATERIALS: &str = "Matières";
-pub const OVERLAY_OUTLINES: &str = "Contours";
 pub const TIP_WIRE: &str =
     "Lignes du maillage par-dessus tout, pour dessiner en les suivant ; jamais dans la livrée (W)";
 pub const TIP_MATERIALS: &str = "Matières : carbone en rouge, autre en vert, sticker en bleu (M)";
 pub const TIP_OUTLINES: &str = "Contours des pièces (P)";
 pub const TIP_PINS: &str = "Épingles (E)";
 pub const VIEW_MENU: &str = "Affichage";
-pub const VIEW_MENU_HINT: &str = "Ce qui s'affiche sur la texture : la livrée, les matières, les contours des pièces, le maillage, les épingles";
 pub const VIEW_LIVERY: &str = "Livrée (L)";
 pub const VIEW_MATERIALS: &str = "Matières (M)";
 pub const VIEW_OUTLINES: &str = "Contours des pièces (P)";
 pub const VIEW_WIRE: &str = "Maillage (W)";
 pub const VIEW_PINS: &str = "Épingles (E)";
 pub const LIVERY_HIDDEN: &str = "livrée masquée";
-pub const MORE_MENU: &str = "Plus d'actions";
+pub const MORE_MENU: &str = "Fichier";
 pub const EXPORT_ONLY: &str = "Exporter sans envoyer au jeu";
 pub const MENU_SETTINGS_LONG: &str = "Dossiers du jeu et des livrées…";
 pub const OPEN_LIVERY: &str = "Ouvrir une livrée";
@@ -110,8 +106,6 @@ pub const RENAME_TITLE: &str = "Renommer la livrée";
 pub const DUPLICATE_TITLE: &str = "Dupliquer la livrée";
 pub const DELETE_TITLE: &str = "Supprimer la livrée";
 pub const SAVE: &str = "Enregistrer";
-pub const SAVE_HINT: &str = "Enregistrer la livrée dans son dossier (Ctrl+S)";
-pub const SAVED: &str = "Enregistrée";
 pub const IMPORT_LIVERY_HINT: &str = "Copier un customskin.tga (ou PNG) dans le dossier de la livrée et l'afficher. On peut aussi glisser le fichier sur la fenêtre.";
 pub const OPEN_DOC_FOLDER: &str = "Ouvrir le dossier de la livrée";
 pub const TEMPLATE_MISSING: &str =
@@ -246,8 +240,8 @@ pub const NEW_TEXT: &str = "TEXTE";
 pub const BASE_COLOR: &str = "Couleur de base";
 pub const PAINT_PIECE: &str = "Peindre cette pièce";
 pub const PAINT_PIECE_HINT: &str = "Un aplat de cette pièce, sélectionné pour choisir sa couleur";
-pub const NOTHING_SELECTED: &str = "Rien de sélectionné";
-pub const NOTHING_SELECTED_HELP: &str = "Clique une pièce sur la texture pour la peindre ou retirer son carbone, ou un calque dans la liste pour le régler.";
+pub const NOTHING_SELECTED_HELP: &str =
+    "Cliquez une pièce sur la texture, ou un calque dans la liste.";
 
 pub fn piece_facts(x: u32, y: u32, size: &str, area: &str) -> String {
     format!("Position {x}, {y} · {size} · {area}")
@@ -305,11 +299,7 @@ pub fn folder_open(name: &str) -> String {
 
 pub const ADD: &str = "Ajouter";
 pub const SPLIT_SHORT: &str = "Découper";
-pub const NO_LAYER_TITLE: &str = "Pas encore de calque";
-pub const NO_LAYER: &str = "« Ajouter » pose un aplat sur une pièce, une zone, un logo ou un texte. Pour retoucher une livrée existante : Ajouter › Image de base.";
-pub const LAYER_SECTION: &str = "Calque sélectionné";
 pub const DESELECT: &str = "Fermer (Échap)";
-pub const ADVANCED: &str = "Autre côté et matière";
 pub const LAYER_NAME: &str = "Nom du calque";
 pub const PICK_COLOR: &str = "Choisir la couleur";
 pub const ALL_PIECES: &str = "Toutes les pièces";
@@ -386,8 +376,6 @@ pub const DUPLICATE_LAYER: &str = "Dupliquer (Ctrl+D)";
 pub const UNDO: &str = "Annuler (Ctrl+Z)";
 pub const REDO: &str = "Rétablir (Ctrl+Y)";
 pub const EXPORTING: &str = "Export…";
-pub const EXPORT_HINT: &str =
-    "Écrire customskin.tga et customskin_region.tga dans le dossier de la livrée";
 pub const DIALOG_FILTER_IMAGE: &str = "Image (PNG, JPEG, TGA, BMP)";
 
 pub fn stickers_hidden(n: usize) -> String {
@@ -953,7 +941,6 @@ pub const ON_AXIS_HINT: &str =
 pub const HISTORY: &str = "Historique";
 pub const HISTORY_HINT: &str = "Les dernières modifications : cliquez sur une étape pour y revenir (Ctrl+Z / Ctrl+Y pas à pas)";
 pub const HISTORY_START: &str = "Ouverture de la livrée";
-pub const HISTORY_EMPTY: &str = "Aucune modification pour l'instant.";
 pub const HISTORY_ORDER: &str = "Ordre des calques";
 pub const HISTORY_FOLDERS: &str = "Dossiers";
 pub const HISTORY_BASE: &str = "Image de base";
@@ -1021,3 +1008,68 @@ pub const SEL_CLEAR_HINT: &str = "Plus rien de sélectionné (Échap)";
 pub const SEL_COPY_NAME: &str = "Copie";
 pub const SEL_NONE: &str =
     "Tracez (lasso) ou cliquez (baguette) une zone : Maj ajoute, Alt retire.";
+
+// ------------------------------------------------------------------ menu bar
+
+pub const MENU_EDIT: &str = "Édition";
+pub const MENU_HELP: &str = "Aide";
+pub const MENU_HOME: &str = "Mes livrées";
+pub const MENU_OPEN_TEMPLATE: &str = "Ouvrir un template…";
+pub const MENU_UNDO: &str = "Annuler";
+pub const MENU_REDO: &str = "Rétablir";
+pub const MENU_DUPLICATE: &str = "Dupliquer le calque";
+pub const MENU_DELETE: &str = "Supprimer le calque";
+pub const MENU_ZOOM_FIT: &str = "Ajuster à la fenêtre";
+pub const UNSAVED_HINT: &str =
+    "Modifications non enregistrées (Ctrl+S ; enregistrement automatique après 30 s)";
+
+// ------------------------------------------------------------------ inspector sections
+
+pub const SECTION_PLACE: &str = "Position";
+pub const SECTION_LOOK: &str = "Apparence";
+pub const SECTION_MIRROR: &str = "Miroir et matière";
+pub fn layer_kind_name(kind: &lmueditor_core::edit::Kind) -> &'static str {
+    use lmueditor_core::edit::Kind as K;
+    match kind {
+        K::Fill { .. } => "Aplat",
+        K::Zone { .. } => "Zone",
+        K::Image { .. } => "Image",
+        K::Text { .. } => "Texte",
+        K::Path { fill: Some(_), .. } => "Forme",
+        K::Path { .. } => "Tracé",
+        K::Border { .. } => "Liseré de bord",
+    }
+}
+
+pub const NAVIGATOR: &str = "Navigateur";
+pub const LIVERY_COLORS: &str = "Couleurs de la livrée";
+pub const QUICK_ADD: &str = "Ajouter";
+pub fn livery_color_hint(hex: &str) -> String {
+    format!("{hex} · clic : peindre avec cette couleur")
+}
+pub const QUICK_ZONE: &str = "Zone";
+pub const HOME_TAGLINE: &str = "Livrées Le Mans Ultimate";
+
+// ------------------------------------------------------------------ ease of use
+
+pub const MENU_LAYER: &str = "Calque";
+pub fn menu_add(what: &str) -> String {
+    format!("Ajouter : {what}")
+}
+pub const START_TITLE: &str = "Pour commencer";
+pub const START_BASE: &str = "Choisir la couleur de base";
+pub const START_BASE_HINT: &str = "Un aplat sur toute la voiture, à recolorer";
+pub const START_LOGO: &str = "Ajouter un logo";
+pub const START_LOGO_HINT: &str = "Une image (SVG, PNG…) posée sur la pièce cliquée";
+pub const START_IMPORT: &str = "Reprendre une livrée existante";
+pub const START_IMPORT_HINT: &str = "Un customskin.tga comme image de base, à découper";
+pub const START_CLAUDE: &str =
+    "Ou cliquez une pièce sur la texture pour la peindre, ou demandez à Claude dans son onglet.";
+pub const GETTING_STARTED_TITLE: &str = "Prise en main";
+pub const GETTING_STARTED: &[&str] = &[
+    "Cliquez une pièce sur la texture, puis « Peindre cette pièce » à droite.",
+    "« Ajouter » (à gauche) ou le menu Calque : logo, texte, zone, liseré.",
+    "Le calque sélectionné se déplace à la souris ; ses réglages sont à droite.",
+    "Les outils à gauche de la texture peignent à la main ; Échap revient à la sélection.",
+    "« Envoyer au jeu » en haut à droite : la livrée apparaît dans le Showroom.",
+];
