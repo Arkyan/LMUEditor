@@ -317,8 +317,8 @@ archive à décompresser : `setup.exe` (Inno Setup, `packaging/windows`), `.dmg`
 AppImage (`packaging/linux`).
 
 ```powershell
-git tag v0.1.0
-git push origin v0.1.0
+git tag v0.1.1
+git push origin v0.1.1
 ```
 
 ## Parler à Claude dans l'éditeur
