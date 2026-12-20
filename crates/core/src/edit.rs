@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use crate::pieces::{Material, Mirror, Pieces};
 use crate::profile::{self, Profile};
 use crate::pyramid::Rect;
+use crate::warp::{self, Warp};
 
 #[derive(Debug, thiserror::Error)]
 pub enum EditError {
@@ -38,6 +39,10 @@ fn yes() -> bool {
 
 fn one() -> f32 {
     1.0
+}
+
+fn is_zero(v: &f32) -> bool {
+    *v == 0.0
 }
 
 /// Where an image or a text may draw.
@@ -63,6 +68,28 @@ pub struct Placement {
     /// Counted as sticker material in the region map (logos and lettering are).
     #[serde(default = "yes")]
     pub sticker: bool,
+    /// Its corners moved out of its rectangle (a perspective, a slant): an image, a text or a
+    /// zone.
+    #[serde(default, skip_serializing_if = "Warp::is_none")]
+    pub warp: Warp,
+}
+
+/// A line a text follows instead of standing straight: an arc, or a line through points.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Curve {
+    /// An arc as long as the text: its middle this many texels above its ends (below when
+    /// negative). Used when there are no `points`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub bend: f32,
+    /// Its points, texture pixels, from the text's centre (`place`), in reading order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub points: Vec<[f32; 2]>,
+    /// A smooth curve through the points (else straight from one to the next).
+    #[serde(default = "yes")]
+    pub smooth: bool,
+    /// How far the middle of the text is from the line, towards its top (negative: under it).
+    #[serde(default)]
+    pub offset: f32,
 }
 
 /// A contour around an image or a text (a sticker's white border, a lettering outline).
@@ -206,6 +233,9 @@ pub enum Kind {
         outline: Option<Outline>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         shadow: Option<Shadow>,
+        /// Laid along a line (an arc, a piece's edge) instead of standing straight.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        curve: Option<Curve>,
     },
 }
 
@@ -301,6 +331,32 @@ impl BlendMode {
             BlendMode::Darken => d.min(s),
             BlendMode::Lighten => d.max(s),
         }) as u8
+    }
+}
+
+impl Curve {
+    /// An arc.
+    pub fn arc(bend: f32) -> Self {
+        Curve {
+            bend,
+            points: Vec::new(),
+            smooth: true,
+            offset: 0.0,
+        }
+    }
+
+    /// The line a text `width` long follows, from the text's centre.
+    pub fn line(&self, width: f32) -> Vec<[f32; 2]> {
+        if self.points.len() >= 2 {
+            path_line(&self.points, self.smooth, false)
+        } else {
+            warp::arc(width, self.bend)
+        }
+    }
+
+    /// Nothing to follow: the text stands straight.
+    pub fn is_straight(&self) -> bool {
+        self.points.len() < 2 && self.bend.abs() < 0.01
     }
 }
 
@@ -558,6 +614,7 @@ impl EditLayer {
                 place.clip = mirror_clip(place.clip, place.x, y, pieces, profile);
                 place.y = y;
                 place.rotation = angle(-place.rotation);
+                place.warp = place.warp.flipped_y();
             }
             // Reflected: its points across the axis.
             Kind::Path { place, points, .. } => {
@@ -569,7 +626,12 @@ impl EditLayer {
                     p[1] = -p[1];
                 }
             }
-            Kind::Image { place, .. } | Kind::Text { place, .. } => {
+            Kind::Image { .. } | Kind::Text { .. } => {
+                let (place, mut curve) = match &mut copy.kind {
+                    Kind::Image { place, .. } => (place, None),
+                    Kind::Text { place, curve, .. } => (place, curve.as_mut()),
+                    _ => unreachable!(),
+                };
                 let y = axis as f32 - place.y;
                 let from = match place.clip {
                     Clip::Piece(id) => Some(id),
@@ -586,8 +648,25 @@ impl EditLayer {
                     Turn::Auto => from.is_none() || from != to,
                 };
                 place.y = y;
+                // The shape reflected, what it shows still readable.
                 if turned {
                     place.rotation = angle(180.0 - place.rotation);
+                    place.warp = place.warp.flipped_x();
+                    if let Some(c) = curve.as_mut() {
+                        c.points.reverse();
+                        for p in c.points.iter_mut() {
+                            p[0] = -p[0];
+                        }
+                    }
+                } else {
+                    place.warp = place.warp.flipped_y();
+                    if let Some(c) = curve.as_mut() {
+                        c.offset = -c.offset;
+                        c.bend = -c.bend;
+                        for p in c.points.iter_mut() {
+                            p[1] = -p[1];
+                        }
+                    }
                 }
             }
         }
@@ -1766,7 +1845,9 @@ pub fn rasterize(
             place,
         } => {
             let img = render_zone(*width, *height, *shape, *edge, *color);
-            let placed = self::place(&img, place.x, place.y, place.rotation);
+            let Some(placed) = put(&img, place, (*width, *height), (0.0, 0.0), [0.0; 2]) else {
+                return Ok(None);
+            };
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
         Kind::Border {
@@ -1832,8 +1913,9 @@ pub fn rasterize(
             };
             let scaled = assets.scaled(file, prep, w, h)?;
             let (img, sx, sy) = effects((*scaled).clone(), *outline, *shadow);
-            let (cx, cy) = shifted(place, sx, sy);
-            let placed = self::place(&img, cx, cy, place.rotation);
+            let Some(placed) = put(&img, place, (w as f32, h as f32), (sx, sy), [0.0; 2]) else {
+                return Ok(None);
+            };
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
         Kind::Text {
@@ -1844,6 +1926,7 @@ pub fn rasterize(
             place,
             outline,
             shadow,
+            curve,
         } => {
             let f = assets.font(font)?;
             let Some(mut img) = render_text(&f, text, *size) else {
@@ -1852,9 +1935,16 @@ pub fn rasterize(
             for p in img.pixels_mut() {
                 p.0[..3].copy_from_slice(color);
             }
+            // Along its curve first: its contour and its shadow are those of the bent letters.
+            let (img, centre) = match curve.as_ref().and_then(|c| bent(&img, c)) {
+                Some((bent, centre)) => (bent, centre),
+                None => (img, [0.0; 2]),
+            };
+            let natural = (img.width() as f32, img.height() as f32);
             let (img, sx, sy) = effects(img, *outline, *shadow);
-            let (cx, cy) = shifted(place, sx, sy);
-            let placed = self::place(&img, cx, cy, place.rotation);
+            let Some(placed) = put(&img, place, natural, (sx, sy), centre) else {
+                return Ok(None);
+            };
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
     };
@@ -1960,12 +2050,94 @@ pub(crate) fn drawing(
             Some((*assets.scaled(file, prep, w, h)?).clone())
         }
         Kind::Text {
-            text, font, size, ..
+            text,
+            font,
+            size,
+            curve,
+            ..
         } => {
             let f = assets.font(font)?;
-            render_text(&f, text, *size)
+            let img = render_text(&f, text, *size);
+            match (img, curve) {
+                (Some(img), Some(c)) => Some(bent(&img, c).map_or(img, |(b, _)| b)),
+                (img, _) => img,
+            }
         }
     })
+}
+
+/// A text's image laid along its curve: the image, and where its centre is from the text's.
+fn bent(img: &image::RgbaImage, curve: &Curve) -> Option<(image::RgbaImage, [f32; 2])> {
+    warp::along(img, &curve.line(img.width() as f32), curve.offset)
+}
+
+/// Places an image: `natural` is the size of what it shows, `pad` how far the middle of the
+/// image is from the middle of that (a shadow on one side), `centre` where that is from the
+/// layer's centre (a curved text), all before its turn. Turned, and onto its warped corners if
+/// it has any.
+fn put(
+    img: &image::RgbaImage,
+    at: &Placement,
+    natural: (f32, f32),
+    pad: (f32, f32),
+    centre: [f32; 2],
+) -> Option<warp::Placed> {
+    if at.warp.is_none() {
+        let (cx, cy) = shifted(at, pad.0 + centre[0], pad.1 + centre[1]);
+        return Some(place(img, cx, cy, at.rotation));
+    }
+    let (w, h) = natural;
+    // The box of what it shows inside the image (larger with a contour or a shadow).
+    let x0 = (img.width() as f32 - w) / 2.0 - pad.0;
+    let y0 = (img.height() as f32 - h) / 2.0 - pad.1;
+    warp::quad(img, [x0, y0, x0 + w, y0 + h], warped(at, natural, centre))
+}
+
+/// Where the corners of a `natural` box go on the texture: warped, then turned with the layer.
+fn warped(at: &Placement, natural: (f32, f32), centre: [f32; 2]) -> [[f32; 2]; 4] {
+    let (sin, cos) = at.rotation.to_radians().sin_cos();
+    at.warp.corners(natural.0, natural.1).map(|[x, y]| {
+        let (x, y) = (x + centre[0], y + centre[1]);
+        [at.x + x * cos - y * sin, at.y + x * sin + y * cos]
+    })
+}
+
+/// Where the four corners of an image, a text or a zone are on the texture (top left, top
+/// right, bottom right, bottom left), its warp and its turn included.
+pub fn corners(layer: &EditLayer, assets: &mut Assets) -> Option<[[f32; 2]; 4]> {
+    if matches!(layer.kind, Kind::Path { .. }) {
+        return None;
+    }
+    let (w, h, centre) = frame(layer, assets)?;
+    Some(warped(layer.placement()?, (w, h), centre))
+}
+
+/// Moves corner `i` of an image, a text or a zone to a point of the texture: its warp.
+pub fn move_corner(layer: &mut EditLayer, assets: &mut Assets, i: usize, to: [f32; 2]) -> bool {
+    let Some(mut all) = corners(layer, assets) else {
+        return false;
+    };
+    let Some((w, h, centre)) = frame(layer, assets) else {
+        return false;
+    };
+    let Some(at) = layer.placement_mut() else {
+        return false;
+    };
+    if i >= 4 || !to[0].is_finite() || !to[1].is_finite() {
+        return false;
+    }
+    all[i] = to;
+    // Back into the layer's own frame.
+    let (sin, cos) = at.rotation.to_radians().sin_cos();
+    let local = all.map(|[x, y]| {
+        let (dx, dy) = (x - at.x, y - at.y);
+        [
+            dx * cos + dy * sin - centre[0],
+            -dx * sin + dy * cos - centre[1],
+        ]
+    });
+    at.warp = Warp::from_corners(local, w, h);
+    true
 }
 
 /// Centre of a layer whose image grew unevenly (a shadow on one side), rotated with it.
@@ -1976,9 +2148,15 @@ fn shifted(place: &Placement, sx: f32, sy: f32) -> (f32, f32) {
 
 /// Size of an image or text layer before rotation (texture pixels), for handles on screen.
 pub fn natural_size(layer: &EditLayer, assets: &mut Assets) -> Option<(f32, f32)> {
+    frame(layer, assets).map(|(w, h, _)| (w, h))
+}
+
+/// What a placed layer shows before its turn: its size, and where its middle is from the
+/// layer's centre (a text along a curve is not centred on it).
+pub fn frame(layer: &EditLayer, assets: &mut Assets) -> Option<(f32, f32, [f32; 2])> {
     match &layer.kind {
         Kind::Fill { .. } | Kind::Border { .. } => None,
-        Kind::Zone { width, height, .. } => Some((*width, *height)),
+        Kind::Zone { width, height, .. } => Some((*width, *height, [0.0; 2])),
         Kind::Path {
             points,
             width,
@@ -1988,19 +2166,26 @@ pub fn natural_size(layer: &EditLayer, assets: &mut Assets) -> Option<(f32, f32)
         } => {
             let line = path_line(points, *smooth, *closed);
             let [x0, y0, x1, y1] = line_bounds(&line, *width / 2.0)?;
-            Some((x1 - x0, y1 - y0))
+            Some((x1 - x0, y1 - y0, [0.0; 2]))
         }
         Kind::Image { file, width, .. } => {
             let img = assets.image(file).ok()?;
             let (w, h) = image_size(&img, *width);
-            Some((w as f32, h as f32))
+            Some((w as f32, h as f32, [0.0; 2]))
         }
         Kind::Text {
-            text, font, size, ..
+            text,
+            font,
+            size,
+            curve,
+            ..
         } => {
             let f = assets.font(font).ok()?;
             let img = render_text(&f, text, *size)?;
-            Some((img.width() as f32, img.height() as f32))
+            match curve.as_ref().and_then(|c| bent(&img, c)) {
+                Some((b, centre)) => Some((b.width() as f32, b.height() as f32, centre)),
+                None => Some((img.width() as f32, img.height() as f32, [0.0; 2])),
+            }
         }
     }
 }
@@ -2263,6 +2448,7 @@ mod tests {
             rotation: 0.0,
             clip: Clip::Pieces,
             sticker: true,
+            warp: Default::default(),
         };
         let mut l = layer(Kind::Image {
             file: "sources/logo.png".into(),
@@ -2332,9 +2518,11 @@ mod tests {
                 rotation: 0.0,
                 clip: Clip::Pieces,
                 sticker: true,
+                warp: Default::default(),
             },
             outline: None,
             shadow: None,
+            curve: None,
         });
         let Raster::Pixels { pixels, .. } = rasterize(&l, &p, &mut assets).unwrap().unwrap() else {
             panic!("pixels expected");
@@ -2368,9 +2556,11 @@ mod tests {
                     rotation: -90.0,
                     clip: Clip::Piece(38),
                     sticker: true,
+                    warp: Default::default(),
                 },
                 outline: None,
                 shadow: None,
+                curve: None,
             }),
         ];
         let json = serde_json::to_string(&layers).unwrap();
@@ -2395,6 +2585,7 @@ mod tests {
             rotation: 0.0,
             clip,
             sticker: false,
+            warp: Default::default(),
         }
     }
 
@@ -2546,6 +2737,243 @@ mod tests {
 
     /// 16 × 16, axis2 = 15 (row k mirrors row 15 − k): piece 1 above the axis, its pair 2
     /// below, piece 3 across the axis.
+    /// One piece over a whole `n` × `n` texture.
+    fn one_piece(n: u32) -> Pieces {
+        Pieces {
+            size: n,
+            source: MaskSource::MaskLayer(0),
+            axis2: n - 1,
+            axis_score: 0.0,
+            region_layers: Vec::new(),
+            pieces: vec![Piece {
+                id: 1,
+                bbox: [0, 0, n, n],
+                area: (n * n) as _,
+                mirror: Mirror::None,
+                mirror_share: 0.0,
+                materials: [1.0, 0.0, 0.0, 0.0],
+            }],
+            labels: vec![1u16; (n * n) as usize],
+            materials: vec![Material::Paint as u8; (n * n) as usize],
+        }
+    }
+
+    fn alpha(r: &Raster, x: i32, y: i32) -> u8 {
+        let Raster::Pixels {
+            x0,
+            y0,
+            w,
+            h,
+            pixels,
+        } = r
+        else {
+            panic!("pixels expected");
+        };
+        let (cx, cy) = (x - x0, y - y0);
+        if cx < 0 || cy < 0 || cx >= *w as i32 || cy >= *h as i32 {
+            return 0;
+        }
+        pixels[(cy as usize * *w as usize + cx as usize) * 4 + 3]
+    }
+
+    #[test]
+    fn an_image_is_warped_onto_its_corners() {
+        let dir = temp("warp");
+        image::RgbaImage::from_pixel(40, 20, image::Rgba([255, 0, 0, 255]))
+            .save(dir.join("sources/logo.png"))
+            .unwrap();
+        let p = one_piece(200);
+        let mut assets = Assets::new(&dir);
+        let mut l = layer(Kind::Image {
+            file: "sources/logo.png".into(),
+            width: 40.0,
+            place: place(100.0, 100.0, Clip::Pieces),
+            remove_background: false,
+            recolor: None,
+            outline: None,
+            shadow: None,
+        });
+        assert_eq!(
+            corners(&l, &mut assets),
+            Some([[80.0, 90.0], [120.0, 90.0], [120.0, 110.0], [80.0, 110.0]])
+        );
+        // Its top slides 10 to the right, its bottom 10 to the left (an italic).
+        l.placement_mut()
+            .unwrap()
+            .warp
+            .set(crate::warp::Move::SlantX, 1.0, [40.0, 20.0]);
+        let c = corners(&l, &mut assets).unwrap();
+        assert_eq!(c[0], [90.0, 90.0]);
+        assert_eq!(c[3], [70.0, 110.0]);
+        let r = rasterize(&l, &p, &mut assets).unwrap().unwrap();
+        assert_eq!(alpha(&r, 82, 92), 0, "left of the slanted side");
+        assert_eq!(alpha(&r, 95, 92), 255);
+        assert_eq!(alpha(&r, 124, 92), 255);
+        assert_eq!(alpha(&r, 74, 108), 255);
+        assert_eq!(alpha(&r, 118, 108), 0);
+        // A corner dragged on the texture: it is there, the others stay.
+        assert!(move_corner(&mut l, &mut assets, 1, [140.0, 80.0]));
+        let c2 = corners(&l, &mut assets).unwrap();
+        assert!((c2[1][0] - 140.0).abs() < 0.01 && (c2[1][1] - 80.0).abs() < 0.01);
+        assert!((c2[0][0] - 90.0).abs() < 0.01 && (c2[3][1] - 110.0).abs() < 0.01);
+        let r = rasterize(&l, &p, &mut assets).unwrap().unwrap();
+        assert_eq!(alpha(&r, 130, 85), 255, "towards the corner pulled out");
+        // Turned a quarter: the corners turn with it, and a drag lands where the pointer is.
+        l.placement_mut().unwrap().rotation = 90.0;
+        assert!(move_corner(&mut l, &mut assets, 2, [60.0, 150.0]));
+        let c3 = corners(&l, &mut assets).unwrap();
+        assert!((c3[2][0] - 60.0).abs() < 0.01 && (c3[2][1] - 150.0).abs() < 0.01);
+        // A contour does not move the corners: it goes around them.
+        l.placement_mut().unwrap().rotation = 0.0;
+        l.placement_mut().unwrap().warp = Default::default();
+        l.placement_mut()
+            .unwrap()
+            .warp
+            .set(crate::warp::Move::PerspectiveH, 0.2, [40.0, 20.0]);
+        let before = corners(&l, &mut assets).unwrap();
+        if let Kind::Image { outline, .. } = &mut l.kind {
+            *outline = Some(Outline {
+                width: 4.0,
+                color: [255, 255, 255],
+            });
+        }
+        assert_eq!(corners(&l, &mut assets).unwrap(), before);
+        let r = rasterize(&l, &p, &mut assets).unwrap().unwrap();
+        // Right side shorter (6 to 14 from the centre line instead of 10): the contour is
+        // just outside it.
+        assert_eq!(alpha(&r, 118, 100), 255);
+        assert!(
+            alpha(&r, 118, 92) > 0,
+            "the contour, above the shorter side"
+        );
+        assert_eq!(alpha(&r, 118, 84), 0);
+        assert!(alpha(&r, 82, 84) > 0, "the taller left side");
+        // Nothing to warp on a fill.
+        let fill = layer(Kind::Fill {
+            color: [0, 0, 0],
+            piece: Some(1),
+            area: None,
+        });
+        assert_eq!(corners(&fill, &mut assets), None);
+        // Saved with the layer, left out when there is none.
+        let json = serde_json::to_string(&l).unwrap();
+        assert!(json.contains("\"warp\""), "{json}");
+        assert_eq!(serde_json::from_str::<EditLayer>(&json).unwrap(), l);
+        l.placement_mut().unwrap().warp = Default::default();
+        assert!(!serde_json::to_string(&l).unwrap().contains("warp"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A font to test texts with: one of this machine's.
+    fn any_font() -> Option<String> {
+        let linux = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
+        if Path::new(linux).exists() {
+            return Some(linux.to_owned());
+        }
+        common_fonts().into_iter().next().map(|(_, f)| f.to_owned())
+    }
+
+    #[test]
+    fn a_text_follows_a_curve() {
+        let Some(font) = any_font() else {
+            eprintln!("no font: skipped");
+            return;
+        };
+        let p = one_piece(600);
+        let mut assets = Assets::default();
+        let mut l = layer(Kind::Text {
+            text: "HHHHHHHHHH".into(),
+            font,
+            size: 40.0,
+            color: [0, 0, 255],
+            place: place(300.0, 300.0, Clip::Pieces),
+            outline: None,
+            shadow: None,
+            curve: None,
+        });
+        let (w0, h0, c0) = frame(&l, &mut assets).unwrap();
+        assert_eq!(c0, [0.0, 0.0]);
+        // An arc: its middle 80 above its ends.
+        let set = |l: &mut EditLayer, c: Option<Curve>| {
+            if let Kind::Text { curve, .. } = &mut l.kind {
+                *curve = c;
+            }
+        };
+        set(&mut l, Some(Curve::arc(80.0)));
+        let (w1, h1, c1) = frame(&l, &mut assets).unwrap();
+        assert!(h1 > h0 + 50.0, "taller: {h0} -> {h1}");
+        assert!(w1 < w0 + 20.0);
+        assert!(c1[1] < -20.0, "its middle above its centre: {c1:?}");
+        let r = rasterize(&l, &p, &mut assets).unwrap().unwrap();
+        // The letters are on the arc: high in the middle, low at the ends.
+        let top = |x: i32| (100..500).find(|y| alpha(&r, x, *y) > 128);
+        let (mid, left, right) = (
+            (290..310).filter_map(top).min().unwrap(),
+            (300 - w0 as i32 / 2 + 6..300 - w0 as i32 / 2 + 40)
+                .filter_map(top)
+                .min()
+                .unwrap(),
+            (300 + w0 as i32 / 2 - 40..300 + w0 as i32 / 2 - 6)
+                .filter_map(top)
+                .min()
+                .unwrap(),
+        );
+        assert!(mid < 300 - 60, "middle at {mid}");
+        assert!(left > mid + 40 && right > mid + 40, "{left} {mid} {right}");
+        // Away from its line.
+        set(
+            &mut l,
+            Some(Curve {
+                bend: 0.0,
+                points: vec![[-100.0, 0.0], [100.0, 0.0]],
+                smooth: false,
+                offset: 50.0,
+            }),
+        );
+        let (_, _, c2) = frame(&l, &mut assets).unwrap();
+        assert!((c2[1] + 50.0).abs() <= 1.5, "{c2:?}");
+        // Its copy on the other side: the line reflected, read the right way round.
+        l.mirror = Some(MirrorCopy { turn: Turn::Turned });
+        set(
+            &mut l,
+            Some(Curve {
+                bend: 0.0,
+                points: vec![[-100.0, 0.0], [0.0, -30.0], [120.0, 10.0]],
+                smooth: true,
+                offset: 5.0,
+            }),
+        );
+        let copy = l.mirror_copy(&p, None).unwrap();
+        let Kind::Text {
+            curve: Some(c),
+            place,
+            ..
+        } = &copy.kind
+        else {
+            panic!("a curved text expected");
+        };
+        assert_eq!(c.points, vec![[-120.0, 10.0], [-0.0, -30.0], [100.0, 0.0]]);
+        assert_eq!((c.offset, place.rotation), (5.0, 180.0));
+        l.mirror = Some(MirrorCopy { turn: Turn::Same });
+        let copy = l.mirror_copy(&p, None).unwrap();
+        let Kind::Text { curve: Some(c), .. } = &copy.kind else {
+            panic!("a curved text expected");
+        };
+        assert_eq!(c.points[1], [0.0, 30.0]);
+        assert_eq!(c.offset, -5.0);
+        // Saved with the layer.
+        let json = serde_json::to_string(&l).unwrap();
+        assert_eq!(serde_json::from_str::<EditLayer>(&json).unwrap(), l);
+        // An older file, without a curve: straight.
+        let old: EditLayer = serde_json::from_str(
+            r#"{"id":3,"name":"t","type":"text","text":"A","font":"x.ttf","size":40,
+                "color":[0,0,0],"place":{"x":1,"y":2}}"#,
+        )
+        .unwrap();
+        assert!(matches!(old.kind, Kind::Text { curve: None, .. }));
+        assert!(old.placement().unwrap().warp.is_none());
+    }
+
     fn mirrored_pieces() -> Pieces {
         let n = 16u32;
         let mut labels = vec![0u16; (n * n) as usize];
@@ -2701,6 +3129,7 @@ mod tests {
                 rotation: 0.0,
                 clip: Clip::Piece(1),
                 sticker: false,
+                warp: Default::default(),
             },
         });
         eraser.set_region_material(Some(Material::Paint));
@@ -2778,6 +3207,7 @@ mod tests {
                 rotation: 0.0,
                 clip: Clip::Piece(1),
                 sticker: false,
+                warp: Default::default(),
             },
         });
         let r = rasterize(&layer, &pieces, &mut Assets::new(&temp("path")))

@@ -252,6 +252,7 @@ mod tests {
                     rotation,
                     clip: Clip::Piece(1),
                     sticker: false,
+                    warp: Default::default(),
                 },
             },
             material: None,

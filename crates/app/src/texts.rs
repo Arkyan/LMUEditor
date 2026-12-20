@@ -475,14 +475,7 @@ pub const CHAT_SEND: &str = "Envoyer (Entrée ; Maj+Entrée pour aller à la lig
 pub const CHAT_STOP: &str = "Arrêter la réponse";
 pub const CHAT_WORKING: &str = "Claude travaille…";
 pub const CHAT_EMPTY_TITLE: &str = "Demande à Claude";
-pub const CHAT_EMPTY_HELP: &str =
-    "Il voit ce qui est ouvert et modifie la livrée. Ctrl+Z annule ses changements.";
-/// Requests offered in an empty conversation: a click writes one in the field.
-pub const CHAT_EXAMPLES: &[&str] = &[
-    "Mets le toit en noir mat",
-    "Regarde mon épingle et dis-moi ce qu'il y a dessous",
-    "Agrandis le logo de la portière au maximum",
-];
+pub const CHAT_EMPTY_HELP: &str = "Il voit ce qui est ouvert et modifie la livrée. Ctrl+Z annule ses changements. Écris ta demande, ou pars d'une de celles-ci :";
 pub const CHAT_INTERRUPTED: &str = "Interrompu.";
 pub const CHAT_NOT_LOGGED_IN: &str = "Claude Code n'est pas connecté à ton compte Claude. Dans un terminal (PowerShell), lance « claude auth login » et suis la page qui s'ouvre, puis renvoie ton message ici.";
 pub const CHAT_NO_COMMANDS: &str = "Les commandes de Claude Code (/login, /model…) ne marchent que dans son terminal. Pour te connecter : « claude auth login » dans PowerShell.";
@@ -1073,3 +1066,120 @@ pub const GETTING_STARTED: &[&str] = &[
     "Les outils à gauche de la texture peignent à la main ; Échap revient à la sélection.",
     "« Envoyer au jeu » en haut à droite : la livrée apparaît dans le Showroom.",
 ];
+
+// Text along a curve, warped corners.
+pub const FIELD_CURVE: &str = "Courbe";
+pub const CURVE_BEND_HINT: &str = "Arc : de combien le milieu du texte monte au-dessus de ses extrémités (négatif : il descend). 0 : texte droit.";
+pub const FOLLOW_PATH: &str = "Suivre un tracé";
+pub const FOLLOW_PATH_HINT: &str = "Pose le texte le long d'un tracé de la livrée : une ligne faite à la plume, ou le bord d'une pièce (« Suivre le bord » dans l'onglet Infos d'une pièce).";
+pub const NO_PATH_TO_FOLLOW: &str = "Aucun tracé dans cette livrée. Dessinez-en un avec la plume (C), ou cliquez une pièce puis « Suivre le bord ».";
+pub const CURVE_SMOOTH: &str = "Lissé";
+pub const CURVE_STRAIGHT: &str = "Remettre le texte droit";
+pub const CURVE_POINTS_HINT: &str = "Le texte suit cette ligne. Ses points se déplacent dans la vue avec l'outil Sélection ; Alt + clic sur la ligne en ajoute un, clic droit sur un point l'enlève.";
+pub const FIELD_CURVE_OFFSET: &str = "Écart";
+pub const CURVE_OFFSET_HINT: &str = "Distance entre la ligne et le milieu du texte, vers le haut des lettres (négatif : sous la ligne).";
+pub const FIELD_SLANT: &str = "Inclinaison";
+pub const SLANT_X_HINT: &str = "Le haut glisse vers la droite, le bas vers la gauche (un italique ; une zone devient un parallélogramme).";
+pub const SLANT_Y_HINT: &str = "Le côté droit descend, le gauche monte.";
+pub const FIELD_PERSPECTIVE: &str = "Perspective";
+pub const PERSPECTIVE_H_HINT: &str = "Le côté droit plus court, le gauche plus haut : comme vu depuis la gauche (négatif : l'inverse).";
+pub const PERSPECTIVE_V_HINT: &str =
+    "Le haut plus étroit, le bas plus large : comme vu d'en bas (négatif : l'inverse).";
+pub const FIELD_CORNERS: &str = "Coins";
+pub const WARP_CORNERS: &str = "Déplacer";
+pub const WARP_CORNERS_HINT: &str = "Affiche les quatre coins dans la vue : faites-les glisser un par un pour poser l'image sur une surface fuyante.";
+pub const WARP_RESET: &str = "Annuler la déformation";
+
+pub fn curve_points(n: usize) -> String {
+    format!("Tracé · {n} points")
+}
+
+// Colour palettes.
+pub const PALETTES: &str = "Palettes";
+pub const NO_PALETTE: &str = "Aucune palette";
+pub const PALETTES_EMPTY: &str = "Vos couleurs d'équipe ou de sponsor, gardées pour toutes vos livrées. « + » en crée une avec les couleurs de cette livrée.";
+pub const NEW_PALETTE: &str = "Palette";
+pub const NEW_PALETTE_HINT: &str = "Nouvelle palette, avec les couleurs de cette livrée";
+pub const PALETTE_NAME: &str = "Nom de la palette";
+pub const RENAME_PALETTE: &str = "Renommer la palette";
+pub const DELETE_PALETTE: &str = "Supprimer la palette";
+pub const DELETE_PALETTE_CONFIRM: &str = "Confirmer la suppression de la palette";
+pub const SWATCH_NAME: &str = "Nom de la couleur";
+pub const REMOVE_SWATCH: &str = "Retirer de la palette";
+pub const ADD_SWATCH: &str = "Ajouter la couleur de dessin";
+pub const PALETTES_PICK: &str = "Mes palettes";
+
+pub fn palette_swatch_hint(what: &str) -> String {
+    format!("{what}\nClic : couleur de dessin. Clic droit : nommer ou retirer.")
+}
+
+pub fn add_swatch_hint(hex: &str) -> String {
+    format!("Ajouter la couleur de dessin ({hex}) à la palette")
+}
+
+pub fn palette_not_saved(why: &str) -> String {
+    format!("Palette non enregistrée : {why}")
+}
+
+// Concepts: design directions Claude proposes, one shown at a time.
+pub const CONCEPTS: &str = "Concepts";
+pub const CONCEPTS_HINT: &str = "Les pistes proposées par Claude pour cette livrée. Une seule est affichée à la fois : compare-les, puis garde celle que tu préfères.";
+pub const CONCEPT_SHOW_HINT: &str = "Afficher ce concept (les autres sont masqués)";
+pub const CONCEPT_KEEP: &str = "Garder celui-ci";
+pub const CONCEPT_KEEP_HINT: &str = "Ce concept devient la livrée : les autres sont supprimés avec leurs calques (Ctrl+Z pour revenir en arrière).";
+
+// Review: what Claude found, numbered on the plan.
+pub const REVIEW: &str = "Relecture";
+pub const REVIEW_FOLD: &str = "Replier la liste";
+pub const REVIEW_UNFOLD: &str = "Déplier la liste";
+pub const REVIEW_CLEAR: &str = "Effacer toutes les remarques";
+pub const REMARK_SHOW_HINT: &str = "Aller à cet endroit du plan";
+
+pub fn remarks_count(n: usize) -> String {
+    if n > 1 {
+        format!("{n} remarques")
+    } else {
+        format!("{n} remarque")
+    }
+}
+
+/// A remark in the list, for a screen reader: its number and what it is about.
+pub fn remark_label(id: u32, about: &str) -> String {
+    format!("Remarque {id} : {about}")
+}
+
+pub fn remark_done(id: u32) -> String {
+    format!("C'est réglé : retirer la remarque {id}")
+}
+
+// Ready-made requests of the Claude tab.
+pub const QUICK_MENU: &str = "Demandes toutes prêtes";
+pub const QUICK_KEEP: &str = "Garder ma demande";
+pub const QUICK_KEEP_HINT: &str =
+    "Garde ce qui est écrit dans le champ comme demande toute prête, pour toutes tes livrées.";
+/// Most requests of their own a user keeps.
+pub const QUICK_MAX_OWN: usize = 12;
+
+pub fn quick_forget(label: &str) -> String {
+    format!("Oublier « {label} »")
+}
+
+pub const QUICK_CONCEPTS: &str = "Propose trois concepts";
+pub const QUICK_CONCEPTS_HINT: &str =
+    "Écris ton brief : Claude prépare trois pistes à comparer, tu gardes celle que tu préfères.";
+pub const QUICK_CONCEPTS_TEXT: &str = "Propose-moi trois concepts de livrée. Mon brief : ";
+pub const QUICK_SPONSORS: &str = "Ajoute les sponsors";
+pub const QUICK_SPONSORS_HINT: &str =
+    "Les logos de ta bibliothèque, posés aux emplacements habituels.";
+pub const QUICK_SPONSORS_TEXT: &str = "Ajoute les sponsors : prends les logos de ma bibliothèque et pose-les aux emplacements habituels (portières, capot, ailes, aileron arrière), bien lisibles sur leur fond, alignés entre eux et en miroir des deux côtés. Range-les dans un dossier « Sponsors ».";
+pub const QUICK_EDGE: &str = "Fais un liseré sur cette pièce";
+pub const QUICK_EDGE_HINT: &str = "Sélectionne d'abord la pièce sur le plan.";
+pub const QUICK_EDGE_TEXT: &str = "Fais un liseré sur le bord de la pièce que j'ai sélectionnée, dans une couleur de la livrée qui ressort sur son fond. Si aucune pièce n'est sélectionnée, demande-moi laquelle.";
+pub const QUICK_NIGHT: &str = "Décline en version nuit";
+pub const QUICK_NIGHT_HINT: &str =
+    "La même livrée en sombre, dans un dossier à part que tu peux masquer.";
+pub const QUICK_NIGHT_TEXT: &str = "Décline cette livrée en version nuit : mêmes formes et mêmes sponsors, mais une base sombre, des accents qui ressortent et des logos qui restent lisibles. Fais-la dans un dossier « Version nuit » au-dessus des calques actuels, sans rien supprimer, pour que je puisse le masquer et revenir à la version de jour.";
+pub const QUICK_REVIEW: &str = "Relis ma livrée";
+pub const QUICK_REVIEW_HINT: &str =
+    "Lisibilité, alignements, raccords entre les pièces : ses remarques s'affichent sur le plan.";
+pub const QUICK_REVIEW_TEXT: &str = "Relis ma livrée et note tes remarques sur le plan : lisibilité des logos et des textes, alignements, raccords entre les pièces, miroir gauche / droite, matières.";

@@ -19,6 +19,9 @@ pub struct Settings {
     pub claude_model: Option<String>,
     /// The logo library (`None`: the default folder).
     pub logos: Option<PathBuf>,
+    /// The user's own ready-made requests for the Claude tab.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub requests: Vec<String>,
 }
 
 impl Settings {
@@ -97,6 +100,7 @@ mod tests {
             sent: None,
             claude_model: Some("sonnet".into()),
             logos: None,
+            requests: vec!["Numéro 23 sur les portières".into()],
         };
         s.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), s);

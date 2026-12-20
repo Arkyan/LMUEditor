@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod assist;
 mod chat;
 mod chat_panel;
 mod commands;
@@ -12,6 +13,7 @@ mod layers_panel;
 mod livery_panel;
 mod logos_panel;
 mod paint;
+mod palettes_panel;
 mod pins_panel;
 mod settings_window;
 mod templates_panel;
@@ -257,6 +259,10 @@ struct EditorApp {
     paint: paint::Paint,
     /// The "Logos" tab.
     logos: logos_panel::LogosPanel,
+    /// The user's colour palettes, kept with the logo library.
+    palettes: palettes_panel::Palettes,
+    /// The review's card over the view: the remark looked at.
+    review: assist::Review,
     /// The selection shown in the view (its `selection_gen`).
     shown_selection: u64,
     /// The mesh lines' opacity, read once per template (`Some(None)`: it has none).
@@ -1244,6 +1250,7 @@ impl EditorApp {
                         rotation: 0.0,
                         clip: edit::Clip::Pieces,
                         sticker: false,
+                        warp: Default::default(),
                     },
                     fill,
                 },
@@ -1268,8 +1275,23 @@ impl EditorApp {
         else {
             return;
         };
-        let Kind::Path { points, place, .. } = &mut l.kind else {
+        // Its corners dragged: its warp.
+        if doc.edit.warping == Some(l.id) {
+            for e in events {
+                if let E::Move(i, t) = e {
+                    edit::move_corner(l, &mut doc.edit.assets, i, [t.x, t.y]);
+                }
+            }
             return;
+        }
+        let (points, place) = match &mut l.kind {
+            Kind::Path { points, place, .. } => (points, place),
+            Kind::Text {
+                curve: Some(c),
+                place,
+                ..
+            } => (&mut c.points, place),
+            _ => return,
         };
         // From the texture to the path's own frame: its centre, its turn.
         let (sin, cos) = place.rotation.to_radians().sin_cos();
@@ -1494,6 +1516,72 @@ impl EditorApp {
             let start = note[0];
             note.truncate(1);
             note.push(if shift { paint::snap(start, p) } else { p });
+        }
+    }
+
+    /// Looks at a concept (the others hidden), or keeps it as the livery.
+    fn handle_concept(&mut self, action: assist::ConceptAction) {
+        use assist::ConceptAction as A;
+        if action == A::None {
+            return;
+        }
+        // A step of its own: Ctrl+Z brings the other concepts back.
+        self.record_now();
+        let Some(doc) = &mut self.doc else { return };
+        match action {
+            A::None => {}
+            A::Show(id) => folders::show_concept(&mut doc.project.folders, id),
+            A::Keep(id) => {
+                folders::keep_concept(&mut doc.project.layers, &mut doc.project.folders, id);
+                if doc
+                    .edit
+                    .selected
+                    .is_some_and(|s| !doc.project.layers.iter().any(|l| l.id == s))
+                {
+                    doc.edit.selected = None;
+                }
+            }
+        }
+        doc.dirty = true;
+    }
+
+    /// The remark looked at: the layer it is about is selected.
+    fn select_remark(&mut self, id: u32) -> Option<[f32; 2]> {
+        let doc = self.doc.as_mut()?;
+        let r = doc.project.remarks.iter().find(|r| r.id == id)?;
+        if let Some(l) = r
+            .layer
+            .filter(|l| doc.project.layers.iter().any(|x| x.id == *l))
+        {
+            doc.edit.selected = Some(l);
+            doc.edit.picking = None;
+        }
+        Some(r.at)
+    }
+
+    /// The review's list: go to a remark, tick one off, or clear them.
+    fn handle_review(&mut self, action: assist::ReviewAction) {
+        use assist::ReviewAction as A;
+        match action {
+            A::None => {}
+            A::Show(id) => {
+                if let Some(at) = self.select_remark(id) {
+                    self.viewer
+                        .frame_point(at[0].max(0.0) as u32, at[1].max(0.0) as u32);
+                }
+            }
+            A::Done(id) => {
+                if let Some(doc) = &mut self.doc {
+                    doc.project.remarks.retain(|r| r.id != id);
+                    doc.dirty = true;
+                }
+            }
+            A::Clear => {
+                if let Some(doc) = &mut self.doc {
+                    doc.project.remarks.clear();
+                    doc.dirty = true;
+                }
+            }
         }
     }
 
@@ -1988,6 +2076,7 @@ impl EditorApp {
                         rotation: 0.0,
                         clip: edit::Clip::Piece(piece),
                         sticker: false,
+                        warp: Default::default(),
                     },
                 },
                 material: None,
@@ -2269,6 +2358,7 @@ impl EditorApp {
                     place,
                     outline: None,
                     shadow: None,
+                    curve: None,
                 },
                 material: None,
                 mirror: None,
@@ -2340,6 +2430,7 @@ impl EditorApp {
                         name: name.clone(),
                         visible: true,
                         layers: Vec::new(),
+                        concept: false,
                     });
                     if let Some(l) = layer {
                         folders::put(&mut doc.project.folders, l, Some(id));
@@ -2354,6 +2445,10 @@ impl EditorApp {
                     && let Some(f) = doc.project.folders.iter_mut().find(|f| f.id == id)
                 {
                     f.visible = !f.visible;
+                    // One concept at a time.
+                    if f.visible && f.concept {
+                        folders::show_concept(&mut doc.project.folders, id);
+                    }
                     doc.dirty = true;
                 }
             }
@@ -2530,6 +2625,48 @@ impl EditorApp {
             }
             A::Pick(pick) => {
                 doc.edit.picking = (doc.edit.picking != Some(pick)).then_some(pick);
+            }
+            A::ToggleWarp => {
+                let id = layers[i].id;
+                doc.edit.warping = (doc.edit.warping != Some(id)).then_some(id);
+                // The corners are dragged with the selection tool.
+                if doc.edit.warping.is_some() {
+                    self.paint.tool = paint::Tool::Select;
+                }
+            }
+            A::FollowPath(path) => {
+                // The text takes the path's place and its points; the path stays as it is.
+                let line = layers
+                    .iter()
+                    .find(|l| l.id == path)
+                    .and_then(|l| match &l.kind {
+                        Kind::Path {
+                            points,
+                            smooth,
+                            place,
+                            ..
+                        } => Some((points.clone(), *smooth, *place)),
+                        _ => None,
+                    });
+                if let (
+                    Some((points, smooth, at)),
+                    Kind::Text {
+                        curve, place, size, ..
+                    },
+                ) = (line, &mut layers[i].kind)
+                {
+                    place.x = at.x;
+                    place.y = at.y;
+                    place.rotation = at.rotation;
+                    // Just above the line: the letters stand on it.
+                    let offset = curve.as_ref().map_or(*size * 0.6, |c| c.offset);
+                    *curve = Some(edit::Curve {
+                        bend: 0.0,
+                        points,
+                        smooth,
+                        offset,
+                    });
+                }
             }
         }
     }
@@ -2916,6 +3053,7 @@ impl EditorApp {
                         name: name.to_owned(),
                         visible: true,
                         layers: members,
+    concept: false,
                     });
                 }
             }
@@ -3337,6 +3475,51 @@ impl EditorApp {
                     "left": doc.project.annotations.iter().map(|a| a.id).collect::<Vec<_>>(),
                 }))
             }
+            "add_remarks" => {
+                let r: lmueditor_mcp::AddRemarksArgs =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                let list = &mut doc.project.remarks;
+                if r.replace == Some(true) {
+                    list.clear();
+                }
+                let (mut added, mut skipped) = (Vec::new(), 0);
+                for x in &r.remarks {
+                    let layer = x.layer.filter(|id| layers.iter().any(|l| l.id == *id));
+                    let title = x.title.as_deref().unwrap_or("");
+                    match lmueditor_core::remarks::add(
+                        list,
+                        [x.x, x.y],
+                        title,
+                        &x.text,
+                        layer,
+                        pieces.size,
+                    ) {
+                        Some(id) => added.push(id),
+                        None => skipped += 1,
+                    }
+                }
+                doc.dirty = true;
+                self.review.opened(added.first().copied());
+                Ok(serde_json::json!({
+                    "added": added,
+                    "skipped": skipped,
+                    "remarks": doc.project.remarks.len(),
+                }))
+            }
+            "remove_remarks" => {
+                let r: lmueditor_mcp::RemoveRemarksArgs =
+                    serde_json::from_value(args).map_err(|e| e.to_string())?;
+                let before = doc.project.remarks.len();
+                match &r.ids {
+                    Some(ids) => doc.project.remarks.retain(|x| !ids.contains(&x.id)),
+                    None => doc.project.remarks.clear(),
+                }
+                doc.dirty = true;
+                Ok(serde_json::json!({
+                    "removed": before - doc.project.remarks.len(),
+                    "left": doc.project.remarks.iter().map(|x| x.id).collect::<Vec<_>>(),
+                }))
+            }
             "folder" => {
                 let f: lmueditor_mcp::FolderArgs =
                     serde_json::from_value(args).map_err(|e| e.to_string())?;
@@ -3426,6 +3609,7 @@ impl EditorApp {
             layers: d.project.layers.clone(),
             folders: d.project.folders.clone(),
             annotations: d.project.annotations.clone(),
+            remarks: d.project.remarks.clone(),
         });
         if state.document != document {
             state.document = document;
@@ -4133,7 +4317,12 @@ impl EditorApp {
                     }
                 }
                 (SideTab::Claude, _, _) => {
-                    chat_action = chat_panel::ui(ui, &mut self.chat, chat_unavailable.as_deref());
+                    chat_action = chat_panel::ui(
+                        ui,
+                        &mut self.chat,
+                        chat_unavailable.as_deref(),
+                        &self.settings.requests,
+                    );
                 }
                 (SideTab::Logos, _, _) => {
                     let dir = self.settings.logos_dir();
@@ -4194,6 +4383,26 @@ impl EditorApp {
                 self.settings.claude_model = m;
                 if let Err(e) = self.save_settings() {
                     tracing::warn!(error = %e, "settings not saved");
+                }
+            }
+            chat_panel::ChatAction::Ask(text) => {
+                self.chat.input = text;
+                self.chat.send(&ctx, lmueditor_mcp::port());
+            }
+            chat_panel::ChatAction::KeepRequest(text) => {
+                if !self.settings.requests.contains(&text) {
+                    self.settings.requests.push(text);
+                    if let Err(e) = self.save_settings() {
+                        tracing::warn!(error = %e, "settings not saved");
+                    }
+                }
+            }
+            chat_panel::ChatAction::ForgetRequest(i) => {
+                if i < self.settings.requests.len() {
+                    self.settings.requests.remove(i);
+                    if let Err(e) = self.save_settings() {
+                        tracing::warn!(error = %e, "settings not saved");
+                    }
                 }
             }
         }
@@ -4323,15 +4532,27 @@ fn folder_command(
             }
             known(layers, &ids)?;
             let id = folders::next_id(all);
+            let concept = f.concept == Some(true);
             all.push(folders::Folder {
                 id,
                 name: name.to_owned(),
                 visible: true,
                 layers: Vec::new(),
+                concept,
             });
             // Together where the topmost of them is (tidied below).
             for l in ids {
                 folders::put(all, l, Some(id));
+            }
+            // The new direction is the one looked at.
+            if concept {
+                folders::show_concept(all, id);
+            }
+        }
+        "keep" => {
+            let id = which(all)?;
+            if !folders::keep_concept(layers, all, id) {
+                return Err("keep: this folder is not a concept".into());
             }
         }
         "rename" => {
@@ -4346,8 +4567,13 @@ fn folder_command(
         }
         "show" | "hide" => {
             let id = which(all)?;
+            let show = f.action == "show";
             if let Some(x) = all.iter_mut().find(|x| x.id == id) {
-                x.visible = f.action == "show";
+                x.visible = show;
+            }
+            // One concept at a time.
+            if show {
+                folders::show_concept(all, id);
             }
         }
         "delete" => {
@@ -4418,6 +4644,7 @@ fn put_in_named_folder(folders: &mut Vec<folders::Folder>, layer: u32, name: &st
                 name: name.to_owned(),
                 visible: true,
                 layers: Vec::new(),
+                concept: false,
             });
             id
         }
@@ -4622,6 +4849,10 @@ impl eframe::App for EditorApp {
         if let Some(e) = self.home.error.take() {
             self.error = Some(e);
         }
+        // The palettes of the library, for every colour chooser of this frame.
+        self.palettes
+            .refresh(&self.settings.logos_dir(), ctx.input(|i| i.time));
+        self.palettes.share(&ctx);
         self.poll_export(&ctx);
         self.poll_split(&ctx);
         // The conversation follows the livery that is open (a template alone: a new one).
@@ -4742,11 +4973,21 @@ impl eframe::App for EditorApp {
                         && let Some(i) = doc.project.layers.iter().position(|l| l.id == id)
                     {
                         let palette = layer_editor::palette(&doc.project.layers);
+                        // Lines a text can follow.
+                        let paths: Vec<(u32, String)> = doc
+                            .project
+                            .layers
+                            .iter()
+                            .filter(|l| matches!(l.kind, Kind::Path { .. }))
+                            .map(|l| (l.id, l.name.clone()))
+                            .collect();
                         let mirror_possible = pieces.is_some_and(|pc| {
                             let mut l = doc.project.layers[i].clone();
                             l.mirror.get_or_insert_default();
                             l.mirror_copy(pc, profile).is_some()
                         });
+                        let size = edit::natural_size(&doc.project.layers[i], &mut doc.edit.assets)
+                            .map_or([1.0, 1.0], |(w, h)| [w, h]);
                         egui::ScrollArea::vertical()
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
@@ -4759,6 +5000,9 @@ impl eframe::App for EditorApp {
                                         picking: doc.edit.picking,
                                         palette: &palette,
                                         mirror_possible,
+                                        paths: &paths,
+                                        warping: doc.edit.warping == Some(id),
+                                        size,
                                     },
                                 );
                                 if !matches!(a, layer_editor::EditorAction::None) {
@@ -4773,6 +5017,7 @@ impl eframe::App for EditorApp {
                     self.viewer.navigator(ui);
                     if let Some(doc) = doc {
                         let palette = layer_editor::palette(&doc.project.layers);
+                        self.palettes.section(ui, &mut self.paint.color, &palette);
                         if !palette.is_empty() {
                             widgets::section(ui, texts::LIVERY_COLORS);
                             ui.horizontal_wrapped(|ui| {
@@ -4872,6 +5117,8 @@ impl eframe::App for EditorApp {
         self.sync_edits(&ctx);
 
         let mut clicked = None;
+        let mut concept_action = assist::ConceptAction::None;
+        let mut review_action = assist::ReviewAction::None;
         let mut pin_events = Vec::new();
         let mut gizmo_events = Vec::new();
         let mut paint_events = Vec::new();
@@ -4879,10 +5126,17 @@ impl eframe::App for EditorApp {
         if self.doc.is_some() {
             self.paint.keys(&ctx);
         }
+        // The corners being dragged belong to the selected layer only.
+        if let Some(d) = &mut self.doc
+            && d.edit.warping.is_some()
+            && d.edit.warping != d.edit.selected
+        {
+            d.edit.warping = None;
+        }
         self.viewer.gizmo = self
             .doc
             .as_ref()
-            .filter(|d| d.shown && d.edit.picking.is_none())
+            .filter(|d| d.shown && d.edit.picking.is_none() && d.edit.warping.is_none())
             .and_then(|d| d.edit.gizmo(&d.project.layers));
         let mut home_action = home::HomeAction::None;
         egui::CentralPanel::default()
@@ -4969,20 +5223,40 @@ impl eframe::App for EditorApp {
                                 .collect()
                         })
                         .unwrap_or_default();
+                    self.viewer.remarks = self
+                        .doc
+                        .as_ref()
+                        .map(|d| {
+                            d.project
+                                .remarks
+                                .iter()
+                                .map(|r| (r.id, r.at, self.review.selected == Some(r.id)))
+                                .collect()
+                        })
+                        .unwrap_or_default();
                     self.viewer.note_live = self.paint.note.clone();
                     self.viewer.pen_live = self.paint.pen.clone();
                     self.viewer.lasso_live = self.paint.lasso.as_ref().map(|(p, _)| p.clone());
                     // The selected path's points, to drag with the selection tool.
+                    let selecting = self.paint.tool == paint::Tool::Select;
                     let path = self
                         .doc
-                        .as_ref()
-                        .filter(|d| d.shown && self.paint.tool == paint::Tool::Select)
+                        .as_mut()
+                        .filter(|d| d.shown && selecting)
                         .and_then(|d| {
                             let l = d
                                 .project
                                 .layers
                                 .iter()
                                 .find(|l| Some(l.id) == d.edit.selected)?;
+                            // Its four corners, to warp it.
+                            if d.edit.warping == Some(l.id) {
+                                let c = edit::corners(l, &mut d.edit.assets)?;
+                                return Some((
+                                    c.iter().map(|p| Vec2::new(p[0], p[1])).collect(),
+                                    true,
+                                ));
+                            }
                             match &l.kind {
                                 Kind::Path {
                                     points,
@@ -4994,6 +5268,14 @@ impl eframe::App for EditorApp {
                                     path_to_texture(points, place),
                                     *closed || fill.is_some(),
                                 )),
+                                // The line a text follows.
+                                Kind::Text {
+                                    curve: Some(c),
+                                    place,
+                                    ..
+                                } if c.points.len() >= 2 => {
+                                    Some((path_to_texture(&c.points, place), false))
+                                }
                                 _ => None,
                             }
                         });
@@ -5003,6 +5285,11 @@ impl eframe::App for EditorApp {
                             self.viewer.ui(ui, &marks)
                         })
                         .inner;
+                    // What Claude proposed, over the view: concepts to choose from, remarks.
+                    if let Some(doc) = &self.doc {
+                        concept_action = assist::concepts_bar(ui.ctx(), view, &doc.project.folders);
+                        review_action = self.review.card(ui.ctx(), view, &doc.project.remarks);
+                    }
                     self.pixel_zoom = info.pixel_zoom;
                     clicked = info.clicked;
                     self.hovered_pin = info.hovered_pin;
@@ -5012,6 +5299,18 @@ impl eframe::App for EditorApp {
                     path_events = info.path_events;
                 }
             });
+        // A click on a remark's mark looks at it, whatever is under it.
+        if clicked.is_some()
+            && let Some(id) = ctx
+                .input(|i| i.pointer.interact_pos())
+                .and_then(|p| self.viewer.remark_at(p))
+        {
+            clicked = None;
+            self.review.opened(Some(id));
+            self.select_remark(id);
+        }
+        self.handle_concept(concept_action);
+        self.handle_review(review_action);
         self.handle_home(home_action);
         let dialog_action = self.home.dialogs(&ctx, &mut self.templates);
         self.handle_home(dialog_action);
@@ -5237,6 +5536,7 @@ mod tests {
             sent: None,
             claude_model: None,
             logos: None,
+            requests: Vec::new(),
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
@@ -5657,6 +5957,7 @@ mod tests {
             sent: None,
             claude_model: None,
             logos: None,
+            requests: Vec::new(),
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
@@ -5803,6 +6104,7 @@ mod tests {
                         rotation: 0.0,
                         clip: edit::Clip::Piece(84),
                         sticker: true,
+                        warp: Default::default(),
                     },
                     remove_background: true,
                     recolor: Some([250, 200, 0]),
@@ -5938,6 +6240,7 @@ mod tests {
                         rotation: 0.0,
                         clip: edit::Clip::Piece(84),
                         sticker: true,
+                        warp: Default::default(),
                     },
                     remove_background: false,
                     recolor: None,
@@ -6042,6 +6345,7 @@ mod tests {
                     rotation: 0.0,
                     clip: edit::Clip::Piece(84),
                     sticker: true,
+                    warp: Default::default(),
                 },
                 remove_background: false,
                 recolor: None,
@@ -6272,6 +6576,7 @@ mod tests {
             sent: None,
             claude_model: None,
             logos: None,
+            requests: Vec::new(),
         };
         let size = std::env::var("LMUEDITOR_TOUR_SIZE")
             .ok()
@@ -7151,6 +7456,169 @@ mod tests {
         h.state_mut().viewer.frame([1980, 960, 2400, 1400]);
         h.run_steps(4);
         shot(&mut h, "tour_14_style");
+
+        // A text along an arc, then slanted and in perspective, its corners in the view.
+        let curved = h
+            .state_mut()
+            .run_command(
+                "add_layer",
+                serde_json::json!({"type": "text", "text": "ENDURANCE", "size": 90, "piece": piece,
+                    "x": 1000, "y": 900, "color": "#ffffff", "font": "sources/font.ttf",
+                    "curve": {"bend": 60}, "name": "Texte courbe"}),
+            )
+            .unwrap();
+        let curved_id = curved["id"].as_u64().unwrap() as u32;
+        let text_of = |h: &Harness<'static, EditorApp>| {
+            let doc = h.state().doc.as_ref().unwrap();
+            doc.project
+                .layers
+                .iter()
+                .find(|l| l.id == curved_id)
+                .unwrap()
+                .clone()
+        };
+        match &text_of(&h).kind {
+            Kind::Text { curve: Some(c), .. } => assert_eq!(c.bend, 60.0),
+            other => panic!("a curved text: {other:?}"),
+        }
+        h.state_mut().doc.as_mut().unwrap().edit.selected = Some(curved_id);
+        h.state_mut().viewer.frame([700, 720, 1300, 1080]);
+        h.run_steps(4);
+        assert!(h.query_by_label(texts::FOLLOW_PATH).is_some());
+        shot(&mut h, "tour_21_curve");
+        cmd(
+            &mut h,
+            "update_layer",
+            serde_json::json!({"id": curved_id, "curve": {"bend": 0},
+                "warp": {"slant_x": 0.35, "perspective_h": 0.2}}),
+        );
+        let warped = text_of(&h);
+        assert!(matches!(&warped.kind, Kind::Text { curve: None, .. }));
+        assert!(!warped.placement().unwrap().warp.is_none());
+        h.state_mut()
+            .handle_editor_action(layer_editor::EditorAction::ToggleWarp);
+        h.run_steps(3);
+        assert_eq!(h.state().viewer.path_points.len(), 4, "its four corners");
+        shot(&mut h, "tour_22_warp");
+        h.state_mut()
+            .handle_editor_action(layer_editor::EditorAction::ToggleWarp);
+        h.state_mut().doc.as_mut().unwrap().edit.selected = None;
+        h.run_steps(3);
+
+        // A palette made from the livery's colours, kept next to the logos.
+        click(&mut h, texts::NEW_PALETTE_HINT);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().palettes.list.len(), 1);
+        assert!(!h.state().palettes.list[0].colors.is_empty());
+        assert_eq!(
+            lmueditor_core::palettes::load(&root.join("Logos")),
+            h.state().palettes.list
+        );
+        shot(&mut h, "tour_23_palettes");
+
+        // Three concepts, as Claude proposes them: one shown at a time, one kept.
+        let before = h.state().doc.as_ref().unwrap().project.layers.len();
+        for (name, color) in [
+            ("A · Héritage", "#0b3d91"),
+            ("B · Néon", "#12d6c5"),
+            ("C · Furtif", "#202024"),
+        ] {
+            cmd(
+                &mut h,
+                "folder",
+                serde_json::json!({"action": "create", "name": name, "concept": true}),
+            );
+            cmd(
+                &mut h,
+                "add_layer",
+                serde_json::json!({"type": "zone", "piece": piece, "x": 1000, "y": 900,
+                    "width": 320, "height": 110, "color": color, "folder": name}),
+            );
+        }
+        let concepts = |h: &Harness<'static, EditorApp>| -> Vec<(String, bool, bool)> {
+            let doc = h.state().doc.as_ref().unwrap();
+            doc.project
+                .folders
+                .iter()
+                .filter(|f| f.name.contains('·'))
+                .map(|f| (f.name.clone(), f.concept, f.visible))
+                .collect()
+        };
+        assert_eq!(
+            concepts(&h),
+            [
+                ("A · Héritage".to_owned(), true, false),
+                ("B · Néon".to_owned(), true, false),
+                ("C · Furtif".to_owned(), true, true),
+            ]
+        );
+        h.run_steps(3);
+        shot(&mut h, "tour_24_concepts");
+        // The bar shows another one, then keeps it: the others go with their layers.
+        h.get_by_role_and_label(egui::Role::RadioButton, "A · Héritage")
+            .click();
+        h.run_steps(3);
+        assert_eq!(
+            concepts(&h).iter().map(|c| c.2).collect::<Vec<_>>(),
+            [true, false, false]
+        );
+        click(&mut h, texts::CONCEPT_KEEP);
+        h.run_steps(3);
+        assert_eq!(concepts(&h), [("A · Héritage".to_owned(), false, true)]);
+        assert_eq!(
+            h.state().doc.as_ref().unwrap().project.layers.len(),
+            before + 1
+        );
+        assert!(h.query_by_label(texts::CONCEPTS).is_none());
+
+        // A review: Claude's remarks numbered on the plan and listed over the view.
+        let review = h
+            .state_mut()
+            .run_command(
+                "add_remarks",
+                serde_json::json!({"replace": true, "remarks": [
+                    {"x": 1000, "y": 900, "title": "Lisibilité", "layer": curved_id,
+                        "text": "Le texte blanc se lit mal sur la bande claire : passe-le en bleu foncé ou ajoute-lui un contour."},
+                    {"x": 1180, "y": 1010, "title": "Raccord",
+                        "text": "La bande ne se raccorde pas avec l'aile : décale-la de 6 px vers le bas."},
+                    {"x": 900, "y": 800, "text": "  "},
+                ]}),
+            )
+            .unwrap();
+        assert_eq!(review["added"], serde_json::json!([1, 2]));
+        assert_eq!(review["skipped"], 1);
+        h.run_steps(3);
+        assert_eq!(h.state().viewer.remarks.len(), 2);
+        assert_eq!(h.state().review.selected, Some(1));
+        shot(&mut h, "tour_25_review");
+        // A remark of the list selects the layer it is about; its tick removes it.
+        h.state_mut().review.selected = None;
+        click(&mut h, &texts::remark_label(1, "Lisibilité"));
+        h.run_steps(2);
+        assert_eq!(h.state().review.selected, Some(1));
+        assert_eq!(
+            h.state().doc.as_ref().unwrap().edit.selected,
+            Some(curved_id)
+        );
+        click(&mut h, &texts::remark_done(1));
+        h.run_steps(2);
+        let left = h
+            .state()
+            .shared
+            .read()
+            .unwrap()
+            .project
+            .as_ref()
+            .and_then(|p| p.document.as_ref())
+            .map(|d| d.remarks.iter().map(|r| r.id).collect::<Vec<_>>());
+        assert_eq!(left, Some(vec![2]), "what Claude reads with list_remarks");
+        h.state_mut()
+            .run_command("remove_remarks", serde_json::json!({}))
+            .unwrap();
+        h.run_steps(2);
+        assert!(h.query_by_label(texts::REVIEW).is_none());
+        h.state_mut().viewer.frame([1980, 960, 2400, 1400]);
         h.state_mut().doc.as_mut().unwrap().edit.selected = None;
         h.state_mut().paint.tool = paint::Tool::Bucket;
         h.state_mut().paint.bucket = paint::BucketMode::Inside;

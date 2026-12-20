@@ -152,6 +152,83 @@ fn parse_area(v: &[u32]) -> Result<Option<[u32; 4]>, String> {
     }
 }
 
+/// A text along a line, or straight again.
+fn apply_curve(layer: &mut EditLayer, c: &lmueditor_mcp::tools::CurveArgs) -> Result<(), String> {
+    let Kind::Text { curve, place, .. } = &mut layer.kind else {
+        return Err("curve: a text only".into());
+    };
+    let mut now = curve.clone().unwrap_or(edit::Curve::arc(0.0));
+    if let Some(abs) = &c.points {
+        if abs.is_empty() {
+            now.points.clear();
+        } else {
+            let (centre, rel) = path_points(abs)?;
+            now.points = rel;
+            now.bend = 0.0;
+            place.x = centre[0];
+            place.y = centre[1];
+            place.rotation = 0.0;
+        }
+    }
+    if let Some(b) = c.bend {
+        if !b.is_finite() {
+            return Err("curve: bend is a number of texels".into());
+        }
+        now.bend = b;
+        now.points.clear();
+    }
+    if let Some(v) = c.smooth {
+        now.smooth = v;
+    }
+    if let Some(v) = c.offset {
+        now.offset = if v.is_finite() {
+            v.clamp(-4096.0, 4096.0)
+        } else {
+            0.0
+        };
+    }
+    *curve = (!now.is_straight()).then_some(now);
+    Ok(())
+}
+
+/// An image, a text or a zone out of its rectangle.
+fn apply_warp(
+    layer: &mut EditLayer,
+    w: &lmueditor_mcp::tools::WarpArgs,
+    assets: &mut edit::Assets,
+) -> Result<(), String> {
+    use lmueditor_core::warp::{Move, Warp};
+    if matches!(layer.kind, Kind::Path { .. }) {
+        return Err("warp: an image, a text or a zone (move a path's points instead)".into());
+    }
+    // A slant is measured against the layer's own size.
+    let size = edit::natural_size(layer, assets).map_or([1.0, 1.0], |(w, h)| [w, h]);
+    let Some(place) = layer.placement_mut() else {
+        return Err("warp: an image, a text or a zone".into());
+    };
+    if let Some(c) = &w.corners {
+        place.warp = match c.as_slice() {
+            [] => Warp::default(),
+            [a, b, c, d] => Warp([*a, *b, *c, *d]).checked(),
+            _ => return Err("warp corners: four [dx, dy], or [] for none".into()),
+        };
+    }
+    for (m, v) in [
+        (Move::SlantX, w.slant_x),
+        (Move::SlantY, w.slant_y),
+        (Move::PerspectiveH, w.perspective_h),
+        (Move::PerspectiveV, w.perspective_v),
+    ] {
+        if let Some(v) = v {
+            if !v.is_finite() {
+                return Err("warp: numbers only".into());
+            }
+            place.warp.set(m, v.clamp(-2.0, 2.0), size);
+        }
+    }
+    Ok(())
+}
+
 /// Applies the fields given to a layer (an update, or the details of a new layer).
 pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(), String> {
     if let Some(n) = &a.name {
@@ -362,6 +439,7 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
             place,
             outline,
             shadow,
+            curve: _,
         } => {
             if let Some(v) = &a.text {
                 *text = v.clone();
@@ -395,6 +473,12 @@ pub fn apply(layer: &mut EditLayer, a: &LayerArgs, t: &mut Target) -> Result<(),
         if let Some(s) = a.sticker {
             p.sticker = s;
         }
+    }
+    if let Some(c) = &a.curve {
+        apply_curve(layer, c)?;
+    }
+    if let Some(w) = &a.warp {
+        apply_warp(layer, w, t.assets)?;
     }
     if let Some(only) = a.material_only {
         layer.material_only = only;
@@ -663,6 +747,7 @@ pub fn new_layer(
                     place,
                     outline: None,
                     shadow: None,
+                    curve: None,
                 },
             )
         }
@@ -946,6 +1031,7 @@ pub fn save_drawing(
                         None => Clip::Pieces,
                     },
                     sticker: false,
+                    warp: Default::default(),
                 },
                 remove_background: false,
                 recolor: None,

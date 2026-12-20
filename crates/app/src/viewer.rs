@@ -195,6 +195,8 @@ pub struct Viewer {
     pub notes: Vec<(u32, Vec<[f32; 2]>)>,
     /// The one being drawn.
     pub note_live: Option<Vec<[f32; 2]>>,
+    /// The remarks of the review: (number, texture point, the one looked at).
+    pub remarks: Vec<(u32, [f32; 2], bool)>,
     /// Lines a layer being moved snapped to: (vertical, texel).
     pub guides: Vec<(bool, f32)>,
     /// The points of the selected path (texels), with handles to drag them; `closed`: its
@@ -679,6 +681,41 @@ impl Viewer {
         }
     }
 
+    /// The review's remarks: a numbered disc where each one is, ringed when looked at.
+    fn draw_remarks(&self, painter: &egui::Painter, rect: Rect) {
+        for (id, at, selected) in &self.remarks {
+            let c = self.to_screen(rect, Vec2::new(at[0], at[1]));
+            if !rect.expand(20.0).contains(c) {
+                continue;
+            }
+            if *selected {
+                painter.circle_stroke(c, 15.0, Stroke::new(2.0, theme::REMARK));
+            }
+            painter.circle(c, 11.0, theme::REMARK, Stroke::new(2.0, theme::BG));
+            painter.text(
+                c,
+                egui::Align2::CENTER_CENTER,
+                id,
+                theme::semibold(11.5),
+                theme::BG,
+            );
+        }
+    }
+
+    /// The remark under a point of the screen, if any.
+    pub fn remark_at(&self, screen: Pos2) -> Option<u32> {
+        let rect = self.last_rect?;
+        self.remarks
+            .iter()
+            .rev()
+            .find(|(_, at, _)| {
+                self.to_screen(rect, Vec2::new(at[0], at[1]))
+                    .distance(screen)
+                    <= 13.0
+            })
+            .map(|r| r.0)
+    }
+
     fn draw_pins(
         &self,
         painter: &egui::Painter,
@@ -686,6 +723,7 @@ impl Viewer {
         pins: &[PinMark],
         pin_under: Option<&str>,
     ) {
+        self.draw_remarks(painter, rect);
         if self.shown.pins {
             self.draw_notes(painter, rect);
             for p in pins {
