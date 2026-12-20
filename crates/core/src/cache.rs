@@ -73,9 +73,7 @@ pub fn cache_dir(psd: &Path) -> PathBuf {
         .fold(0xcbf29ce484222325u64, |h, b| {
             (h ^ b as u64).wrapping_mul(0x100000001b3)
         });
-    let base = std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let base = crate::dirs::cache();
     base.join("LMUEditor")
         .join("cache")
         .join(format!("{name}-{hash:016x}"))

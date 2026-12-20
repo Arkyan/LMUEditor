@@ -299,6 +299,25 @@ ou la masque.
 | `%APPDATA%\LMUEditor\profiles\*.toml` | profils voiture perso (remplacent ceux de `profiles/`) |
 | `<psd>.pins.json` à côté du PSD | épingles (dans `%APPDATA%\LMUEditor\pins` si le PSD est dans le dossier du jeu) |
 
+Ces chemins sont ceux de Windows. Ailleurs :
+
+| Windows | macOS | Linux |
+| --- | --- | --- |
+| `%USERPROFILE%` | `~` | `~` |
+| `%APPDATA%` | `~/Library/Application Support` | `$XDG_CONFIG_HOME` ou `~/.config` |
+| `%LOCALAPPDATA%` | `~/Library/Caches` | `$XDG_CACHE_HOME` ou `~/.cache` |
+
+## Publier une version
+
+Mettre le numéro de version dans `Cargo.toml` (`[workspace.package]`), puis pousser un tag
+`v<version>` : `.github/workflows/release.yml` compile pour Windows, Linux et macOS (Apple
+Silicon et Intel) et publie la release GitHub avec les trois archives.
+
+```powershell
+git tag v0.1.0
+git push origin v0.1.0
+```
+
 ## Parler à Claude dans l'éditeur
 
 L'onglet « Claude » (panneau de gauche) est une discussion avec Claude sur ce qui est ouvert :

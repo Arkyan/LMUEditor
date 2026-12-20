@@ -895,13 +895,39 @@ pub struct Assets {
 /// Folders searched for a font given by file name.
 pub fn font_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
-    if let Some(windir) = std::env::var_os("WINDIR") {
-        dirs.push(PathBuf::from(windir).join("Fonts"));
+    let home = crate::dirs::home();
+    if cfg!(target_os = "macos") {
+        dirs.push(PathBuf::from("/System/Library/Fonts/Supplemental"));
+        dirs.push(PathBuf::from("/System/Library/Fonts"));
+        dirs.push(PathBuf::from("/Library/Fonts"));
+        dirs.extend(home.map(|h| h.join("Library/Fonts")));
+    } else if cfg!(windows) {
+        if let Some(windir) = std::env::var_os("WINDIR") {
+            dirs.push(PathBuf::from(windir).join("Fonts"));
+        } else {
+            dirs.push(PathBuf::from("C:/Windows/Fonts"));
+        }
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            dirs.push(PathBuf::from(local).join("Microsoft/Windows/Fonts"));
+        }
     } else {
-        dirs.push(PathBuf::from("C:/Windows/Fonts"));
-    }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(local).join("Microsoft/Windows/Fonts"));
+        // Fonts are sorted in sub-folders that change with the distribution: the usual ones.
+        for sub in [
+            "truetype/dejavu",
+            "truetype/liberation",
+            "truetype/liberation2",
+            "dejavu-sans-fonts",
+            "liberation-sans",
+            "liberation-sans-fonts",
+            "TTF",
+            "liberation",
+        ] {
+            dirs.push(Path::new("/usr/share/fonts").join(sub));
+        }
+        if let Some(h) = home {
+            dirs.push(h.join(".local/share/fonts"));
+            dirs.push(h.join(".fonts"));
+        }
     }
     dirs
 }
@@ -923,13 +949,30 @@ pub fn common_fonts() -> Vec<(&'static str, &'static str)> {
         ("Tahoma Gras", "tahomabd.ttf"),
         ("Consolas Gras", "consolab.ttf"),
         ("Georgia Gras", "georgiab.ttf"),
+        // macOS names its font files differently.
+        ("Arial Black", "Arial Black.ttf"),
+        ("Arial Gras", "Arial Bold.ttf"),
+        ("Arial Gras italique", "Arial Bold Italic.ttf"),
+        ("Impact", "Impact.ttf"),
+        ("Trebuchet Gras", "Trebuchet MS Bold.ttf"),
+        ("Verdana Gras", "Verdana Bold.ttf"),
+        ("Tahoma Gras", "Tahoma Bold.ttf"),
+        ("Georgia Gras", "Georgia Bold.ttf"),
+        // Linux.
+        ("DejaVu Sans Gras", "DejaVuSans-Bold.ttf"),
+        ("DejaVu Sans Condensé Gras", "DejaVuSansCondensed-Bold.ttf"),
+        ("Liberation Sans Gras", "LiberationSans-Bold.ttf"),
+        ("Liberation Sans Gras italique", "LiberationSans-BoldItalic.ttf"),
     ];
     let dirs = font_dirs();
-    FONTS
-        .iter()
-        .copied()
-        .filter(|(_, f)| dirs.iter().any(|d| d.join(f).is_file()))
-        .collect()
+    let mut found: Vec<(&str, &str)> = Vec::new();
+    for &(name, file) in FONTS {
+        // One entry per font: a file system that ignores case finds a file under both names.
+        if found.iter().all(|(n, _)| *n != name) && dirs.iter().any(|d| d.join(file).is_file()) {
+            found.push((name, file));
+        }
+    }
+    found
 }
 
 impl Assets {

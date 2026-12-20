@@ -32,9 +32,7 @@ impl Settings {
 }
 
 pub fn settings_path() -> PathBuf {
-    let base = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir);
+    let base = crate::dirs::config();
     base.join("LMUEditor").join("settings.json")
 }
 

@@ -27,9 +27,7 @@ impl Logo {
 
 /// Default library: `%USERPROFILE%\LMUEditor\Logos`.
 pub fn default_dir() -> PathBuf {
-    std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from)
+    crate::dirs::home()
         .unwrap_or_else(std::env::temp_dir)
         .join("LMUEditor")
         .join("Logos")

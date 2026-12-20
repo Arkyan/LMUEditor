@@ -58,9 +58,7 @@ pub fn pins_path(psd: &Path) -> PathBuf {
             .unwrap_or(&name)
     );
     if in_game_folder(psd) {
-        let base = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_else(std::env::temp_dir);
+        let base = crate::dirs::config();
         return base.join("LMUEditor").join("pins").join(file);
     }
     psd.parent().unwrap_or(Path::new(".")).join(file)

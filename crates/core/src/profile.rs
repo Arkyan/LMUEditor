@@ -139,9 +139,7 @@ pub fn mirror_of(pieces: &Pieces, profile: Option<&Profile>, id: u16) -> Option<
 }
 
 pub fn user_dir() -> PathBuf {
-    std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+    crate::dirs::config()
         .join("LMUEditor")
         .join("profiles")
 }
