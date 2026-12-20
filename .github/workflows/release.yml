@@ -1,6 +1,6 @@
 # Builds LMUEditor for Windows, Linux and macOS, and publishes a GitHub release.
 #
-# To release: set the version in Cargo.toml, then either push a tag `v<version>` (v0.1.0), or
+# To release: set the version in Cargo.toml, then either push a tag `v<version>` (v0.1.1), or
 # start this workflow by hand on main ("Run workflow"): it creates the tag itself.
 # A pull request that changes this file builds the three packages without publishing them.
 name: Release
