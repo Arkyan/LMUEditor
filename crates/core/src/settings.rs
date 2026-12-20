@@ -22,6 +22,9 @@ pub struct Settings {
     /// The user's own ready-made requests for the Claude tab.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub requests: Vec<String>,
+    /// A version the user chose not to install: the check at start-up does not offer it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skipped_update: Option<String>,
 }
 
 impl Settings {
@@ -99,6 +102,7 @@ mod tests {
             claude_model: Some("sonnet".into()),
             logos: None,
             requests: vec!["Numéro 23 sur les portières".into()],
+            skipped_update: Some("0.2.0".into()),
         };
         s.save_to(&path).unwrap();
         assert_eq!(Settings::load_from(&path), s);

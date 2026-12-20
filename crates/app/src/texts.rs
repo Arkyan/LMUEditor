@@ -1183,3 +1183,53 @@ pub const QUICK_REVIEW: &str = "Relis ma livrée";
 pub const QUICK_REVIEW_HINT: &str =
     "Lisibilité, alignements, raccords entre les pièces : ses remarques s'affichent sur le plan.";
 pub const QUICK_REVIEW_TEXT: &str = "Relis ma livrée et note tes remarques sur le plan : lisibilité des logos et des textes, alignements, raccords entre les pièces, miroir gauche / droite, matières.";
+
+// --- Updates
+pub const MENU_CHECK_UPDATES: &str = "Rechercher les mises à jour…";
+pub const UPDATE_CHECKING: &str = "Recherche d'une nouvelle version…";
+pub const UPDATE_INSTALL: &str = "Mettre à jour";
+pub const UPDATE_DOWNLOAD: &str = "Télécharger";
+pub const UPDATE_NOTES: &str = "Nouveautés";
+pub const UPDATE_LATER: &str = "Plus tard";
+pub const UPDATE_SKIP: &str = "Ne plus proposer cette version";
+pub const UPDATE_DOWNLOADING: &str = "Téléchargement…";
+pub const UPDATE_INSTALLING: &str = "Installation…";
+pub const UPDATE_AT_EXIT: &str =
+    "Elle s'installe à la fermeture de LMUEditor. La livrée ouverte est enregistrée avant.";
+pub const UPDATE_AT_RESTART: &str =
+    "Elle démarre au prochain lancement. La livrée ouverte est enregistrée avant de redémarrer.";
+pub const UPDATE_RESTART: &str = "Redémarrer maintenant";
+pub const UPDATE_FAILED: &str = "Mise à jour impossible";
+pub const UPDATE_OPEN_PAGE: &str = "Page de la version";
+pub const UPDATE_NO_RELEASE: &str = "aucune version publiée";
+pub const UPDATE_TRUNCATED: &str = "le téléchargement s'est interrompu, réessaie plus tard";
+pub const UPDATE_BAD_CHECKSUM: &str =
+    "le fichier téléchargé ne correspond pas à celui de la version (somme de contrôle)";
+pub const UPDATE_BAD_ARCHIVE: &str = "l'archive téléchargée n'a pas le contenu attendu";
+
+pub fn update_available(version: &str) -> String {
+    format!("LMUEditor {version} est disponible")
+}
+
+pub fn update_installed(version: &str) -> String {
+    format!("Version installée : {version}")
+}
+
+pub fn update_ready(version: &str) -> String {
+    format!("LMUEditor {version} est prêt")
+}
+
+pub fn up_to_date(version: &str) -> String {
+    format!("LMUEditor est à jour (version {version})")
+}
+
+pub fn update_check_failed(error: &str) -> String {
+    format!("La recherche a échoué : {error}")
+}
+
+pub fn deb_manual(file: &std::path::Path) -> String {
+    format!(
+        "Installe-la dans un terminal : sudo apt install {}",
+        file.display()
+    )
+}

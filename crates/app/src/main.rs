@@ -19,6 +19,7 @@ mod settings_window;
 mod templates_panel;
 mod texts;
 mod theme;
+mod updater;
 mod viewer;
 mod widgets;
 
@@ -267,6 +268,8 @@ struct EditorApp {
     shown_selection: u64,
     /// The mesh lines' opacity, read once per template (`Some(None)`: it has none).
     wire_alpha: Option<Option<Arc<Vec<u8>>>>,
+    /// New versions on GitHub: the check and its card.
+    updater: updater::Updater,
 }
 
 /// A path's points on the texture: from its centre, turned with it.
@@ -318,11 +321,25 @@ impl EditorApp {
             ..Self::default()
         };
         let port = lmueditor_mcp::port();
+        let mut served = lmueditor_mcp::serve_http(app.shared.clone(), port);
+        // Started by an update: the copy closing may still hold the port for a moment.
+        if std::env::var_os(updater::RESTARTED_ENV).is_some() {
+            for _ in 0..50 {
+                if served.is_ok() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                served = lmueditor_mcp::serve_http(app.shared.clone(), port);
+            }
+        }
         app.mcp_status = Some(
-            lmueditor_mcp::serve_http(app.shared.clone(), port)
+            served
                 .map(|s| texts::mcp_listening(&s.addr.to_string()))
                 .map_err(|e| texts::mcp_error(&e.to_string())),
         );
+        updater::clean_up();
+        app.updater
+            .check_at_start(app.settings.skipped_update.clone());
         app.templates.reload(app.settings.game.templates.as_deref());
         app.home.reload(&app.settings.library_dir());
         // `LMUEditor <template.psd> [livery.tga]`, or `LMUEditor <livery folder>`
@@ -3853,6 +3870,14 @@ impl EditorApp {
                 if menu_item(ui, texts::MENU_SETTINGS_LONG, "", true) {
                     self.settings_window.open = true;
                 }
+                if menu_item(
+                    ui,
+                    texts::MENU_CHECK_UPDATES,
+                    updater::CURRENT,
+                    !self.updater.busy(),
+                ) {
+                    self.updater.check(true);
+                }
             });
             // ---- Édition
             if let Some(doc) = &self.doc {
@@ -4824,6 +4849,8 @@ impl eframe::App for EditorApp {
         } else {
             self.save_pins();
         }
+        // After saving: the setup or the new version starts once all is written.
+        self.updater.on_exit();
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
@@ -4934,6 +4961,19 @@ impl eframe::App for EditorApp {
         }
         self.browser_dialog(&ctx);
         self.help_popup(&ctx);
+        self.updater.poll(&ctx);
+        match self.updater.ui(&ctx) {
+            updater::UpdateAction::None => {}
+            updater::UpdateAction::Skip(version) => {
+                self.settings.skipped_update = Some(version);
+                if let Err(e) = self.save_settings() {
+                    tracing::warn!(error = %e, "settings not saved");
+                }
+            }
+            updater::UpdateAction::Restart => {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
 
         let opened = self.project.is_some() && self.loading.is_none();
         if opened {
@@ -5537,6 +5577,7 @@ mod tests {
             claude_model: None,
             logos: None,
             requests: Vec::new(),
+            skipped_update: None,
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
@@ -5958,6 +5999,7 @@ mod tests {
             claude_model: None,
             logos: None,
             requests: Vec::new(),
+            skipped_update: None,
         };
         let settings_file = root.join("settings.json");
         let mut builder = Harness::builder();
@@ -6577,6 +6619,7 @@ mod tests {
             claude_model: None,
             logos: None,
             requests: Vec::new(),
+            skipped_update: None,
         };
         let size = std::env::var("LMUEDITOR_TOUR_SIZE")
             .ok()

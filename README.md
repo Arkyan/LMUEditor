@@ -321,6 +321,26 @@ git tag v0.1.1
 git push origin v0.1.1
 ```
 
+### Mises à jour
+
+Au démarrage, LMUEditor (compilé en `--release`) demande à GitHub la dernière release ; si elle
+est plus récente, une carte en bas à droite la propose. « Mettre à jour » télécharge le fichier de
+la release qui correspond à l'installation (`crates/app/src/updater.rs`), vérifie sa somme SHA-256
+et le met en place :
+
+| Installation | Mise à jour |
+|---|---|
+| `setup.exe` Windows | le nouveau setup tourne en silencieux à la fermeture de l'éditeur (pour soi seul ou pour tous, comme avant) |
+| `.zip` Windows, `.tar.gz` Linux | les fichiers du dossier sont remplacés |
+| `.app` macOS | le bundle est remplacé par celui du `.zip` |
+| `.deb` | `pkexec apt-get install` (mot de passe administrateur) |
+| AppImage | le fichier est remplacé |
+
+« Redémarrer maintenant » enregistre la livrée et relance la nouvelle version. « Fichier »,
+« Rechercher les mises à jour… » vérifie à la demande ; `LMUEDITOR_NO_UPDATE_CHECK=1` coupe la
+vérification au démarrage. Le numéro comparé est celui de `Cargo.toml` : le monter à chaque
+release.
+
 ## Parler à Claude dans l'éditeur
 
 L'onglet « Claude » (panneau de gauche) est une discussion avec Claude sur ce qui est ouvert :
