@@ -1,6 +1,7 @@
 # Builds LMUEditor for Windows, Linux and macOS, and publishes a GitHub release.
 #
-# To release: set the version in Cargo.toml, then push a tag `v<version>` (v0.1.0).
+# To release: set the version in Cargo.toml, then either push a tag `v<version>` (v0.1.0), or
+# start this workflow by hand on main ("Run workflow"): it creates the tag itself.
 # A pull request that changes this file builds the three packages without publishing them.
 name: Release
 
@@ -29,6 +30,8 @@ jobs:
   build:
     name: ${{ matrix.name }}
     runs-on: ${{ matrix.os }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     strategy:
       fail-fast: false
       matrix:
@@ -139,7 +142,7 @@ jobs:
   release:
     name: Publish the release
     needs: build
-    if: github.ref_type == 'tag'
+    if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -149,6 +152,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          TAG: v${{ needs.build.outputs.version }}
         run: |
           # One folder per package.
           gh run download "$GITHUB_RUN_ID" --dir dist
@@ -169,7 +173,9 @@ jobs:
 
           Le Mans Ultimate n'existe que pour Windows : sous Linux (Proton) et macOS, indiquer le dossier des templates et celui des livrées dans « Fichier », « Dossiers du jeu et des livrées » s'ils ne sont pas trouvés.
           NOTES
-          gh release create "$GITHUB_REF_NAME" dist/*/* \
-            --title "LMUEditor ${GITHUB_REF_NAME#v}" \
+          # Started by hand, the tag does not exist yet: the release creates it on this commit.
+          gh release create "$TAG" dist/*/* \
+            --target "$GITHUB_SHA" \
+            --title "LMUEditor ${TAG#v}" \
             --notes-file notes.md \
             --generate-notes
