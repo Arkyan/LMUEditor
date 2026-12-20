@@ -1,0 +1,176 @@
+# Builds LMUEditor for Windows, Linux and macOS, and publishes a GitHub release.
+#
+# To release: set the version in Cargo.toml, then push a tag `v<version>` (v0.1.0).
+# A pull request that changes this file builds the three packages without publishing them.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - packaging/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # .cargo/config.toml points at a folder of the author's machine.
+  CARGO_TARGET_DIR: ${{ github.workspace }}/target
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Windows
+            os: windows-latest
+            package: windows-x64
+          - name: Linux
+            # The oldest image: the binary then runs on older distributions too.
+            os: ubuntu-22.04
+            package: linux-x64
+          - name: macOS
+            os: macos-latest
+            package: macos-universal
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Rust toolchain
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal --no-self-update
+          rustup default stable
+          if [ "$RUNNER_OS" = macOS ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.package }}
+
+      - name: Version
+        id: version
+        shell: bash
+        run: |
+          version=$(cargo metadata --no-deps --format-version 1 --locked \
+            | python3 -c 'import json,sys; print(next(p["version"] for p in json.load(sys.stdin)["packages"] if p["name"] == "lmueditor-app"))')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME does not match the version $version of Cargo.toml"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dir=LMUEditor-$version-${{ matrix.package }}" >> "$GITHUB_OUTPUT"
+
+      - name: Build (Windows, Linux)
+        if: runner.os != 'macOS'
+        run: cargo build --release --locked --bin LMUEditor --bin lmueditor-mcp
+
+      - name: Build (macOS, Apple Silicon and Intel)
+        if: runner.os == 'macOS'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
+        run: |
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$target" --bin LMUEditor --bin lmueditor-mcp
+          done
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $dir = "${{ steps.version.outputs.dir }}"
+          New-Item -ItemType Directory -Path "dist/$dir" | Out-Null
+          Copy-Item target/release/LMUEditor.exe, target/release/lmueditor-mcp.exe, README.md "dist/$dir"
+          Compress-Archive -Path "dist/$dir" -DestinationPath "dist/$dir.zip"
+
+      - name: Package (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          dir="${{ steps.version.outputs.dir }}"
+          mkdir -p "dist/$dir"
+          cp target/release/LMUEditor target/release/lmueditor-mcp README.md crates/app/assets/logo.png "dist/$dir"
+          tar -C dist -czf "dist/$dir.tar.gz" "$dir"
+
+      - name: Package (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          dir="${{ steps.version.outputs.dir }}"
+          app="dist/$dir/LMUEditor.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          for bin in LMUEditor lmueditor-mcp; do
+            lipo -create -output "$app/Contents/MacOS/$bin" \
+              "target/aarch64-apple-darwin/release/$bin" "target/x86_64-apple-darwin/release/$bin"
+          done
+          sed "s/__VERSION__/${{ steps.version.outputs.version }}/g" packaging/Info.plist > "$app/Contents/Info.plist"
+
+          # The icon, from the logo.
+          iconset="$RUNNER_TEMP/LMUEditor.iconset"
+          mkdir -p "$iconset"
+          for size in 16 32 128 256 512; do
+            sips -z "$size" "$size" crates/app/assets/logo.png --out "$iconset/icon_${size}x${size}.png" > /dev/null
+            sips -z "$((size * 2))" "$((size * 2))" crates/app/assets/logo.png --out "$iconset/icon_${size}x${size}@2x.png" > /dev/null
+          done
+          iconutil -c icns "$iconset" -o "$app/Contents/Resources/LMUEditor.icns"
+
+          # Not signed by a developer account: an ad-hoc signature, the least macOS asks for.
+          codesign --force --deep --sign - "$app"
+          cp README.md "dist/$dir"
+          ditto -c -k --keepParent "dist/$dir" "dist/$dir.zip"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ steps.version.outputs.dir }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publish the release
+    needs: build
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          cat > notes.md <<'NOTES'
+          ## Télécharger
+
+          | Système | Fichier |
+          |---|---|
+          | Windows 10 et 11 (64 bits) | `LMUEditor-*-windows-x64.zip` |
+          | Linux (64 bits, glibc 2.35 ou plus récent) | `LMUEditor-*-linux-x64.tar.gz` |
+          | macOS 11 ou plus récent (Apple Silicon et Intel) | `LMUEditor-*-macos-universal.zip` |
+
+          Chaque archive contient l'éditeur (`LMUEditor`) et le serveur MCP (`lmueditor-mcp`).
+
+          - **Windows** : décompresser, lancer `LMUEditor.exe`. Windows SmartScreen peut demander une confirmation (« Informations complémentaires », puis « Exécuter quand même ») : l'application n'est pas signée.
+          - **Linux** : `tar xzf LMUEditor-*-linux-x64.tar.gz`, puis `./LMUEditor`.
+          - **macOS** : décompresser, puis au premier lancement faire un clic droit sur `LMUEditor.app`, « Ouvrir ». Si macOS refuse encore : `xattr -dr com.apple.quarantine LMUEditor.app` dans le Terminal. L'application n'est pas signée par un compte développeur Apple.
+
+          Le Mans Ultimate n'existe que pour Windows : sous Linux (Proton) et macOS, indiquer le dossier des templates et celui des livrées dans « Fichier », « Dossiers du jeu et des livrées » s'ils ne sont pas trouvés.
+          NOTES
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "LMUEditor ${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md \
+            --generate-notes

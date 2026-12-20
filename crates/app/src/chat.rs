@@ -279,9 +279,7 @@ pub fn find_claude() -> Option<PathBuf> {
     } else {
         &["claude"]
     };
-    let home = std::env::var_os("USERPROFILE")
-        .or_else(|| std::env::var_os("HOME"))
-        .map(PathBuf::from);
+    let home = lmueditor_core::dirs::home();
     let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).collect())
         .unwrap_or_default();
@@ -301,9 +299,7 @@ pub fn find_claude() -> Option<PathBuf> {
 /// Where Claude Code runs: always the same folder, so a session can be resumed whatever livery
 /// it belongs to, and it holds the files given to Claude Code.
 fn work_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA")
-        .map(PathBuf::from)
-        .unwrap_or_else(std::env::temp_dir)
+    lmueditor_core::dirs::cache()
         .join("LMUEditor")
         .join("claude")
 }

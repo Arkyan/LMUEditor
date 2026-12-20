@@ -15,6 +15,13 @@ const LIVERIES_SUBDIR: &str = "UserData/Liveries";
 
 /// Where Steam usually lives; its `libraryfolders.vdf` lists the other libraries.
 const STEAM_ROOTS: &[&str] = &["C:/Program Files (x86)/Steam", "C:/Program Files/Steam"];
+/// The same, under the home folder (Linux, where the game runs with Proton, and macOS).
+const STEAM_HOME_ROOTS: &[&str] = &[
+    ".local/share/Steam",
+    ".steam/steam",
+    ".var/app/com.valvesoftware.Steam/.local/share/Steam",
+    "Library/Application Support/Steam",
+];
 
 /// The two folders the editor knows about. Each is optional until found or chosen.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -25,9 +32,14 @@ pub struct GameFolders {
 
 /// Looks for an installed Le Mans Ultimate in the Steam libraries.
 pub fn detect() -> GameFolders {
+    let home = crate::dirs::home();
     let libraries: Vec<PathBuf> = STEAM_ROOTS
         .iter()
-        .map(Path::new)
+        .map(PathBuf::from)
+        .chain(
+            home.iter()
+                .flat_map(|h| STEAM_HOME_ROOTS.iter().map(move |r| h.join(r))),
+        )
         .filter(|root| root.is_dir())
         .flat_map(|root| {
             let vdf = std::fs::read_to_string(root.join("steamapps/libraryfolders.vdf"))
