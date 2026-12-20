@@ -312,7 +312,9 @@ Ces chemins sont ceux de Windows. Ailleurs :
 Mettre le numéro de version dans `Cargo.toml` (`[workspace.package]`), puis soit lancer le
 workflow « Release » à la main sur `main` (onglet Actions, « Run workflow »), soit pousser un tag
 `v<version>` : `.github/workflows/release.yml` compile pour Windows, Linux et macOS (Apple
-Silicon et Intel) et publie la release GitHub avec les trois archives.
+Silicon et Intel) et publie la release GitHub avec, pour chaque système, un installeur et une
+archive à décompresser : `setup.exe` (Inno Setup, `packaging/windows`), `.dmg`, `.deb` et
+AppImage (`packaging/linux`).
 
 ```powershell
 git tag v0.1.0

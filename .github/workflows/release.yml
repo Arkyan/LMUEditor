@@ -97,6 +97,14 @@ jobs:
           Copy-Item target/release/LMUEditor.exe, target/release/lmueditor-mcp.exe, README.md "dist/$dir"
           Compress-Archive -Path "dist/$dir" -DestinationPath "dist/$dir.zip"
 
+          # The installer (Inno Setup is on GitHub's Windows images; installed if not).
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup --no-progress -y
+          }
+          & $iscc /Q "/DVersion=${{ steps.version.outputs.version }}" "/DSourceDir=$PWD\target\release" "/DOutputDir=$PWD\dist" packaging\windows\LMUEditor.iss
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - name: Package (Linux)
         if: runner.os == 'Linux'
         run: |
@@ -104,6 +112,48 @@ jobs:
           mkdir -p "dist/$dir"
           cp target/release/LMUEditor target/release/lmueditor-mcp README.md crates/app/assets/logo.png "dist/$dir"
           tar -C dist -czf "dist/$dir.tar.gz" "$dir"
+          version="${{ steps.version.outputs.version }}"
+
+          # The files as installed: /usr/bin, the menu entry and the icon.
+          root="$RUNNER_TEMP/root"
+          install -Dm755 target/release/LMUEditor "$root/usr/bin/LMUEditor"
+          install -Dm755 target/release/lmueditor-mcp "$root/usr/bin/lmueditor-mcp"
+          install -Dm644 packaging/linux/lmueditor.desktop "$root/usr/share/applications/lmueditor.desktop"
+          install -Dm644 crates/app/assets/logo.png "$root/usr/share/icons/hicolor/256x256/apps/lmueditor.png"
+          install -Dm644 README.md "$root/usr/share/doc/lmueditor/README.md"
+
+          # .deb (Debian, Ubuntu, Mint…).
+          deb="$RUNNER_TEMP/deb"
+          cp -a "$root" "$deb"
+          mkdir -p "$deb/DEBIAN"
+          cat > "$deb/DEBIAN/control" <<CONTROL
+          Package: lmueditor
+          Version: $version
+          Architecture: amd64
+          Maintainer: Arkyan <https://github.com/Arkyan/LMUEditor>
+          Section: graphics
+          Priority: optional
+          Depends: libc6 (>= 2.35), libxkbcommon0, libgl1
+          Recommends: xdg-desktop-portal
+          Installed-Size: $(du -sk "$root" | cut -f1)
+          Homepage: https://github.com/Arkyan/LMUEditor
+          Description: Éditeur de livrées Le Mans Ultimate
+           Construit une livrée en calques sur le template PSD d'une voiture et
+           l'exporte pour le jeu. Relié à Claude par MCP.
+          CONTROL
+          dpkg-deb --build --root-owner-group "$deb" "dist/lmueditor_${version}_amd64.deb"
+
+          # AppImage (any distribution: one file to make executable and run).
+          appdir="$RUNNER_TEMP/LMUEditor.AppDir"
+          cp -a "$root" "$appdir"
+          cp packaging/linux/lmueditor.desktop crates/app/assets/logo.png "$appdir/"
+          mv "$appdir/logo.png" "$appdir/lmueditor.png"
+          ln -s usr/bin/LMUEditor "$appdir/AppRun"
+          curl -fsSL -o "$RUNNER_TEMP/appimagetool" \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x "$RUNNER_TEMP/appimagetool"
+          ARCH=x86_64 "$RUNNER_TEMP/appimagetool" --appimage-extract-and-run --no-appstream \
+            "$appdir" "dist/LMUEditor-$version-x86_64.AppImage"
 
       - name: Package (macOS)
         if: runner.os == 'macOS'
@@ -131,12 +181,24 @@ jobs:
           cp README.md "dist/$dir"
           ditto -c -k --keepParent "dist/$dir" "dist/$dir.zip"
 
+          # The disk image: the app and a link to Applications, to drag it there.
+          dmg="$RUNNER_TEMP/dmg"
+          mkdir -p "$dmg"
+          cp -R "$app" "$dmg/"
+          ln -s /Applications "$dmg/Applications"
+          hdiutil create -volname "LMUEditor ${{ steps.version.outputs.version }}" -srcfolder "$dmg" \
+            -fs HFS+ -format UDZO -ov "dist/LMUEditor-${{ steps.version.outputs.version }}-macos-universal.dmg"
+
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ steps.version.outputs.dir }}
           path: |
             dist/*.zip
             dist/*.tar.gz
+            dist/*.exe
+            dist/*.dmg
+            dist/*.deb
+            dist/*.AppImage
           if-no-files-found: error
 
   release:
@@ -159,17 +221,19 @@ jobs:
           cat > notes.md <<'NOTES'
           ## Télécharger
 
-          | Système | Fichier |
-          |---|---|
-          | Windows 10 et 11 (64 bits) | `LMUEditor-*-windows-x64.zip` |
-          | Linux (64 bits, glibc 2.35 ou plus récent) | `LMUEditor-*-linux-x64.tar.gz` |
-          | macOS 11 ou plus récent (Apple Silicon et Intel) | `LMUEditor-*-macos-universal.zip` |
+          | Système | Installeur | Sans installation |
+          |---|---|---|
+          | Windows 10 et 11 (64 bits) | `LMUEditor-*-windows-x64-setup.exe` | `LMUEditor-*-windows-x64.zip` |
+          | macOS 11 ou plus récent (Apple Silicon et Intel) | `LMUEditor-*-macos-universal.dmg` | `LMUEditor-*-macos-universal.zip` |
+          | Linux Debian, Ubuntu, Mint (64 bits) | `lmueditor_*_amd64.deb` | `LMUEditor-*-linux-x64.tar.gz` |
+          | Linux, toute distribution (64 bits) | `LMUEditor-*-x86_64.AppImage` | |
 
-          Chaque archive contient l'éditeur (`LMUEditor`) et le serveur MCP (`lmueditor-mcp`).
+          L'éditeur (`LMUEditor`) et le serveur MCP (`lmueditor-mcp`) sont installés ensemble.
 
-          - **Windows** : décompresser, lancer `LMUEditor.exe`. Windows SmartScreen peut demander une confirmation (« Informations complémentaires », puis « Exécuter quand même ») : l'application n'est pas signée.
-          - **Linux** : `tar xzf LMUEditor-*-linux-x64.tar.gz`, puis `./LMUEditor`.
-          - **macOS** : décompresser, puis au premier lancement faire un clic droit sur `LMUEditor.app`, « Ouvrir ». Si macOS refuse encore : `xattr -dr com.apple.quarantine LMUEditor.app` dans le Terminal. L'application n'est pas signée par un compte développeur Apple.
+          - **Windows** : lancer le setup. Il installe pour soi seul, sans droits administrateur, ajoute LMUEditor au menu Démarrer (et au bureau si coché) et se désinstalle depuis les Paramètres. Windows SmartScreen peut demander une confirmation (« Informations complémentaires », puis « Exécuter quand même ») : l'application n'est pas signée.
+          - **macOS** : ouvrir le .dmg, glisser LMUEditor dans Applications. Au premier lancement, clic droit sur LMUEditor, « Ouvrir ». Si macOS refuse encore : `xattr -dr com.apple.quarantine /Applications/LMUEditor.app` dans le Terminal. L'application n'est pas signée par un compte développeur Apple.
+          - **Linux .deb** : `sudo apt install ./lmueditor_*_amd64.deb`, puis LMUEditor est dans le menu des applications.
+          - **Linux AppImage** : `chmod +x LMUEditor-*-x86_64.AppImage`, puis le lancer.
 
           Le Mans Ultimate n'existe que pour Windows : sous Linux (Proton) et macOS, indiquer le dossier des templates et celui des livrées dans « Fichier », « Dossiers du jeu et des livrées » s'ils ne sont pas trouvés.
           NOTES

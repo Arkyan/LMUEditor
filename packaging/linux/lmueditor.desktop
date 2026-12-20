@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=LMUEditor
+Comment=Éditeur de livrées Le Mans Ultimate
+Exec=LMUEditor
+Icon=lmueditor
+Terminal=false
+Categories=Graphics;2DGraphics;
