@@ -1,6 +1,9 @@
 ; Windows installer of LMUEditor, built by Inno Setup in .github/workflows/release.yml:
 ;   iscc /DVersion=0.1.0 /DSourceDir=<folder of the .exe> /DOutputDir=dist packaging\windows\LMUEditor.iss
 ; Installs for the current user only (no administrator rights asked), or for everyone if chosen.
+; LMUEditor's updater runs it silently (crates/app/src/updater.rs):
+;   setup.exe /SILENT /SUPPRESSMSGBOXES /NORESTART /SP- /CLOSEAPPLICATIONS /CURRENTUSER|/ALLUSERS [/RELAUNCH]
+; /RELAUNCH starts LMUEditor again once installed.
 
 #ifndef Version
   #define Version "0.0.0"
@@ -52,3 +55,11 @@ Name: "{autodesktop}\LMUEditor"; Filename: "{app}\LMUEditor.exe"; Tasks: desktop
 
 [Run]
 Filename: "{app}\LMUEditor.exe"; Description: "{cm:LaunchProgram,LMUEditor}"; Flags: nowait postinstall skipifsilent
+; An update from LMUEditor: started again, as the user (not as the administrator of /ALLUSERS).
+Filename: "{app}\LMUEditor.exe"; Flags: nowait runasoriginaluser; Check: Relaunch
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := WizardSilent and (Pos('/RELAUNCH', Uppercase(GetCmdTail)) > 0);
+end;
