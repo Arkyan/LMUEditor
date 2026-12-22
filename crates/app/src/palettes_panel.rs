@@ -306,10 +306,15 @@ impl Palettes {
     }
 }
 
+/// The user's palettes, as shared with the colour choosers of this frame.
+pub fn shared(ui: &egui::Ui) -> Option<Arc<Vec<Palette>>> {
+    ui.data(|d| d.get_temp::<Arc<Vec<Palette>>>(shared_id()))
+}
+
 /// A button next to a colour that opens the user's palettes: a click on a swatch takes it.
 /// Nothing when they have none. Returns true when the colour changed.
 pub fn picker(ui: &mut egui::Ui, c: &mut [u8; 3]) -> bool {
-    let Some(list) = ui.data(|d| d.get_temp::<Arc<Vec<Palette>>>(shared_id())) else {
+    let Some(list) = shared(ui) else {
         return false;
     };
     if list.iter().all(|p| p.colors.is_empty()) {

@@ -1152,7 +1152,7 @@ pub fn palette_not_saved(why: &str) -> String {
 
 // Concepts: design directions Claude proposes, one shown at a time.
 pub const CONCEPTS: &str = "Concepts";
-pub const CONCEPTS_HINT: &str = "Les pistes proposées par Claude pour cette livrée. Une seule est affichée à la fois : compare-les, puis garde celle que tu préfères.";
+pub const CONCEPTS_HINT: &str = "Les pistes proposées pour cette livrée (par le générateur ou par Claude). Une seule est affichée à la fois : compare-les, puis garde celle que tu préfères.";
 pub const CONCEPT_SHOW_HINT: &str = "Afficher ce concept (les autres sont masqués)";
 pub const CONCEPT_KEEP: &str = "Garder celui-ci";
 pub const CONCEPT_KEEP_HINT: &str = "Ce concept devient la livrée : les autres sont supprimés avec leurs calques (Ctrl+Z pour revenir en arrière).";
@@ -1261,4 +1261,46 @@ pub fn deb_manual(file: &std::path::Path) -> String {
         "Installe-la dans un terminal : sudo apt install {}",
         file.display()
     )
+}
+
+// The livery generator: colours and a look, variants as concepts (no AI, nothing online).
+pub const MENU_GENERATE: &str = "Générer une livrée…";
+pub const START_GENERATE: &str = "Générer une livrée";
+pub const START_GENERATE_HINT: &str = "Tes couleurs et un style : quatre variantes à comparer";
+pub const GEN_TITLE: &str = "Générer une livrée";
+pub const GEN_INTRO: &str = "Choisis tes couleurs et un style : LMUEditor compose quatre variantes en calques modifiables, sur les deux côtés de la voiture. Tout se fait dans l'appli, sans IA ni connexion.";
+pub const GEN_COLORS: &str = "Couleurs";
+pub const GEN_BASE: &str = "Couleur de base";
+pub const GEN_SECOND: &str = "Deuxième couleur";
+pub const GEN_ACCENT: &str = "Accent";
+pub const GEN_AUTO: &str = "auto";
+pub const GEN_AUTO_HINT: &str =
+    "Choisie pour aller avec les autres. Clique pour la fixer toi-même.";
+pub const GEN_COLOR_AUTO_HINT: &str = "Laisser le générateur choisir cette couleur";
+pub const GEN_RANDOM_COLORS: &str = "Couleurs au hasard";
+pub const GEN_RANDOM_COLORS_HINT: &str = "Trois couleurs qui vont ensemble";
+pub const GEN_FROM_PALETTE: &str = "Palette";
+pub const GEN_LOOK: &str = "Style";
+pub const GEN_LOOK_MIXED: &str = "Un style différent pour chaque variante.";
+pub const GEN_LOOK_CLASSIC: &str =
+    "Une couleur unie, un filet le long des flancs, le tour des vitres souligné.";
+pub const GEN_LOOK_STRIPES: &str =
+    "Des bandes au centre de la voiture (capot, toit, coffre) et une bande basse sur les flancs.";
+pub const GEN_LOOK_GRADIENT: &str =
+    "Les flancs passent d'une couleur à l'autre, traversés d'un filet.";
+pub const GEN_LOOK_SLASHES: &str = "De grandes diagonales en travers des flancs.";
+pub const GEN_LOOK_TWO_TONE: &str =
+    "Le bas des flancs d'une autre couleur, sous un filet légèrement incliné.";
+pub const GEN_LOOK_PATTERN: &str =
+    "Un bout des flancs en motif : chevrons, damier, rayures, camouflage ou points.";
+pub const GEN_GO: &str = "Générer 4 variantes";
+pub const GEN_AGAIN: &str = "Autres variantes";
+pub const GEN_GO_HINT: &str =
+    "Les variantes arrivent comme concepts, sous tes propres calques. Ctrl+Z les retire.";
+pub const GEN_DONE_HINT: &str = "Compare les variantes avec la barre « Concepts » en haut de la vue, puis « Garder celui-ci ». « Autres variantes » remplace celles que tu n'as pas gardées.";
+pub const GEN_NO_PIECES: &str =
+    "Les pièces de la voiture ne sont pas encore prêtes : réessaie dans un instant.";
+
+pub fn generated(n: usize) -> String {
+    format!("{n} variantes générées : compare-les avec la barre « Concepts »")
 }

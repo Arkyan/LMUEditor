@@ -152,6 +152,20 @@ resserre d'un côté comme une surface vue de biais, et « Coins › Déplacer �
 coins dans la vue pour les glisser un par un. Les réglages s'additionnent ; la flèche à côté
 remet le calque droit. La copie en miroir suit la déformation.
 
+**Générer une livrée** (menu « Calque », ou « Pour commencer » sur une livrée vide) : on choisit
+jusqu'à trois couleurs (base, deuxième, accent ; celles laissées sur « auto » sont choisies pour
+aller avec les autres, « Couleurs au hasard » en tire trois qui vont ensemble, « Palette » prend
+celles d'une palette) et un style : bandes au centre de la voiture, éclats en diagonale, deux
+tons, dégradé, motif (chevrons, damier, rayures, camouflage, points), classique, ou un style
+différent par variante. Le générateur compose quatre variantes en calques ordinaires (aplats,
+zones, liserés), toutes modifiables ensuite. C'est un algorithme de l'appli, sans IA ni
+connexion : il repère les flancs (les plus grandes pièces qui ont un reflet) et les pièces sur
+l'axe (capot, toit, coffre), dessine sur un flanc et laisse la copie en miroir faire l'autre
+côté. Les variantes arrivent comme **concepts** : une seule affichée à la fois, la barre
+« Concepts » en haut de la vue passe de l'une à l'autre, « Garder celui-ci » garde la bonne.
+« Autres variantes » remplace celles qui n'ont pas été gardées ; un `Ctrl+Z` retire tout. Elles se
+placent au-dessus de la couleur de base de la livrée et sous tous ses autres calques.
+
 **Palettes** (panneau de droite, rien de sélectionné) : les couleurs d'une équipe ou d'un
 sponsor, gardées pour toutes les livrées dans `palettes.json`, à côté des logos. « + » en crée
 une avec les couleurs de la livrée ouverte ; un clic sur une couleur la prend pour dessiner, le
