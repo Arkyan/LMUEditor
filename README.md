@@ -39,7 +39,8 @@ duplique, ouvre son dossier ou l'envoie à la corbeille. « Templates » ouvre u
 
 « Envoyer à un ami… » (menu « … » d'une carte de l'accueil, ou menu « Fichier » d'une livrée
 ouverte) met toute la livrée dans un seul fichier `.zip` : le projet, ses calques, l'image de
-base, les logos, les dessins et la livrée exportée. Un logo pris ailleurs sur le disque y est
+base, les logos et les dessins. La livrée exportée (`customskin.tga`, environ 50 Mo à 4096 ×
+4096) n'y est pas : l'ami la refait d'un clic sur « Exporter ». Un logo pris ailleurs sur le disque y est
 ajouté (`sources\partage\`), comme une police qui n'est pas l'une des polices habituelles de
 Windows (`sources\polices\`) : l'ami n'a pas besoin des mêmes fichiers. Le template PSD n'y est
 pas (c'est celui du jeu, l'ami l'a), ni la discussion avec Claude. Le message de fin cite les

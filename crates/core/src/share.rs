@@ -5,8 +5,8 @@
 //! Raccoon Racing Club.zip
 //!   Raccoon Racing Club/
 //!     livree.json          the project, its file paths made relative to the folder
-//!     customskin.tga       ...and every other file of the livery folder
-//!     sources/...
+//!     sources/...          ...and every other file of the livery folder, but the
+//!                          exported customskin.tga (the friend's export makes it again)
 //!     sources/partage/     the files a layer took from outside the folder (a logo)
 //!     sources/polices/     the fonts the friend may not have
 //! ```
@@ -66,6 +66,35 @@ fn files_of(dir: &Path) -> std::io::Result<Vec<String>> {
     Ok(out)
 }
 
+/// The livery the export writes at the top of the folder (`customskin.tga` and its region
+/// map): left out of the archive, the friend's export makes it again from the layers. Each
+/// one weighs as much as the texture, about 50 MB at 4096 × 4096.
+fn is_export(file: &str) -> bool {
+    !file.contains('/')
+        && Path::new(file).file_stem().is_some_and(|s| {
+            let s = s.to_string_lossy().to_ascii_lowercase();
+            s == library::SKIN_STEM || s == format!("{}_region", library::SKIN_STEM)
+        })
+}
+
+/// A base image and its region map (`customskin.tga`, `customskin_region.tga`).
+fn livery_files(file: &str) -> Vec<String> {
+    let p = Path::new(file);
+    let mut out = vec![file.to_owned()];
+    if let (Some(stem), Some(ext)) = (p.file_stem(), p.extension()) {
+        let region = format!(
+            "{}_region.{}",
+            stem.to_string_lossy(),
+            ext.to_string_lossy()
+        );
+        out.push(match file.rsplit_once('/') {
+            Some((dir, _)) => format!("{dir}/{region}"),
+            None => region,
+        });
+    }
+    out
+}
+
 /// A path of the livery folder, relative and inside it (`sources/logo.png`).
 fn inside(file: &str) -> bool {
     let p = Path::new(file);
@@ -103,6 +132,7 @@ fn free_name(taken: &[String], sub: &str, source: &Path) -> String {
 pub fn export(dir: &Path, out: &Path) -> Result<Shared, LibraryError> {
     let mut project = library::read(dir)?;
     let mut report = Shared::default();
+    let base = project.livery.as_deref().map(|f| f.replace('\\', "/"));
     let mut paths: Vec<String> = files_of(dir)?
         .into_iter()
         .filter(|f| {
@@ -110,6 +140,7 @@ pub fn export(dir: &Path, out: &Path) -> Result<Shared, LibraryError> {
                 && !PRIVATE.contains(&f.as_str())
                 && !f.ends_with(".tmp")
                 && !f.ends_with(".tmp.png")
+                && (!is_export(f) || base.as_deref().is_some_and(|b| livery_files(b).contains(f)))
         })
         .collect();
     // (path in the archive, file on this machine) of the files from outside the folder.
@@ -388,8 +419,9 @@ mod tests {
         let out = base.join(file_name(&entry.project));
         let report = export(&entry.dir, &out).unwrap();
         assert_eq!(report.missing, vec!["sources/absent.png".to_owned()]);
-        // The project, the two logos, the skin; not the conversation.
-        assert_eq!(report.files, 4);
+        // The project and the two logos; not the conversation, nor the exported skin (the
+        // friend's export makes it again).
+        assert_eq!(report.files, 3);
 
         let got = import(&theirs, &out, Some(&templates)).unwrap();
         assert_eq!(
@@ -399,9 +431,10 @@ mod tests {
         assert_eq!(got.project.name, "Raccoon Racing Club");
         assert_eq!(got.project.template.path, templates.join(BMW));
         assert!(!got.dir.join("discussion.json").exists());
+        assert!(!got.dir.join("customskin.tga").exists());
         assert_eq!(
-            std::fs::read(got.dir.join("customskin.tga")).unwrap(),
-            b"tga"
+            std::fs::read(got.dir.join("sources/logo.png")).unwrap(),
+            b"logo"
         );
         let files: Vec<String> = got
             .project
@@ -432,6 +465,21 @@ mod tests {
             again.dir,
             theirs.join("BMW M4 LMGT3").join("Raccoon Racing Club (2)")
         );
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn an_old_base_image_named_customskin_still_travels() {
+        let base = temp("old-base");
+        let mut entry = library::create(&base.join("lib"), "Ancienne", Path::new(BMW)).unwrap();
+        std::fs::write(entry.dir.join("customskin.tga"), b"base").unwrap();
+        std::fs::write(entry.dir.join("customskin_region.tga"), b"region").unwrap();
+        entry.project.livery = Some("customskin.tga".into());
+        library::save(&entry.dir, &mut entry.project).unwrap();
+        let out = base.join("a.zip");
+        assert_eq!(export(&entry.dir, &out).unwrap().files, 3);
+        let got = import(&base.join("ami"), &out, None).unwrap();
+        assert!(got.dir.join("customskin_region.tga").is_file());
         let _ = std::fs::remove_dir_all(&base);
     }
 
