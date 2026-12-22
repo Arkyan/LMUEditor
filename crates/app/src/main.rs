@@ -369,8 +369,14 @@ impl EditorApp {
             let result = Project::open(&path).and_then(|project| {
                 let size = project.header.width.min(project.header.height);
                 let visible = default_visibility(project.layers());
-                let composite = Composite::new(&project.cache, size, visible)?;
-                let pieces = Pieces::load(&project.cache, size).map_err(|e| e.to_string());
+                // Both read the layers from the cache: side by side, the template opens sooner.
+                let (composite, pieces) = std::thread::scope(|s| {
+                    let pieces =
+                        s.spawn(|| Pieces::load(&project.cache, size).map_err(|e| e.to_string()));
+                    let composite = Composite::new(&project.cache, size, visible);
+                    (composite, pieces.join().expect("pieces thread"))
+                });
+                let composite = composite?;
                 let profile = profile::find(&path, &profile::user_dir()).map_err(|e| e.to_string());
                 let pins = Pins::load(&path).map_err(|e| e.to_string());
                 Ok(Opened {
@@ -5455,16 +5461,20 @@ impl eframe::App for EditorApp {
         // The materials view follows the livery: its layers and their materials, its base
         // image, the template layers shown. Shown or not: hidden, it would come back stale.
         // Once a drag is over: rebuilt at each frame of it, the whole map would make it lag.
+        // And once the livery's map for it is ready, made on another thread: until then the
+        // view shows the one before, the window does not freeze to make it.
         if idle && self.doc.is_some() && self.viewer.has_overlay(Overlay::Materials) {
             let now = self.snapshot();
-            if self.materials_of != now {
+            let ready = self.doc_materials.as_ref().map(|(s, _)| s) == now.as_ref();
+            if self.materials_of != now && ready {
                 self.viewer.drop_overlay(Overlay::Materials);
             }
         }
         self.autosave(&ctx, idle);
         if idle {
             self.refresh_doc_materials(false);
-        } else if self.materials_job.is_some() {
+        }
+        if self.materials_job.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
         // Delete removes the selected pin (not while typing).
