@@ -86,7 +86,7 @@ fn number(ui: &mut egui::Ui, v: &mut f32, speed: f64, suffix: &str, range: (f32,
 }
 
 /// A colour button, then the livery's colours as swatches to reuse.
-fn color(ui: &mut egui::Ui, c: &mut [u8; 3], palette: &[[u8; 3]]) {
+pub fn color(ui: &mut egui::Ui, c: &mut [u8; 3], palette: &[[u8; 3]]) {
     ui.color_edit_button_srgb(c)
         .on_hover_text(texts::PICK_COLOR);
     ui.add_space(4.0);
