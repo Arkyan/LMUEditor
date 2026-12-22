@@ -41,6 +41,7 @@ use lmueditor_core::livery::{self, Livery};
 use lmueditor_core::overlays::{self, Overlay};
 use lmueditor_core::pieces::Pieces;
 use lmueditor_core::pins::Pins;
+use lmueditor_core::share;
 use lmueditor_core::profile::{self, LoadedProfile};
 use lmueditor_core::{Project, PsdError, RgbaImage, Settings};
 use settings_window::SettingsChange;
@@ -711,6 +712,69 @@ impl EditorApp {
             }
             home::HomeAction::BrowseTemplates => self.browser_open = true,
             home::HomeAction::Settings => self.settings_window.open = true,
+            home::HomeAction::Share(dir) => self.share_livery(&dir),
+            home::HomeAction::OpenShared => self.open_shared(),
+        }
+    }
+
+    /// Writes a livery in one file, where the user says, to send to a friend.
+    fn share_livery(&mut self, dir: &Path) {
+        let entry = match library::load(dir) {
+            Ok(e) => e,
+            Err(e) => {
+                self.error = Some(texts::shared_error(&e.to_string()));
+                return;
+            }
+        };
+        let Some(out) = rfd::FileDialog::new()
+            .add_filter(texts::DIALOG_FILTER_SHARE, &[share::EXTENSION])
+            .set_file_name(share::file_name(&entry.project))
+            .save_file()
+        else {
+            return;
+        };
+        self.share_to(dir, &out);
+    }
+
+    fn share_to(&mut self, dir: &Path, out: &Path) {
+        match share::export(dir, out) {
+            Ok(report) => {
+                self.info = texts::shared(&out.display().to_string(), &report.missing);
+            }
+            Err(e) => {
+                tracing::warn!(dir = %dir.display(), error = %e, "livery not shared");
+                self.error = Some(texts::shared_error(&e.to_string()));
+            }
+        }
+    }
+
+    /// Adds a livery a friend sent to the library, and opens it.
+    fn open_shared(&mut self) {
+        if self.loading.is_some() {
+            return;
+        }
+        let Some(path) = rfd::FileDialog::new()
+            .add_filter(texts::DIALOG_FILTER_SHARE, &[share::EXTENSION])
+            .pick_file()
+        else {
+            return;
+        };
+        self.open_shared_file(&path);
+    }
+
+    fn open_shared_file(&mut self, path: &Path) {
+        let root = self.settings.library_dir();
+        match share::import(&root, path, self.settings.game.templates.as_deref()) {
+            Ok(entry) => {
+                self.home.reload(&root);
+                let name = entry.project.name.clone();
+                self.open_doc(entry.dir);
+                self.info = texts::shared_opened(&name);
+            }
+            Err(e) => {
+                tracing::warn!(path = %path.display(), error = %e, "shared livery not opened");
+                self.error = Some(texts::open_shared_error(&e.to_string()));
+            }
         }
     }
 
@@ -3800,6 +3864,7 @@ impl EditorApp {
         let mut save = false;
         let mut export = false;
         let mut send = false;
+        let mut share_it = false;
         let (mut undo, mut redo) = (false, false);
         // A step of the history clicked: so many undos (> 0) or redos (< 0).
         let mut history_jump: Option<i64> = None;
@@ -3866,6 +3931,9 @@ impl EditorApp {
                     }
                     if menu_item(ui, texts::SEND_TO_GAME, "", !busy) {
                         send = true;
+                    }
+                    if menu_item(ui, texts::SHARE, "", true) {
+                        share_it = true;
                     }
                     if menu_item(ui, texts::OPEN_DOC_FOLDER, "", true) {
                         home::reveal(&doc.dir);
@@ -4071,6 +4139,13 @@ impl EditorApp {
         }
         if export || send {
             self.export_doc(send);
+        }
+        if share_it && let Some(dir) = self.doc.as_ref().map(|d| d.dir.clone()) {
+            // What the friend gets is what is on screen.
+            if self.doc.as_ref().is_some_and(|d| d.dirty) {
+                self.save_doc();
+            }
+            self.share_livery(&dir);
         }
         if undo || redo {
             let ctx = ui.ctx().clone();

@@ -35,6 +35,10 @@ pub enum HomeAction {
     BrowseTemplates,
     /// Open the folders dialog.
     Settings,
+    /// Write this livery in one file for a friend.
+    Share(PathBuf),
+    /// Add a livery a friend sent (its file chosen by the app).
+    OpenShared,
 }
 
 enum Dialog {
@@ -163,6 +167,7 @@ enum MenuChoice {
     Open,
     Rename,
     Duplicate,
+    Share,
     Reveal,
     Delete,
 }
@@ -345,6 +350,12 @@ impl Home {
                 {
                     self.import_from_game();
                 }
+                if widgets::button(ui, Some(theme::icon::OPEN_FILE), texts::OPEN_SHARED, false)
+                    .on_hover_text(texts::OPEN_SHARED_HINT)
+                    .clicked()
+                {
+                    *action = HomeAction::OpenShared;
+                }
                 if widgets::button(ui, Some(theme::icon::CAR), texts::BROWSE_TEMPLATES, false)
                     .on_hover_text(texts::BROWSE_TEMPLATES_HINT)
                     .clicked()
@@ -461,6 +472,7 @@ impl Home {
             match c {
                 MenuChoice::Open => *action = HomeAction::Open(dir),
                 MenuChoice::Reveal => reveal(&dir),
+                MenuChoice::Share => *action = HomeAction::Share(dir),
                 MenuChoice::Rename => {
                     self.dialog = Some(Dialog::Rename {
                         dir,
@@ -845,6 +857,13 @@ fn menu(ui: &mut egui::Ui) -> Option<MenuChoice> {
     );
     item(
         ui,
+        theme::icon::SEND,
+        texts::SHARE,
+        false,
+        MenuChoice::Share,
+    );
+    item(
+        ui,
         theme::icon::FOLDER_OPEN,
         texts::SHOW_IN_EXPLORER,
         false,
@@ -1200,6 +1219,10 @@ mod tests {
         opened: Vec<PathBuf>,
         /// Liveries imported from the game, and whether to split them.
         imported: Vec<(PathBuf, bool)>,
+        /// Liveries to send to a friend.
+        shared: Vec<PathBuf>,
+        /// Times "open a livery received" was asked.
+        open_shared: usize,
     }
 
     /// A library with these liveries (all on the BMW) and a templates folder of two cars.
@@ -1226,6 +1249,8 @@ mod tests {
             lib,
             opened: Vec::new(),
             imported: Vec::new(),
+            shared: Vec::new(),
+            open_shared: 0,
         }
     }
 
@@ -1246,6 +1271,8 @@ mod tests {
                         match action {
                             HomeAction::Open(dir) => s.opened.push(dir),
                             HomeAction::Import { dir, split } => s.imported.push((dir, split)),
+                            HomeAction::Share(dir) => s.shared.push(dir),
+                            HomeAction::OpenShared => s.open_shared += 1,
                             _ => {}
                         }
                     }
@@ -1338,6 +1365,29 @@ mod tests {
         button(&h, "Raccoon").click();
         h.run();
         assert_eq!(h.state().opened, [car.join("Raccoon")]);
+        std::fs::remove_dir_all(h.state().lib.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_livery_is_sent_to_a_friend_and_opened_by_them() {
+        let mut h = harness(screen("share", &["Raccoon"]));
+        h.run();
+        card_menu(&mut h, "Raccoon", texts::SHARE);
+        let dir = h.state().lib.join("BMW M4 LMGT3").join("Raccoon");
+        assert_eq!(h.state().shared, std::slice::from_ref(&dir));
+        button(&h, texts::OPEN_SHARED).click();
+        h.run();
+        assert_eq!(h.state().open_shared, 1);
+
+        // What the app then does with the file the user chose: the friend's library gets it.
+        let out = h.state().lib.parent().unwrap().join("Raccoon.zip");
+        lmueditor_core::share::export(&dir, &out).unwrap();
+        let friend = h.state().lib.parent().unwrap().join("ami");
+        let got = lmueditor_core::share::import(&friend, &out, None).unwrap();
+        assert_eq!(got.project.name, "Raccoon");
+        h.state_mut().home.reload(&friend);
+        h.run();
+        button(&h, "Raccoon");
         std::fs::remove_dir_all(h.state().lib.parent().unwrap()).unwrap();
     }
 

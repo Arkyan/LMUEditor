@@ -28,6 +28,7 @@ pub mod psd;
 pub mod pyramid;
 pub mod remarks;
 pub mod settings;
+pub mod share;
 pub mod warp;
 
 pub use project::Project;
