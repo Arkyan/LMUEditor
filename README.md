@@ -35,6 +35,21 @@ duplique, ouvre son dossier ou l'envoie à la corbeille. « Templates » ouvre u
     sources\               logos, polices, scripts, et l'image de base (base.tga)
 ```
 
+### Envoyer une livrée à un ami
+
+« Envoyer à un ami… » (menu « … » d'une carte de l'accueil, ou menu « Fichier » d'une livrée
+ouverte) met toute la livrée dans un seul fichier `.zip` : le projet, ses calques, l'image de
+base, les logos, les dessins et la livrée exportée. Un logo pris ailleurs sur le disque y est
+ajouté (`sources\partage\`), comme une police qui n'est pas l'une des polices habituelles de
+Windows (`sources\polices\`) : l'ami n'a pas besoin des mêmes fichiers. Le template PSD n'y est
+pas (c'est celui du jeu, l'ami l'a), ni la discussion avec Claude. Le message de fin cite les
+fichiers que la livrée utilise mais qui sont introuvables.
+
+L'ami clique « Ouvrir une livrée reçue » sur son accueil et choisit le fichier : la livrée
+rejoint ses livrées (sous `<voiture>\<nom>`, `<nom> (2)` si le nom est pris), avec son template
+retrouvé dans son dossier des templates, et s'ouvre. Il la renvoie de la même façon une fois
+modifiée.
+
 ### Reprendre une livrée du jeu
 
 « Importer du jeu » (accueil) liste les livrées du dossier `UserData\Liveries` du jeu et de ses

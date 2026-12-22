@@ -932,38 +932,45 @@ pub fn font_dirs() -> Vec<PathBuf> {
     dirs
 }
 
+/// Fonts offered for text, as (name shown, file): the usual fonts of each system.
+const FONTS: &[(&str, &str)] = &[
+    ("Arial Black", "ariblk.ttf"),
+    ("Arial Gras", "arialbd.ttf"),
+    ("Arial Gras italique", "arialbi.ttf"),
+    ("Bahnschrift", "bahnschrift.ttf"),
+    ("Impact", "impact.ttf"),
+    ("Segoe UI Black", "seguibl.ttf"),
+    ("Segoe UI Gras", "segoeuib.ttf"),
+    ("Segoe UI Gras italique", "segoeuiz.ttf"),
+    ("Franklin Gothic", "framd.ttf"),
+    ("Trebuchet Gras", "trebucbd.ttf"),
+    ("Verdana Gras", "verdanab.ttf"),
+    ("Tahoma Gras", "tahomabd.ttf"),
+    ("Consolas Gras", "consolab.ttf"),
+    ("Georgia Gras", "georgiab.ttf"),
+    // macOS names its font files differently.
+    ("Arial Black", "Arial Black.ttf"),
+    ("Arial Gras", "Arial Bold.ttf"),
+    ("Arial Gras italique", "Arial Bold Italic.ttf"),
+    ("Impact", "Impact.ttf"),
+    ("Trebuchet Gras", "Trebuchet MS Bold.ttf"),
+    ("Verdana Gras", "Verdana Bold.ttf"),
+    ("Tahoma Gras", "Tahoma Bold.ttf"),
+    ("Georgia Gras", "Georgia Bold.ttf"),
+    // Linux.
+    ("DejaVu Sans Gras", "DejaVuSans-Bold.ttf"),
+    ("DejaVu Sans Condensé Gras", "DejaVuSansCondensed-Bold.ttf"),
+    ("Liberation Sans Gras", "LiberationSans-Bold.ttf"),
+    ("Liberation Sans Gras italique", "LiberationSans-BoldItalic.ttf"),
+];
+
+/// A font file every machine of its system has (`ariblk.ttf`): not worth sharing.
+pub fn is_common_font(file: &str) -> bool {
+    FONTS.iter().any(|(_, f)| f.eq_ignore_ascii_case(file))
+}
+
 /// Fonts offered for text, as (name shown, file), when present on this machine.
 pub fn common_fonts() -> Vec<(&'static str, &'static str)> {
-    const FONTS: &[(&str, &str)] = &[
-        ("Arial Black", "ariblk.ttf"),
-        ("Arial Gras", "arialbd.ttf"),
-        ("Arial Gras italique", "arialbi.ttf"),
-        ("Bahnschrift", "bahnschrift.ttf"),
-        ("Impact", "impact.ttf"),
-        ("Segoe UI Black", "seguibl.ttf"),
-        ("Segoe UI Gras", "segoeuib.ttf"),
-        ("Segoe UI Gras italique", "segoeuiz.ttf"),
-        ("Franklin Gothic", "framd.ttf"),
-        ("Trebuchet Gras", "trebucbd.ttf"),
-        ("Verdana Gras", "verdanab.ttf"),
-        ("Tahoma Gras", "tahomabd.ttf"),
-        ("Consolas Gras", "consolab.ttf"),
-        ("Georgia Gras", "georgiab.ttf"),
-        // macOS names its font files differently.
-        ("Arial Black", "Arial Black.ttf"),
-        ("Arial Gras", "Arial Bold.ttf"),
-        ("Arial Gras italique", "Arial Bold Italic.ttf"),
-        ("Impact", "Impact.ttf"),
-        ("Trebuchet Gras", "Trebuchet MS Bold.ttf"),
-        ("Verdana Gras", "Verdana Bold.ttf"),
-        ("Tahoma Gras", "Tahoma Bold.ttf"),
-        ("Georgia Gras", "Georgia Bold.ttf"),
-        // Linux.
-        ("DejaVu Sans Gras", "DejaVuSans-Bold.ttf"),
-        ("DejaVu Sans Condensé Gras", "DejaVuSansCondensed-Bold.ttf"),
-        ("Liberation Sans Gras", "LiberationSans-Bold.ttf"),
-        ("Liberation Sans Gras italique", "LiberationSans-BoldItalic.ttf"),
-    ];
     let dirs = font_dirs();
     let mut found: Vec<(&str, &str)> = Vec::new();
     for &(name, file) in FONTS {
@@ -3117,7 +3124,14 @@ mod tests {
         if let Kind::Zone { place: pl, .. } = &mut zone.kind {
             pl.rotation = 20.0;
         }
-        assert_eq!(zone.mirror_copy(&p, None).unwrap().placement().unwrap().rotation, -20.0);
+        assert_eq!(
+            zone.mirror_copy(&p, None)
+                .unwrap()
+                .placement()
+                .unwrap()
+                .rotation,
+            -20.0
+        );
 
         // An image stays readable: turned (180° − angle) on the other side, the same on a
         // piece across the axis; or as asked.
