@@ -13,6 +13,7 @@ pub mod fill;
 pub mod fit;
 pub mod folders;
 pub mod game;
+pub mod generate;
 pub mod guess;
 pub mod library;
 pub mod livery;

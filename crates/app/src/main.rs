@@ -5,6 +5,7 @@ mod chat;
 mod chat_panel;
 mod commands;
 mod editing;
+mod generator;
 mod home;
 mod info_panel;
 mod layer_editor;
@@ -271,6 +272,8 @@ struct EditorApp {
     wire_alpha: Option<Option<Arc<Vec<u8>>>>,
     /// New versions on GitHub: the check and its card.
     updater: updater::Updater,
+    /// "Générer une livrée": colours and a look, variants made as concepts.
+    generator: generator::Generator,
 }
 
 /// A path's points on the texture: from its centre, turned with it.
@@ -1606,6 +1609,78 @@ impl EditorApp {
         }
     }
 
+    /// Makes the generator's variants of `brief`, each a concept folder (the first shown), in
+    /// place of the last ones not kept. One undo step.
+    fn generate_livery(&mut self, brief: &lmueditor_core::generate::Brief) {
+        let Some(pieces) = self.pieces.clone() else {
+            self.error = Some(texts::GEN_NO_PIECES.to_owned());
+            return;
+        };
+        let variants = lmueditor_core::generate::generate(
+            brief,
+            generator::VARIANTS,
+            &pieces,
+            self.profile.as_ref().map(|p| &p.profile),
+        );
+        self.record_now();
+        let Some(doc) = &mut self.doc else { return };
+        let (layers, all) = (&mut doc.project.layers, &mut doc.project.folders);
+        // The last variants not kept go: these replace them.
+        let gone: Vec<u32> = all
+            .iter()
+            .filter(|f| f.concept && self.generator.made.contains(&f.id))
+            .flat_map(|f| f.layers.iter().copied())
+            .collect();
+        layers.retain(|l| !gone.contains(&l.id));
+        all.retain(|f| !(f.concept && self.generator.made.contains(&f.id)));
+        // Over the livery's base colours (they would cover it), under all the rest.
+        let mut at = layers
+            .iter()
+            .rposition(|l| {
+                l.visible
+                    && matches!(
+                        l.kind,
+                        Kind::Fill {
+                            piece: None,
+                            area: None,
+                            ..
+                        }
+                    )
+            })
+            .map_or(0, |i| i + 1);
+        let mut id = edit::next_id(layers);
+        self.generator.made.clear();
+        for (i, v) in variants.into_iter().enumerate() {
+            let folder = folders::next_id(all);
+            let mut members = Vec::new();
+            for mut l in v.layers {
+                l.id = id;
+                id += 1;
+                members.push(l.id);
+                layers.insert(at, l);
+                at += 1;
+            }
+            all.push(folders::Folder {
+                id: folder,
+                name: v.name,
+                visible: i == 0,
+                layers: members,
+                concept: true,
+            });
+            self.generator.made.push(folder);
+        }
+        // One concept shown, of all of them (Claude's too).
+        if let Some(&first) = self.generator.made.first() {
+            folders::show_concept(all, first);
+        }
+        doc.edit.selected = None;
+        doc.dirty = true;
+        doc.shown = true;
+        self.tab = SideTab::Livery;
+        self.info = texts::generated(self.generator.made.len());
+        self.record_now();
+    }
+
     /// Looks at a concept (the others hidden), or keeps it as the livery.
     fn handle_concept(&mut self, action: assist::ConceptAction) {
         use assist::ConceptAction as A;
@@ -1620,6 +1695,8 @@ impl EditorApp {
             A::Show(id) => folders::show_concept(&mut doc.project.folders, id),
             A::Keep(id) => {
                 folders::keep_concept(&mut doc.project.layers, &mut doc.project.folders, id);
+                // Kept: the generator's next variants go next to it, not in its place.
+                self.generator.made.clear();
                 if doc
                     .edit
                     .selected
@@ -2459,7 +2536,7 @@ impl EditorApp {
         use livery_panel::LiveryAction as A;
         let layer_change = !matches!(
             action,
-            A::None | A::ImportBase | A::RemoveBase | A::SplitBase
+            A::None | A::ImportBase | A::RemoveBase | A::SplitBase | A::Generate
         );
         match action {
             A::None => {}
@@ -2585,6 +2662,7 @@ impl EditorApp {
             A::ImportBase => self.pick_livery(),
             A::RemoveBase => self.close_livery(ctx),
             A::SplitBase => self.split_base(),
+            A::Generate => self.generator.open = true,
         }
         // A layer selected or added: the piece's highlight would hide its colours.
         if layer_change
@@ -3997,6 +4075,10 @@ impl EditorApp {
                         }
                     }
                     ui.separator();
+                    if menu_item(ui, texts::MENU_GENERATE, "", true) {
+                        layer_action = A::Generate;
+                    }
+                    ui.separator();
                     if menu_item(ui, texts::MENU_DUPLICATE, "Ctrl+D", layer) {
                         edit_action = layer_editor::EditorAction::Duplicate;
                     }
@@ -5023,6 +5105,18 @@ impl eframe::App for EditorApp {
             .exact_size(24.0)
             .show(ui, |ui| self.status_bar(ui));
 
+        if self.doc.is_some() {
+            let palette = self
+                .doc
+                .as_ref()
+                .map(|d| layer_editor::palette(&d.project.layers))
+                .unwrap_or_default();
+            if let generator::GeneratorAction::Generate(brief) = self.generator.ui(&ctx, &palette) {
+                self.generate_livery(&brief);
+            }
+        } else {
+            self.generator.open = false;
+        }
         if let SettingsChange::Folders { game, library } =
             self.settings_window.ui(&ctx, &self.settings)
         {
@@ -6575,6 +6669,189 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A car of two sides (a pair across the axis) and a roof on the axis, 256 texels.
+    fn small_car() -> Pieces {
+        use lmueditor_core::pieces::{MaskSource, Mirror, Piece};
+        let n = 256u32;
+        let mut labels = vec![0u16; (n * n) as usize];
+        let mut pieces = Vec::new();
+        for (id, [x0, y0, x1, y1], mirror) in [
+            (1u16, [20, 20, 236, 100], Mirror::Pair(2)),
+            (2, [20, 156, 236, 236], Mirror::Pair(1)),
+            (3, [80, 110, 176, 146], Mirror::Centered),
+        ] {
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    labels[(y * n + x) as usize] = id;
+                }
+            }
+            pieces.push(Piece {
+                id,
+                bbox: [x0, y0, x1, y1],
+                area: ((x1 - x0) * (y1 - y0)) as u64,
+                mirror,
+                mirror_share: 1.0,
+                materials: [1.0, 0.0, 0.0, 0.0],
+            });
+        }
+        Pieces {
+            size: n,
+            source: MaskSource::MaskLayer(0),
+            axis2: n,
+            axis_score: 1.0,
+            region_layers: Vec::new(),
+            pieces,
+            labels,
+            materials: vec![Material::Paint as u8; (n * n) as usize],
+        }
+    }
+
+    #[test]
+    fn generated_variants_come_as_concepts_and_one_is_kept() {
+        let project: LiveryProject = serde_json::from_value(serde_json::json!({
+            "version": 1, "name": "Essai", "car": "Test",
+            "template": {"file": "t.psd", "path": "t.psd"},
+            "created": "", "modified": "",
+        }))
+        .unwrap();
+        let mut app = EditorApp {
+            pieces: Some(Arc::new(small_car())),
+            ..Default::default()
+        };
+        app.doc = Some(Doc {
+            dir: std::env::temp_dir(),
+            project,
+            dirty: false,
+            shown: true,
+            saved_layers: Vec::new(),
+            saved_folders: Vec::new(),
+            edit: Default::default(),
+            dirty_since: None,
+        });
+        // The user's own logo stays on top of what is generated.
+        app.add_layer(
+            EditLayer {
+                id: 0,
+                name: "mien".into(),
+                visible: true,
+                opacity: 1.0,
+                kind: Kind::Fill {
+                    color: [1, 2, 3],
+                    piece: Some(3),
+                    area: None,
+                },
+                material: None,
+                mirror: None,
+                material_only: false,
+                style: Default::default(),
+            },
+            false,
+        );
+        let concepts = |app: &EditorApp| -> Vec<(u32, bool, usize)> {
+            let doc = app.doc.as_ref().unwrap();
+            doc.project
+                .folders
+                .iter()
+                .filter(|f| f.concept)
+                .map(|f| (f.id, f.visible, f.layers.len()))
+                .collect()
+        };
+        let brief = app.generator.brief();
+        app.generate_livery(&brief);
+        let first = concepts(&app);
+        assert_eq!(first.len(), generator::VARIANTS);
+        assert_eq!(
+            first.iter().filter(|c| c.1).count(),
+            1,
+            "one variant shown at a time"
+        );
+        assert!(first.iter().all(|c| c.2 >= 2));
+        let doc = app.doc.as_ref().unwrap();
+        assert_eq!(doc.project.layers.last().unwrap().name, "mien");
+        // Every layer has its own id.
+        let mut ids: Vec<u32> = doc.project.layers.iter().map(|l| l.id).collect();
+        ids.sort_unstable();
+        ids.dedup();
+        assert_eq!(ids.len(), doc.project.layers.len());
+
+        // Other variants replace these.
+        app.generator.seed += 1;
+        let brief = app.generator.brief();
+        app.generate_livery(&brief);
+        let second = concepts(&app);
+        assert_eq!(second.len(), generator::VARIANTS);
+        let total: usize = second.iter().map(|c| c.2).sum();
+        assert_eq!(app.doc.as_ref().unwrap().project.layers.len(), total + 1);
+
+        // One kept: the others go, and the next ones go next to it.
+        app.handle_concept(assist::ConceptAction::Keep(second[1].0));
+        assert!(concepts(&app).is_empty());
+        let kept = app.doc.as_ref().unwrap().project.layers.len();
+        assert_eq!(kept, second[1].2 + 1);
+        let brief = app.generator.brief();
+        app.generate_livery(&brief);
+        let doc = app.doc.as_ref().unwrap();
+        assert!(doc.project.folders.iter().any(|f| f.id == second[1].0));
+        assert_eq!(concepts(&app).len(), generator::VARIANTS);
+    }
+
+    #[test]
+    fn the_generator_window_asks_for_variants() {
+        let mut h = Harness::builder()
+            .with_size(Vec2::new(900.0, 700.0))
+            .allow_missing_glyphs()
+            .with_context_setup(theme::apply)
+            .build_ui_state(
+                |ui,
+                 g: &mut (
+                    generator::Generator,
+                    Option<lmueditor_core::generate::Brief>,
+                )| {
+                    if let generator::GeneratorAction::Generate(b) = g.0.ui(ui.ctx(), &[[9, 9, 9]])
+                    {
+                        g.1 = Some(b);
+                    }
+                },
+                (
+                    generator::Generator {
+                        open: true,
+                        ..Default::default()
+                    },
+                    None,
+                ),
+            );
+        h.run_steps(2);
+        if let Some(dir) = std::env::var_os("LMUEDITOR_UI_SHOTS") {
+            h.render()
+                .expect("a rendered frame")
+                .save(Path::new(&dir).join("generator.png"))
+                .unwrap();
+        }
+        h.get_by_role_and_label(egui::Role::Button, "Bandes")
+            .click();
+        h.run_steps(2);
+        // The second colour set by hand, the accent left to the generator.
+        h.get_all_by_role_and_label(egui::Role::Button, texts::GEN_AUTO)
+            .next()
+            .unwrap()
+            .click();
+        h.run_steps(2);
+        click_in(&mut h, texts::GEN_GO);
+        let brief = h.state().1.clone().expect("a brief");
+        assert_eq!(brief.look, lmueditor_core::generate::Look::Stripes);
+        assert_eq!(brief.colors.len(), 2);
+        // Asked again: other variants.
+        h.state_mut().0.made = vec![1];
+        h.run_steps(2);
+        click_in(&mut h, texts::GEN_AGAIN);
+        assert_ne!(h.state().1.as_ref().unwrap().seed, brief.seed);
+    }
+
+    fn click_in<S>(h: &mut Harness<'static, S>, label: &str) {
+        h.get_by_role_and_label(egui::Role::Button, label).click();
+        h.run_steps(2);
     }
 
     #[test]

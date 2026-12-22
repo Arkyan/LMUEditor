@@ -53,6 +53,8 @@ pub enum LiveryAction {
     RemoveBase,
     /// Cut the base image into fills and image layers.
     SplitBase,
+    /// Open the livery generator.
+    Generate,
 }
 
 /// Icon of a layer kind.
@@ -224,6 +226,12 @@ pub fn ui(
         ui.label(RichText::new(texts::START_TITLE).font(theme::semibold(13.5)));
         ui.add_space(4.0);
         for (icon, label, hint, a) in [
+            (
+                theme::icon::WAND,
+                texts::START_GENERATE,
+                texts::START_GENERATE_HINT,
+                LiveryAction::Generate,
+            ),
             (
                 theme::icon::FILL,
                 texts::START_BASE,
