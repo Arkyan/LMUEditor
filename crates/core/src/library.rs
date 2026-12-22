@@ -32,7 +32,7 @@ pub const SKIN_STEM: &str = "customskin";
 pub const BASE_STEM: &str = "base";
 /// Side of the thumbnail, in pixels.
 pub const THUMBNAIL_SIZE: u32 = 512;
-const VERSION: u32 = 1;
+pub(crate) const VERSION: u32 = 1;
 
 #[derive(Debug, thiserror::Error)]
 pub enum LibraryError {
@@ -46,6 +46,8 @@ pub enum LibraryError {
     NotAProject(PathBuf),
     #[error("image not written: {0}")]
     Image(String),
+    #[error("archive: {0}")]
+    Archive(String),
 }
 
 /// The template a livery is made for: its file name, and where it was when last opened.
@@ -199,7 +201,7 @@ pub fn safe_name(name: &str) -> String {
 }
 
 /// `<parent>/<name>`, or `<name> (2)`, `(3)`… if taken.
-fn free_dir(parent: &Path, name: &str) -> PathBuf {
+pub(crate) fn free_dir(parent: &Path, name: &str) -> PathBuf {
     let name = safe_name(name);
     let first = parent.join(&name);
     if !first.exists() {
@@ -211,7 +213,7 @@ fn free_dir(parent: &Path, name: &str) -> PathBuf {
         .expect("a free folder name")
 }
 
-fn read(dir: &Path) -> Result<LiveryProject, LibraryError> {
+pub(crate) fn read(dir: &Path) -> Result<LiveryProject, LibraryError> {
     let bytes = match std::fs::read(dir.join(PROJECT_FILE)) {
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -227,7 +229,7 @@ fn read(dir: &Path) -> Result<LiveryProject, LibraryError> {
     Ok(p)
 }
 
-fn write(dir: &Path, project: &LiveryProject) -> Result<(), LibraryError> {
+pub(crate) fn write(dir: &Path, project: &LiveryProject) -> Result<(), LibraryError> {
     std::fs::create_dir_all(dir)?;
     let json =
         serde_json::to_vec_pretty(project).map_err(|e| LibraryError::Format(e.to_string()))?;

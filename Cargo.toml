@@ -24,6 +24,8 @@ toml = "1"
 jiff = "1"
 image = { version = "0.25", default-features = false, features = ["png", "tga", "jpeg", "bmp"] }
 sha2 = "0.11"
+# Sharing a livery with a friend: one .zip file (crates/core/src/share.rs).
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 resvg = "0.50"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

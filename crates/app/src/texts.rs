@@ -523,6 +523,35 @@ pub fn chat_unavailable(e: &str) -> String {
     format!("Claude ne peut pas joindre l'éditeur : {e}")
 }
 
+// --- Sharing a livery with a friend
+pub const SHARE: &str = "Envoyer à un ami…";
+pub const OPEN_SHARED: &str = "Ouvrir une livrée reçue";
+pub const OPEN_SHARED_HINT: &str = "Ouvrir le fichier .zip d'une livrée qu'un ami t'a envoyée (avec « Envoyer à un ami… ») : elle rejoint tes livrées";
+pub const DIALOG_FILTER_SHARE: &str = "Livrée LMUEditor partagée";
+
+pub fn shared(file: &str, missing: &[String]) -> String {
+    if missing.is_empty() {
+        format!("Livrée prête à envoyer : {file}")
+    } else {
+        format!(
+            "Livrée prête à envoyer : {file} (introuvables ici, ton ami ne les aura pas non plus : {})",
+            missing.join(", ")
+        )
+    }
+}
+
+pub fn shared_opened(name: &str) -> String {
+    format!("Livrée reçue ajoutée à tes livrées : {name}")
+}
+
+pub fn shared_error(e: &str) -> String {
+    format!("Livrée non partagée : {e}")
+}
+
+pub fn open_shared_error(e: &str) -> String {
+    format!("Ce fichier ne s'ouvre pas comme une livrée : {e}")
+}
+
 // --- Import from the game
 pub const IMPORT_FROM_GAME: &str = "Importer du jeu";
 pub const IMPORT_FROM_GAME_HINT: &str = "Créer une livrée à partir d'une livrée du dossier UserData\\Liveries du jeu (customskin.tga et sa carte des matières)";
