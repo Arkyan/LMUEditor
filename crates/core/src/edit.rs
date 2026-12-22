@@ -2024,37 +2024,8 @@ pub fn rasterize(
             };
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
-        Kind::Text {
-            text,
-            font,
-            size,
-            color,
-            place,
-            outline,
-            shadow,
-            curve,
-        } => {
-            let f = assets.font(font)?;
-            let drawn = assets.unplaced(&layer.kind, f.clone(), || {
-                let mut img = render_text(&f, text, *size)?;
-                for p in img.pixels_mut() {
-                    p.0[..3].copy_from_slice(color);
-                }
-                // Along its curve first: its contour and its shadow are those of the bent
-                // letters.
-                let (img, centre) = match curve.as_ref().and_then(|c| bent(&img, c)) {
-                    Some((bent, centre)) => (bent, centre),
-                    None => (img, [0.0; 2]),
-                };
-                let natural = (img.width() as f32, img.height() as f32);
-                let (img, sx, sy) = effects(img, *outline, *shadow);
-                Some(Unplaced {
-                    img,
-                    pad: (sx, sy),
-                    natural,
-                    centre,
-                })
-            });
+        Kind::Text { place, .. } => {
+            let drawn = text_drawing(&layer.kind, assets)?;
             let Some(u) = drawn else { return Ok(None) };
             let Some(placed) = put(&u.img, place, u.natural, u.pad, u.centre) else {
                 return Ok(None);
@@ -2287,21 +2258,49 @@ pub fn frame(layer: &EditLayer, assets: &mut Assets) -> Option<(f32, f32, [f32; 
             let (w, h) = image_size(&img, *width);
             Some((w as f32, h as f32, [0.0; 2]))
         }
-        Kind::Text {
-            text,
-            font,
-            size,
-            curve,
-            ..
-        } => {
-            let f = assets.font(font).ok()?;
-            let img = render_text(&f, text, *size)?;
-            match curve.as_ref().and_then(|c| bent(&img, c)) {
-                Some((b, centre)) => Some((b.width() as f32, b.height() as f32, centre)),
-                None => Some((img.width() as f32, img.height() as f32, [0.0; 2])),
-            }
+        Kind::Text { .. } => {
+            let u = text_drawing(&layer.kind, assets).ok()??;
+            Some((u.natural.0, u.natural.1, u.centre))
         }
     }
+}
+
+/// What a text draws before it is placed (contour and shadow included), drawn once for its
+/// letters, font, size, colour, curve and effects.
+fn text_drawing(kind: &Kind, assets: &mut Assets) -> Result<Option<Arc<Unplaced>>, EditError> {
+    let Kind::Text {
+        text,
+        font,
+        size,
+        color,
+        outline,
+        shadow,
+        curve,
+        ..
+    } = kind
+    else {
+        return Ok(None);
+    };
+    let f = assets.font(font)?;
+    Ok(assets.unplaced(kind, f.clone(), || {
+        let mut img = render_text(&f, text, *size)?;
+        for p in img.pixels_mut() {
+            p.0[..3].copy_from_slice(color);
+        }
+        // Along its curve first: its contour and its shadow are those of the bent letters.
+        let (img, centre) = match curve.as_ref().and_then(|c| bent(&img, c)) {
+            Some((bent, centre)) => (bent, centre),
+            None => (img, [0.0; 2]),
+        };
+        let natural = (img.width() as f32, img.height() as f32);
+        let (img, sx, sy) = effects(img, *outline, *shadow);
+        Some(Unplaced {
+            img,
+            pad: (sx, sy),
+            natural,
+            centre,
+        })
+    }))
 }
 
 #[cfg(test)]

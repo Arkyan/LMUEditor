@@ -426,22 +426,31 @@ impl Composite {
             &edits[prefix..edits.len() - suffix],
         );
         let mut dirty: Option<Rect> = None;
-        let mut add = |r: &Raster| {
-            if let Some(b) = r.bbox(self.size) {
-                dirty = Some(dirty.map_or(b, |d| union(d, b)));
-            }
-        };
+        let size = self.size;
+        let mut grow = |b: Rect| dirty = Some(dirty.map_or(b, |d| union(d, b)));
         if old_mid.len() == new_mid.len() {
-            // The same layers, some changed: only those.
+            // The same layers, some changed: only those, where they changed (a stroke being
+            // painted grows near the brush only).
             for (a, b) in old_mid.iter().zip(new_mid) {
-                if !same(a, b) {
-                    add(a);
-                    add(b);
+                if same(a, b) {
+                    continue;
+                }
+                match changed_box(a, b, size) {
+                    Some(r) => r.into_iter().for_each(&mut grow),
+                    None => a
+                        .bbox(size)
+                        .into_iter()
+                        .chain(b.bbox(size))
+                        .for_each(&mut grow),
                 }
             }
         } else {
             // Layers added or removed: all of those between the ones that stayed.
-            old_mid.iter().chain(new_mid).for_each(|r| add(r));
+            old_mid
+                .iter()
+                .chain(new_mid)
+                .filter_map(|r| r.bbox(size))
+                .for_each(grow);
         }
         // Livery layers move the template's stickers above them: all of it changes.
         if self.edits.is_empty() != edits.is_empty() && self.top.is_none() {
@@ -628,6 +637,82 @@ impl Composite {
     }
 }
 
+/// Where two rasters of pixels differ (`Some(None)`: nowhere); `None` for other rasters.
+/// Compares row by row, the part both cover with whole slices.
+fn changed_box(a: &Raster, b: &Raster, size: u32) -> Option<Option<Rect>> {
+    let (
+        Raster::Pixels {
+            x0: ax,
+            y0: ay,
+            w: aw,
+            h: ah,
+            pixels: ap,
+        },
+        Raster::Pixels {
+            x0: bx,
+            y0: by,
+            w: bw,
+            h: bh,
+            pixels: bp,
+        },
+    ) = (a, b)
+    else {
+        return None;
+    };
+    let n = size as i32;
+    let clamp = |v: i32| v.clamp(0, n);
+    let (ux0, ux1) = (
+        clamp((*ax).min(*bx)),
+        clamp((ax + *aw as i32).max(bx + *bw as i32)),
+    );
+    let (uy0, uy1) = (
+        clamp((*ay).min(*by)),
+        clamp((ay + *ah as i32).max(by + *bh as i32)),
+    );
+    // The row of a raster at texture row y, clamped to the texture: (x0, pixels).
+    fn row(n: i32, x0: i32, y0: i32, w: u32, h: u32, px: &[u8], y: i32) -> Option<(i32, &[u8])> {
+        if y < y0 || y >= y0 + h as i32 {
+            return None;
+        }
+        let (s, e) = (x0.clamp(0, n) - x0, (x0 + w as i32).clamp(0, n) - x0);
+        let line = &px[(y - y0) as usize * w as usize * 4..][..w as usize * 4];
+        (s < e).then(|| (x0 + s, &line[s as usize * 4..e as usize * 4]))
+    }
+    let transparent = |p: &[u8]| p[3] == 0;
+    let mut out: Option<Rect> = None;
+    for y in uy0..uy1 {
+        let ra = row(n, *ax, *ay, *aw, *ah, ap, y);
+        let rb = row(n, *bx, *by, *bw, *bh, bp, y);
+        // The texel x of a row, transparent outside it.
+        let at = |r: Option<(i32, &[u8])>, x: i32| -> [u8; 4] {
+            match r {
+                Some((x0, line)) if x >= x0 && ((x - x0) as usize) < line.len() / 4 => {
+                    line[(x - x0) as usize * 4..][..4].try_into().unwrap()
+                }
+                _ => [0; 4],
+            }
+        };
+        let differs = |x: i32| {
+            let (p, q) = (at(ra, x), at(rb, x));
+            p != q && !(transparent(&p) && transparent(&q))
+        };
+        // The same row in both: one comparison.
+        if let (Some((xa, la)), Some((xb, lb))) = (ra, rb)
+            && xa == xb
+            && la == lb
+        {
+            continue;
+        }
+        let Some(first) = (ux0..ux1).find(|&x| differs(x)) else {
+            continue;
+        };
+        let last = (first..ux1).rev().find(|&x| differs(x)).unwrap_or(first);
+        let r = [first as u32, y as u32, last as u32 + 1, y as u32 + 1];
+        out = Some(out.map_or(r, |o| union(o, r)));
+    }
+    Some(out)
+}
+
 fn union(a: Rect, b: Rect) -> Rect {
     [
         a[0].min(b[0]),
@@ -805,6 +890,27 @@ mod tests {
             .set_edits(&cache, vec![square(20), square(40), veil], None)
             .unwrap();
         assert_eq!(dirty, Some([40, 10, 44, 14]));
+    }
+
+    #[test]
+    fn a_stroke_that_grows_changes_only_where_it_grew() {
+        let stroke = |w: u32, dots: &[(u32, u32)]| {
+            let mut pixels = vec![0u8; (w * 8 * 4) as usize];
+            for &(x, y) in dots {
+                pixels[((y * w + x) * 4) as usize..][..4].copy_from_slice(&[9, 9, 9, 255]);
+            }
+            Raster::Pixels {
+                x0: 2,
+                y0: 2,
+                w,
+                h: 8,
+                pixels,
+            }
+        };
+        let a = stroke(8, &[(1, 1)]);
+        let b = stroke(10, &[(1, 1), (9, 3)]);
+        assert_eq!(changed_box(&a, &b, 64), Some(Some([11, 5, 12, 6])));
+        assert_eq!(changed_box(&a, &stroke(10, &[(1, 1)]), 64), Some(None));
     }
 
     #[test]

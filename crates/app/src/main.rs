@@ -5454,7 +5454,8 @@ impl eframe::App for EditorApp {
         self.sync_edits(&ctx);
         // The materials view follows the livery: its layers and their materials, its base
         // image, the template layers shown. Shown or not: hidden, it would come back stale.
-        if self.doc.is_some() && self.viewer.has_overlay(Overlay::Materials) {
+        // Once a drag is over: rebuilt at each frame of it, the whole map would make it lag.
+        if idle && self.doc.is_some() && self.viewer.has_overlay(Overlay::Materials) {
             let now = self.snapshot();
             if self.materials_of != now {
                 self.viewer.drop_overlay(Overlay::Materials);
