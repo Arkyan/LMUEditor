@@ -326,15 +326,22 @@ pub fn export(
 ) -> Result<(PathBuf, PathBuf), ExportError> {
     std::fs::create_dir_all(dir)?;
     let size = frozen.size;
-    let rgb = frozen.export_rgb(&cache.layers);
-    let materials = region_map(frozen, cache, pieces, base_materials, default_visible, uses)?;
-    let region: Vec<u8> = materials
-        .par_iter()
-        .flat_map_iter(|&v| region_color(Material::from_u8(v)))
-        .collect();
     let (skin_path, region_path) = (dir.join(SKIN_FILE), dir.join(REGION_FILE));
-    write_tga(&skin_path, size, &rgb)?;
-    write_tga(&region_path, size, &region)?;
+    // The texture and the region map side by side, each written as soon as it is made.
+    let (skin, region) = rayon::join(
+        || write_tga(&skin_path, size, &frozen.export_rgb(&cache.layers)),
+        || -> Result<(), ExportError> {
+            let materials =
+                region_map(frozen, cache, pieces, base_materials, default_visible, uses)?;
+            let region: Vec<u8> = materials
+                .par_iter()
+                .flat_map_iter(|&v| region_color(Material::from_u8(v)))
+                .collect();
+            Ok(write_tga(&region_path, size, &region)?)
+        },
+    );
+    skin?;
+    region?;
     Ok((skin_path, region_path))
 }
 
