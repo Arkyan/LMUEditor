@@ -2332,7 +2332,7 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 
 [[package]]
 name = "lmueditor-app"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "base64",
  "eframe",
@@ -2354,7 +2354,7 @@ dependencies = [
 
 [[package]]
 name = "lmueditor-core"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ab_glyph",
  "flate2",
@@ -2374,7 +2374,7 @@ dependencies = [
 
 [[package]]
 name = "lmueditor-mcp"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "axum",
  "base64",
