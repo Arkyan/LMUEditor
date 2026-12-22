@@ -1,5 +1,6 @@
 //! Everything the editor does, independent of any user interface.
 
+pub mod actions;
 pub mod annotations;
 pub mod border;
 pub mod cache;

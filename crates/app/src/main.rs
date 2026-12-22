@@ -7,6 +7,7 @@ mod commands;
 mod editing;
 mod home;
 mod info_panel;
+mod actions_window;
 mod layer_editor;
 mod layer_names;
 mod layers_panel;
@@ -186,6 +187,8 @@ enum SideTab {
 struct EditorApp {
     settings: Settings,
     settings_window: settings_window::SettingsWindow,
+    /// The ready-made actions (a colour everywhere, a liseré, the number, the sponsors).
+    actions_window: actions_window::ActionsWindow,
     templates: templates_panel::TemplatesPanel,
     /// Template browser shown as a dialog (when a template is already open).
     browser_open: bool,
@@ -3865,6 +3868,7 @@ impl EditorApp {
         let mut export = false;
         let mut send = false;
         let mut share_it = false;
+        let mut open_action: Option<actions_window::Tab> = None;
         let (mut undo, mut redo) = (false, false);
         // A step of the history clicked: so many undos (> 0) or redos (< 0).
         let mut history_jump: Option<i64> = None;
@@ -4005,6 +4009,24 @@ impl EditorApp {
                     }
                 });
             }
+            // ---- Actions: what is done again and again, in one click, without Claude.
+            if self.doc.is_some() {
+                let m = menu_title(ui, texts::MENU_ACTIONS);
+                egui::Popup::menu(&m).show(|ui| {
+                    ui.set_width(250.0);
+                    use actions_window::Tab;
+                    for (label, tab) in [
+                        (texts::ACTION_RECOLOR_MENU, Tab::Recolor),
+                        (texts::ACTION_BORDER_MENU, Tab::Border),
+                        (texts::ACTION_NUMBER_MENU, Tab::Number),
+                        (texts::ACTION_SPONSORS_MENU, Tab::Sponsors),
+                    ] {
+                        if menu_item(ui, label, "", true) {
+                            open_action = Some(tab);
+                        }
+                    }
+                });
+            }
             // ---- Affichage
             if self.project.is_some() {
                 self.view_menu(ui);
@@ -4139,6 +4161,9 @@ impl EditorApp {
         }
         if export || send {
             self.export_doc(send);
+        }
+        if let Some(tab) = open_action {
+            self.actions_window.show(tab, self.settings.logos_dir());
         }
         if share_it && let Some(dir) = self.doc.as_ref().map(|d| d.dir.clone()) {
             // What the friend gets is what is on screen.
@@ -5039,6 +5064,7 @@ impl eframe::App for EditorApp {
             self.templates
                 .reload(self.settings.game.templates.as_deref());
         }
+        self.actions_ui(&ctx);
         self.browser_dialog(&ctx);
         self.help_popup(&ctx);
         self.updater.poll(&ctx);

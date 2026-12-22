@@ -1213,6 +1213,93 @@ pub const QUICK_REVIEW_HINT: &str =
     "Lisibilité, alignements, raccords entre les pièces : ses remarques s'affichent sur le plan.";
 pub const QUICK_REVIEW_TEXT: &str = "Relis ma livrée et note tes remarques sur le plan : lisibilité des logos et des textes, alignements, raccords entre les pièces, miroir gauche / droite, matières.";
 
+// --- Ready-made actions (plain rules, no Claude)
+pub const MENU_ACTIONS: &str = "Actions";
+pub const ACTIONS_TITLE: &str = "Actions toutes prêtes";
+pub const ACTION_RECOLOR: &str = "Couleur";
+pub const ACTION_BORDER: &str = "Liseré";
+pub const ACTION_NUMBER: &str = "Numéro";
+pub const ACTION_SPONSORS: &str = "Sponsors";
+pub const ACTION_RECOLOR_MENU: &str = "Changer une couleur partout…";
+pub const ACTION_BORDER_MENU: &str = "Liseré autour de la pièce…";
+pub const ACTION_NUMBER_MENU: &str = "Placer le numéro…";
+pub const ACTION_SPONSORS_MENU: &str = "Placer les sponsors…";
+pub const ACTION_APPLY: &str = "Appliquer";
+pub const ACTION_RECOLOR_HINT: &str = "Remplace une couleur de la livrée par une autre dans tous les calques : aplats, zones, liserés, textes, contours, dégradés, motifs. Un seul Ctrl+Z annule tout.";
+pub const ACTION_RECOLOR_EMPTY: &str = "La livrée n'a encore aucune couleur à changer.";
+pub const ACTION_RECOLOR_FROM: &str = "Couleur à remplacer";
+pub const ACTION_RECOLOR_TO: &str = "Nouvelle couleur";
+pub const ACTION_RECOLOR_TOLERANCE: &str = "Couleurs proches";
+pub const ACTION_RECOLOR_TOLERANCE_HINT: &str = "0 : cette couleur exactement. Plus haut, les nuances proches changent aussi et gardent leur écart (une teinte plus claire reste plus claire).";
+pub const ACTION_BORDER_HINT: &str = "Un liseré le long des bords de la pièce sélectionnée, dans la couleur de la livrée qui ressort le mieux sur la pièce.";
+pub const ACTION_STYLE: &str = "Style";
+pub const ACTION_BORDER_SIMPLE: &str = "Simple";
+pub const ACTION_BORDER_DOUBLE: &str = "Double";
+pub const ACTION_BORDER_WIDE: &str = "Large avec filet";
+pub const ACTION_WIDTH: &str = "Épaisseur";
+pub const ACTION_EDGES: &str = "Bords suivis";
+pub const ACTION_EDGES_OUTER: &str = "Contour";
+pub const ACTION_EDGES_ALL: &str = "Tous";
+pub const ACTION_EDGES_HOLES: &str = "Ouvertures";
+pub const ACTION_COLOR_AUTO: &str = "Couleur automatique";
+pub const ACTION_COLOR_AUTO_HINT: &str = "La couleur de la livrée qui ressort le plus sur son fond (blanc ou noir si aucune ne ressort assez).";
+pub const ACTION_BOTH_SIDES: &str = "Des deux côtés de la voiture";
+pub const ACTION_NUMBER_HINT: &str = "Le numéro sur la plus grande place libre du flanc (la portière en général), copié de l'autre côté, et sur le dessus (toit ou capot), lisible depuis la gauche. Il évite les logos et les stickers du template.";
+pub const ACTION_NUMBER_FIELD: &str = "Numéro";
+pub const ACTION_FONT: &str = "Police";
+pub const ACTION_NUMBER_BACK: &str = "Fond";
+pub const ACTION_BACK_PLATE: &str = "Plaque";
+pub const ACTION_BACK_DISC: &str = "Rond";
+pub const ACTION_BACK_NONE: &str = "Aucun";
+pub const ACTION_NUMBER_SIDES: &str = "Sur les flancs";
+pub const ACTION_NUMBER_TOP: &str = "Sur le dessus (toit ou capot)";
+pub const ACTION_SPONSORS_HINT: &str = "Cochez les logos dans l'ordre d'importance : le premier prend la plus grande place libre, les suivants les places qui restent, chacun aussi grand qu'il tient. Ceux des flancs sont copiés de l'autre côté.";
+pub const ACTION_SPONSORS_EMPTY: &str = "Votre bibliothèque de logos est vide : ajoutez-en dans l'onglet « Logos », ou choisissez des fichiers.";
+pub const ACTION_SPONSORS_FILES: &str = "Choisir des fichiers…";
+pub const NUMBER_FOLDER: &str = "Numéro";
+pub const SPONSORS_FOLDER: &str = "Sponsors";
+pub const ACTION_NO_ROOM: &str = "Aucune place libre assez grande : déplacez ou réduisez des logos, puis réessayez.";
+
+pub fn action_piece(name: &str) -> String {
+    format!("Pièce : {name}")
+}
+
+pub fn sponsor_main(name: &str) -> String {
+    format!("1. {name} (principal)")
+}
+
+pub fn sponsors_apply(n: usize) -> String {
+    match n {
+        0 => "Placer les sponsors".to_owned(),
+        1 => "Placer 1 logo".to_owned(),
+        n => format!("Placer {n} logos"),
+    }
+}
+
+pub fn recolored(n: usize) -> String {
+    match n {
+        0 => "Aucun calque n'utilise cette couleur.".to_owned(),
+        1 => "Couleur changée dans 1 calque.".to_owned(),
+        n => format!("Couleur changée dans {n} calques."),
+    }
+}
+
+pub fn sponsors_placed(placed: usize, skipped: usize) -> String {
+    let mut s = match placed {
+        0 => "Aucun logo posé.".to_owned(),
+        1 => "1 logo posé, dans le dossier « Sponsors ».".to_owned(),
+        n => format!("{n} logos posés, dans le dossier « Sponsors »."),
+    };
+    if skipped > 0 {
+        s.push_str(&format!(" {skipped} sans place libre assez grande."));
+    }
+    s
+}
+
+pub fn action_error(e: &str) -> String {
+    format!("L'action n'a pas pu se faire : {e}")
+}
+
 // --- Updates
 pub const MENU_CHECK_UPDATES: &str = "Rechercher les mises à jour…";
 pub const UPDATE_CHECKING: &str = "Recherche d'une nouvelle version…";

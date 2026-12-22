@@ -255,6 +255,26 @@ l'autre flanc, identique sur une pièce qui fait le tour de la voiture ou qui es
 pare-chocs, capot, toit), comme les logos du côté droit de la livrée BMW du skill. « Sens »
 force l'un ou l'autre ; « Séparer la copie » en fait un calque à part, à retoucher à la main.
 
+**Actions toutes prêtes** (menu « Actions », livrée ouverte) : ce qu'on refait souvent, en un
+clic, par de simples règles (sans Claude, hors ligne, instantané) ; chacune s'annule d'un
+seul `Ctrl+Z` (`crates/core/src/actions.rs`).
+
+- **Changer une couleur partout** : une couleur de la livrée en devient une autre dans tous
+  les calques (aplats, zones, liserés, tracés, textes, contours, ombres, dégradés, motifs).
+  « Couleurs proches » change aussi les nuances voisines en gardant leur écart.
+- **Liseré autour de la pièce** sélectionnée : simple, double (le fond de la pièce entre deux
+  bandes) ou large avec un filet, sur son contour, tous ses bords ou ses ouvertures, des deux
+  côtés de la voiture. Sa couleur est par défaut celle de la livrée qui ressort le plus sur la
+  pièce (contraste WCAG ; blanc ou noir si aucune ne ressort).
+- **Placer le numéro** : sur la plus grande place libre des flancs (la portière en général,
+  d'après le profil quand il nomme les pièces), copié de l'autre côté, et sur le dessus (toit
+  ou capot, sur l'axe, lisible depuis la gauche), sur une plaque, un rond ou seul (avec un
+  contour s'il ressort mal). Il évite les logos et textes déjà posés et les stickers du template.
+- **Placer les sponsors** : les logos cochés de la bibliothèque (ou des fichiers), dans l'ordre
+  d'importance : chacun va sur la place libre où il est dessiné le plus grand, avec la marge
+  habituelle, copié de l'autre côté s'il est sur un flanc ; ils ne se chevauchent pas. Ils
+  vont dans un dossier « Sponsors » (le numéro dans « Numéro »).
+
 **Retirer le carbone du template** : sur la pièce sélectionnée, « Retirer le carbone »
 (inspecteur, sous ses matières) fait de tout son carbone de la peinture ; pour un bout de pièce,
 « Ajouter › Gomme à carbone » pose une zone invisible, à placer, étirer et tourner comme
