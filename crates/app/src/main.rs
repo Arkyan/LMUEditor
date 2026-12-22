@@ -1944,8 +1944,7 @@ impl EditorApp {
         ) {
             Ok(Some(rect)) => {
                 if let Ok(c) = composite.read() {
-                    let tiles = c.image.tiles_in(rect);
-                    self.viewer.update(ctx, &c.image, &tiles);
+                    self.viewer.update_rect(ctx, &c.image, rect);
                 }
             }
             Ok(None) => {}

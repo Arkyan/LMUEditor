@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, Pos2, Rect, Sense, Stroke, TextureOptions, Vec2};
 use lmueditor_core::overlays::Overlay;
-use lmueditor_core::pyramid::{Pyramid, TILE};
+use lmueditor_core::pyramid::{Pyramid, Rect as TexRect, TILE};
 
 use crate::theme;
 
@@ -41,6 +41,53 @@ impl TileSet {
         };
         s.upload(ctx, p, &p.all_tiles());
         s
+    }
+
+    /// Sends the part of `rect` (level-0 texels) of every level: only the texels that changed,
+    /// not whole tiles (a logo being dragged touches a few hundred texels of each).
+    fn upload_rect(&mut self, ctx: &egui::Context, p: &Pyramid, rect: TexRect) {
+        for level in 0..p.levels.len() {
+            let ls = p.level_size(level);
+            let t = TILE.min(ls);
+            let f = 1u32 << level;
+            // Each texel of a level comes from 2^level texels of level 0.
+            let [x0, y0, x1, y1] = [
+                rect[0] / f,
+                rect[1] / f,
+                rect[2].div_ceil(f).min(ls),
+                rect[3].div_ceil(f).min(ls),
+            ];
+            if x0 >= x1 || y0 >= y1 {
+                continue;
+            }
+            let n = (ls / t) as usize;
+            for ty in y0 / t..y1.div_ceil(t) {
+                for tx in x0 / t..x1.div_ceil(t) {
+                    let slot = &mut self.tiles[level][ty as usize * n + tx as usize];
+                    let (sx0, sy0) = (x0.max(tx * t), y0.max(ty * t));
+                    let (sx1, sy1) = (x1.min((tx + 1) * t), y1.min((ty + 1) * t));
+                    let whole =
+                        (sx0, sy0, sx1, sy1) == (tx * t, ty * t, (tx + 1) * t, (ty + 1) * t);
+                    let Some(h) = slot.as_mut().filter(|_| !whole) else {
+                        self.upload(ctx, p, &[(level, tx, ty)]);
+                        continue;
+                    };
+                    let (w, hh) = ((sx1 - sx0) as usize, (sy1 - sy0) as usize);
+                    let mut bytes = Vec::with_capacity(w * hh * 4);
+                    let src = &p.levels[level];
+                    for y in sy0..sy1 {
+                        let o = (y as usize * ls as usize + sx0 as usize) * 4;
+                        bytes.extend_from_slice(&src[o..o + w * 4]);
+                    }
+                    let image = egui::ColorImage::from_rgba_unmultiplied([w, hh], &bytes);
+                    h.set_partial(
+                        [(sx0 - tx * t) as usize, (sy0 - ty * t) as usize],
+                        image,
+                        TEX_OPTIONS,
+                    );
+                }
+            }
+        }
     }
 
     fn upload(&mut self, ctx: &egui::Context, p: &Pyramid, tiles: &[(usize, u32, u32)]) {
@@ -278,6 +325,13 @@ impl Viewer {
     pub fn update(&mut self, ctx: &egui::Context, image: &Pyramid, tiles: &[(usize, u32, u32)]) {
         if let Some(b) = &mut self.base {
             b.upload(ctx, image, tiles);
+        }
+    }
+
+    /// Sends the texels of `rect` (level 0, and the same area of the smaller levels) again.
+    pub fn update_rect(&mut self, ctx: &egui::Context, image: &Pyramid, rect: TexRect) {
+        if let Some(b) = &mut self.base {
+            b.upload_rect(ctx, image, rect);
         }
     }
 

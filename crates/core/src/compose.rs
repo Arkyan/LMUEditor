@@ -404,18 +404,44 @@ impl Composite {
         edits: Vec<Arc<Raster>>,
         pieces: Option<Arc<Pieces>>,
     ) -> Result<Option<Rect>, PsdError> {
-        // From the first layer that differs, everything above may look different.
-        let first = self
+        // A texel is composed from the layers over it alone: it changes only under a layer that
+        // changed (where it was, where it is now). The layers above that stay as they were
+        // don't widen the area: dragging a logo under a fill of a whole piece redraws the logo's
+        // box, not the piece.
+        let same = |a: &Arc<Raster>, b: &Arc<Raster>| Arc::ptr_eq(a, b) || a == b;
+        let prefix = self
             .edits
             .iter()
             .zip(&edits)
-            .position(|(a, b)| !Arc::ptr_eq(a, b) && a != b)
-            .unwrap_or(self.edits.len().min(edits.len()));
+            .take_while(|(a, b)| same(a, b))
+            .count();
+        let suffix = self.edits[prefix..]
+            .iter()
+            .rev()
+            .zip(edits[prefix..].iter().rev())
+            .take_while(|(a, b)| same(a, b))
+            .count();
+        let (old_mid, new_mid) = (
+            &self.edits[prefix..self.edits.len() - suffix],
+            &edits[prefix..edits.len() - suffix],
+        );
         let mut dirty: Option<Rect> = None;
-        for r in self.edits[first..].iter().chain(&edits[first..]) {
+        let mut add = |r: &Raster| {
             if let Some(b) = r.bbox(self.size) {
                 dirty = Some(dirty.map_or(b, |d| union(d, b)));
             }
+        };
+        if old_mid.len() == new_mid.len() {
+            // The same layers, some changed: only those.
+            for (a, b) in old_mid.iter().zip(new_mid) {
+                if !same(a, b) {
+                    add(a);
+                    add(b);
+                }
+            }
+        } else {
+            // Layers added or removed: all of those between the ones that stayed.
+            old_mid.iter().chain(new_mid).for_each(|r| add(r));
         }
         // Livery layers move the template's stickers above them: all of it changes.
         if self.edits.is_empty() != edits.is_empty() && self.top.is_none() {
@@ -729,6 +755,56 @@ mod tests {
         over(&mut d, &[255, 255, 255, 128]);
         assert!((127..=129).contains(&d[0]), "{d:?}");
         assert_eq!(d[3], 255);
+    }
+
+    #[test]
+    fn moving_a_layer_under_others_redraws_only_where_it_was_and_is() {
+        let n = 64;
+        let cache = LayerCache {
+            dir: std::env::temp_dir(),
+            header: crate::PsdHeader {
+                channels: 4,
+                width: n,
+                height: n,
+            },
+            layers: Vec::new(),
+            reused: true,
+        };
+        let square = |x0| {
+            Arc::new(Raster::Pixels {
+                x0,
+                y0: 10,
+                w: 4,
+                h: 4,
+                pixels: vec![200; 4 * 4 * 4],
+            })
+        };
+        // Half transparent over the whole texture, above the square.
+        let veil = Arc::new(Raster::Pixels {
+            x0: 0,
+            y0: 0,
+            w: n,
+            h: n,
+            pixels: [0, 0, 255, 100].repeat((n * n) as usize),
+        });
+        let mut c = Composite::new(&cache, n, Vec::new()).unwrap();
+        c.set_edits(&cache, vec![square(5), veil.clone()], None)
+            .unwrap();
+        let dirty = c
+            .set_edits(&cache, vec![square(20), veil.clone()], None)
+            .unwrap();
+        assert_eq!(dirty, Some([5, 10, 24, 14]));
+        // The same as composed from scratch.
+        let mut fresh = Composite::new(&cache, n, Vec::new()).unwrap();
+        fresh
+            .set_edits(&cache, vec![square(20), veil.clone()], None)
+            .unwrap();
+        assert!(c.image.levels == fresh.image.levels);
+        // A layer added: from it up.
+        let dirty = c
+            .set_edits(&cache, vec![square(20), square(40), veil], None)
+            .unwrap();
+        assert_eq!(dirty, Some([40, 10, 44, 14]));
     }
 
     #[test]
