@@ -36,3 +36,8 @@ opt-level = 1
 
 [profile.dev.package."*"]
 opt-level = 3
+
+# The pixel work (composing, drawing layers) is in the core: as fast in `cargo run` as in a
+# release, or the view lags when nothing else does.
+[profile.dev.package.lmueditor-core]
+opt-level = 3

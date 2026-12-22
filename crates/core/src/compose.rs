@@ -404,18 +404,53 @@ impl Composite {
         edits: Vec<Arc<Raster>>,
         pieces: Option<Arc<Pieces>>,
     ) -> Result<Option<Rect>, PsdError> {
-        // From the first layer that differs, everything above may look different.
-        let first = self
+        // A texel is composed from the layers over it alone: it changes only under a layer that
+        // changed (where it was, where it is now). The layers above that stay as they were
+        // don't widen the area: dragging a logo under a fill of a whole piece redraws the logo's
+        // box, not the piece.
+        let same = |a: &Arc<Raster>, b: &Arc<Raster>| Arc::ptr_eq(a, b) || a == b;
+        let prefix = self
             .edits
             .iter()
             .zip(&edits)
-            .position(|(a, b)| !Arc::ptr_eq(a, b) && a != b)
-            .unwrap_or(self.edits.len().min(edits.len()));
+            .take_while(|(a, b)| same(a, b))
+            .count();
+        let suffix = self.edits[prefix..]
+            .iter()
+            .rev()
+            .zip(edits[prefix..].iter().rev())
+            .take_while(|(a, b)| same(a, b))
+            .count();
+        let (old_mid, new_mid) = (
+            &self.edits[prefix..self.edits.len() - suffix],
+            &edits[prefix..edits.len() - suffix],
+        );
         let mut dirty: Option<Rect> = None;
-        for r in self.edits[first..].iter().chain(&edits[first..]) {
-            if let Some(b) = r.bbox(self.size) {
-                dirty = Some(dirty.map_or(b, |d| union(d, b)));
+        let size = self.size;
+        let mut grow = |b: Rect| dirty = Some(dirty.map_or(b, |d| union(d, b)));
+        if old_mid.len() == new_mid.len() {
+            // The same layers, some changed: only those, where they changed (a stroke being
+            // painted grows near the brush only).
+            for (a, b) in old_mid.iter().zip(new_mid) {
+                if same(a, b) {
+                    continue;
+                }
+                match changed_box(a, b, size) {
+                    Some(r) => r.into_iter().for_each(&mut grow),
+                    None => a
+                        .bbox(size)
+                        .into_iter()
+                        .chain(b.bbox(size))
+                        .for_each(&mut grow),
+                }
             }
+        } else {
+            // Layers added or removed: all of those between the ones that stayed.
+            old_mid
+                .iter()
+                .chain(new_mid)
+                .filter_map(|r| r.bbox(size))
+                .for_each(grow);
         }
         // Livery layers move the template's stickers above them: all of it changes.
         if self.edits.is_empty() != edits.is_empty() && self.top.is_none() {
@@ -602,6 +637,82 @@ impl Composite {
     }
 }
 
+/// Where two rasters of pixels differ (`Some(None)`: nowhere); `None` for other rasters.
+/// Compares row by row, the part both cover with whole slices.
+fn changed_box(a: &Raster, b: &Raster, size: u32) -> Option<Option<Rect>> {
+    let (
+        Raster::Pixels {
+            x0: ax,
+            y0: ay,
+            w: aw,
+            h: ah,
+            pixels: ap,
+        },
+        Raster::Pixels {
+            x0: bx,
+            y0: by,
+            w: bw,
+            h: bh,
+            pixels: bp,
+        },
+    ) = (a, b)
+    else {
+        return None;
+    };
+    let n = size as i32;
+    let clamp = |v: i32| v.clamp(0, n);
+    let (ux0, ux1) = (
+        clamp((*ax).min(*bx)),
+        clamp((ax + *aw as i32).max(bx + *bw as i32)),
+    );
+    let (uy0, uy1) = (
+        clamp((*ay).min(*by)),
+        clamp((ay + *ah as i32).max(by + *bh as i32)),
+    );
+    // The row of a raster at texture row y, clamped to the texture: (x0, pixels).
+    fn row(n: i32, x0: i32, y0: i32, w: u32, h: u32, px: &[u8], y: i32) -> Option<(i32, &[u8])> {
+        if y < y0 || y >= y0 + h as i32 {
+            return None;
+        }
+        let (s, e) = (x0.clamp(0, n) - x0, (x0 + w as i32).clamp(0, n) - x0);
+        let line = &px[(y - y0) as usize * w as usize * 4..][..w as usize * 4];
+        (s < e).then(|| (x0 + s, &line[s as usize * 4..e as usize * 4]))
+    }
+    let transparent = |p: &[u8]| p[3] == 0;
+    let mut out: Option<Rect> = None;
+    for y in uy0..uy1 {
+        let ra = row(n, *ax, *ay, *aw, *ah, ap, y);
+        let rb = row(n, *bx, *by, *bw, *bh, bp, y);
+        // The texel x of a row, transparent outside it.
+        let at = |r: Option<(i32, &[u8])>, x: i32| -> [u8; 4] {
+            match r {
+                Some((x0, line)) if x >= x0 && ((x - x0) as usize) < line.len() / 4 => {
+                    line[(x - x0) as usize * 4..][..4].try_into().unwrap()
+                }
+                _ => [0; 4],
+            }
+        };
+        let differs = |x: i32| {
+            let (p, q) = (at(ra, x), at(rb, x));
+            p != q && !(transparent(&p) && transparent(&q))
+        };
+        // The same row in both: one comparison.
+        if let (Some((xa, la)), Some((xb, lb))) = (ra, rb)
+            && xa == xb
+            && la == lb
+        {
+            continue;
+        }
+        let Some(first) = (ux0..ux1).find(|&x| differs(x)) else {
+            continue;
+        };
+        let last = (first..ux1).rev().find(|&x| differs(x)).unwrap_or(first);
+        let r = [first as u32, y as u32, last as u32 + 1, y as u32 + 1];
+        out = Some(out.map_or(r, |o| union(o, r)));
+    }
+    Some(out)
+}
+
 fn union(a: Rect, b: Rect) -> Rect {
     [
         a[0].min(b[0]),
@@ -729,6 +840,77 @@ mod tests {
         over(&mut d, &[255, 255, 255, 128]);
         assert!((127..=129).contains(&d[0]), "{d:?}");
         assert_eq!(d[3], 255);
+    }
+
+    #[test]
+    fn moving_a_layer_under_others_redraws_only_where_it_was_and_is() {
+        let n = 64;
+        let cache = LayerCache {
+            dir: std::env::temp_dir(),
+            header: crate::PsdHeader {
+                channels: 4,
+                width: n,
+                height: n,
+            },
+            layers: Vec::new(),
+            reused: true,
+        };
+        let square = |x0| {
+            Arc::new(Raster::Pixels {
+                x0,
+                y0: 10,
+                w: 4,
+                h: 4,
+                pixels: vec![200; 4 * 4 * 4],
+            })
+        };
+        // Half transparent over the whole texture, above the square.
+        let veil = Arc::new(Raster::Pixels {
+            x0: 0,
+            y0: 0,
+            w: n,
+            h: n,
+            pixels: [0, 0, 255, 100].repeat((n * n) as usize),
+        });
+        let mut c = Composite::new(&cache, n, Vec::new()).unwrap();
+        c.set_edits(&cache, vec![square(5), veil.clone()], None)
+            .unwrap();
+        let dirty = c
+            .set_edits(&cache, vec![square(20), veil.clone()], None)
+            .unwrap();
+        assert_eq!(dirty, Some([5, 10, 24, 14]));
+        // The same as composed from scratch.
+        let mut fresh = Composite::new(&cache, n, Vec::new()).unwrap();
+        fresh
+            .set_edits(&cache, vec![square(20), veil.clone()], None)
+            .unwrap();
+        assert!(c.image.levels == fresh.image.levels);
+        // A layer added: from it up.
+        let dirty = c
+            .set_edits(&cache, vec![square(20), square(40), veil], None)
+            .unwrap();
+        assert_eq!(dirty, Some([40, 10, 44, 14]));
+    }
+
+    #[test]
+    fn a_stroke_that_grows_changes_only_where_it_grew() {
+        let stroke = |w: u32, dots: &[(u32, u32)]| {
+            let mut pixels = vec![0u8; (w * 8 * 4) as usize];
+            for &(x, y) in dots {
+                pixels[((y * w + x) * 4) as usize..][..4].copy_from_slice(&[9, 9, 9, 255]);
+            }
+            Raster::Pixels {
+                x0: 2,
+                y0: 2,
+                w,
+                h: 8,
+                pixels,
+            }
+        };
+        let a = stroke(8, &[(1, 1)]);
+        let b = stroke(10, &[(1, 1), (9, 3)]);
+        assert_eq!(changed_box(&a, &b, 64), Some(Some([11, 5, 12, 6])));
+        assert_eq!(changed_box(&a, &stroke(10, &[(1, 1)]), 64), Some(None));
     }
 
     #[test]

@@ -890,6 +890,36 @@ pub struct Assets {
     svgs: HashMap<PathBuf, Arc<resvg::usvg::Tree>>,
     /// Distances to the edges of a piece, for borders: (piece, edges).
     distances: HashMap<(u16, crate::border::Edges), Option<Arc<crate::border::Distances>>>,
+    /// What images and texts draw before they are placed (contour and shadow included), by
+    /// their kind without its placement and the source they were drawn from (kept, so that its
+    /// address is not reused): moving or turning one does not draw it again.
+    unplaced: Vec<(Kind, Source, Arc<Unplaced>)>,
+}
+
+/// An image or a text drawn, not placed yet: the image with its contour and shadow, how much
+/// they move its centre, its size without them, and where its middle is from the layer's
+/// centre.
+struct Unplaced {
+    img: image::RgbaImage,
+    pad: (f32, f32),
+    natural: (f32, f32),
+    centre: [f32; 2],
+}
+
+/// What an [`Unplaced`] was drawn from: a scaled image, a font.
+type Source = Arc<dyn std::any::Any + Send + Sync>;
+
+/// A kind with its placement set aside: what the drawing depends on.
+fn unplaced_key(kind: &Kind) -> Kind {
+    let mut k = kind.clone();
+    if let Kind::Image { place, .. } | Kind::Text { place, .. } = &mut k {
+        place.x = 0.0;
+        place.y = 0.0;
+        place.rotation = 0.0;
+        place.clip = Clip::Pieces;
+        place.warp = Warp::default();
+    }
+    k
 }
 
 /// Folders searched for a font given by file name.
@@ -988,6 +1018,30 @@ impl Assets {
             dir: dir.to_path_buf(),
             ..Default::default()
         }
+    }
+
+    /// The drawing of `kind` from `source`, drawn by `draw` the first time.
+    fn unplaced(
+        &mut self,
+        kind: &Kind,
+        source: Source,
+        draw: impl FnOnce() -> Option<Unplaced>,
+    ) -> Option<Arc<Unplaced>> {
+        let key = unplaced_key(kind);
+        if let Some((_, _, u)) = self
+            .unplaced
+            .iter()
+            .find(|(k, s, _)| Arc::ptr_eq(s, &source) && *k == key)
+        {
+            return Some(u.clone());
+        }
+        let u = Arc::new(draw()?);
+        // The layers being edited: a few are enough.
+        if self.unplaced.len() >= 16 {
+            self.unplaced.remove(0);
+        }
+        self.unplaced.push((key, source, u.clone()));
+        Some(u)
     }
 
     fn path(&self, file: &str) -> PathBuf {
@@ -1962,37 +2016,25 @@ pub fn rasterize(
                 recolor: *recolor,
             };
             let scaled = assets.scaled(file, prep, w, h)?;
-            let (img, sx, sy) = effects((*scaled).clone(), *outline, *shadow);
-            let Some(placed) = put(&img, place, (w as f32, h as f32), (sx, sy), [0.0; 2]) else {
+            let drawn = assets.unplaced(&layer.kind, scaled.clone(), || {
+                let (img, sx, sy) = effects((*scaled).clone(), *outline, *shadow);
+                Some(Unplaced {
+                    img,
+                    pad: (sx, sy),
+                    natural: (w as f32, h as f32),
+                    centre: [0.0; 2],
+                })
+            });
+            let Some(u) = drawn else { return Ok(None) };
+            let Some(placed) = put(&u.img, place, u.natural, u.pad, u.centre) else {
                 return Ok(None);
             };
             clip(placed, place.clip, layer.opacity, None, pieces)
         }
-        Kind::Text {
-            text,
-            font,
-            size,
-            color,
-            place,
-            outline,
-            shadow,
-            curve,
-        } => {
-            let f = assets.font(font)?;
-            let Some(mut img) = render_text(&f, text, *size) else {
-                return Ok(None);
-            };
-            for p in img.pixels_mut() {
-                p.0[..3].copy_from_slice(color);
-            }
-            // Along its curve first: its contour and its shadow are those of the bent letters.
-            let (img, centre) = match curve.as_ref().and_then(|c| bent(&img, c)) {
-                Some((bent, centre)) => (bent, centre),
-                None => (img, [0.0; 2]),
-            };
-            let natural = (img.width() as f32, img.height() as f32);
-            let (img, sx, sy) = effects(img, *outline, *shadow);
-            let Some(placed) = put(&img, place, natural, (sx, sy), centre) else {
+        Kind::Text { place, .. } => {
+            let drawn = text_drawing(&layer.kind, assets)?;
+            let Some(u) = drawn else { return Ok(None) };
+            let Some(placed) = put(&u.img, place, u.natural, u.pad, u.centre) else {
                 return Ok(None);
             };
             clip(placed, place.clip, layer.opacity, None, pieces)
@@ -2223,21 +2265,49 @@ pub fn frame(layer: &EditLayer, assets: &mut Assets) -> Option<(f32, f32, [f32; 
             let (w, h) = image_size(&img, *width);
             Some((w as f32, h as f32, [0.0; 2]))
         }
-        Kind::Text {
-            text,
-            font,
-            size,
-            curve,
-            ..
-        } => {
-            let f = assets.font(font).ok()?;
-            let img = render_text(&f, text, *size)?;
-            match curve.as_ref().and_then(|c| bent(&img, c)) {
-                Some((b, centre)) => Some((b.width() as f32, b.height() as f32, centre)),
-                None => Some((img.width() as f32, img.height() as f32, [0.0; 2])),
-            }
+        Kind::Text { .. } => {
+            let u = text_drawing(&layer.kind, assets).ok()??;
+            Some((u.natural.0, u.natural.1, u.centre))
         }
     }
+}
+
+/// What a text draws before it is placed (contour and shadow included), drawn once for its
+/// letters, font, size, colour, curve and effects.
+fn text_drawing(kind: &Kind, assets: &mut Assets) -> Result<Option<Arc<Unplaced>>, EditError> {
+    let Kind::Text {
+        text,
+        font,
+        size,
+        color,
+        outline,
+        shadow,
+        curve,
+        ..
+    } = kind
+    else {
+        return Ok(None);
+    };
+    let f = assets.font(font)?;
+    Ok(assets.unplaced(kind, f.clone(), || {
+        let mut img = render_text(&f, text, *size)?;
+        for p in img.pixels_mut() {
+            p.0[..3].copy_from_slice(color);
+        }
+        // Along its curve first: its contour and its shadow are those of the bent letters.
+        let (img, centre) = match curve.as_ref().and_then(|c| bent(&img, c)) {
+            Some((bent, centre)) => (bent, centre),
+            None => (img, [0.0; 2]),
+        };
+        let natural = (img.width() as f32, img.height() as f32);
+        let (img, sx, sy) = effects(img, *outline, *shadow);
+        Some(Unplaced {
+            img,
+            pad: (sx, sy),
+            natural,
+            centre,
+        })
+    }))
 }
 
 #[cfg(test)]
@@ -2481,6 +2551,51 @@ mod tests {
             rasterize(&bad, &p, &mut assets),
             Err(EditError::NoPiece(9))
         ));
+    }
+
+    #[test]
+    fn a_logo_moved_is_drawn_as_if_new() {
+        let dir = temp("moved");
+        image::RgbaImage::from_fn(6, 3, |x, _| image::Rgba([40 * x as u8, 0, 0, 255]))
+            .save(dir.join("sources/logo.png"))
+            .unwrap();
+        let p = pieces();
+        let at = |x: f32, rotation: f32| {
+            layer(Kind::Image {
+                file: "sources/logo.png".into(),
+                width: 6.0,
+                place: Placement {
+                    x,
+                    y: 8.0,
+                    rotation,
+                    clip: Clip::Pieces,
+                    sticker: true,
+                    warp: Default::default(),
+                },
+                remove_background: false,
+                recolor: None,
+                outline: Some(Outline {
+                    width: 1.0,
+                    color: [255; 3],
+                }),
+                shadow: Some(Shadow {
+                    dx: 1.0,
+                    dy: 1.0,
+                    color: [0; 3],
+                    opacity: 0.5,
+                }),
+            })
+        };
+        // Drawn once, then only placed elsewhere: the same as drawn there from scratch.
+        let mut assets = Assets::new(&dir);
+        rasterize(&at(6.0, 0.0), &p, &mut assets).unwrap();
+        for (x, r) in [(9.0, 0.0), (7.0, 30.0)] {
+            let moved = rasterize(&at(x, r), &p, &mut assets).unwrap();
+            let fresh = rasterize(&at(x, r), &p, &mut Assets::new(&dir)).unwrap();
+            assert_eq!(moved, fresh);
+        }
+        assert_eq!(assets.unplaced.len(), 1);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
